@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="SODcomplex">
+<title>%%TITLE%%</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: %%BG%%; font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #view, #marks { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+  #view { touch-action: none; cursor: grab; }
+  #view.drag { cursor: grabbing; }
+  #marks { pointer-events: none; }
+  #legend { position: absolute; pointer-events: none; display: none; }
+  #panel { position: absolute; left: 10px; top: 10px; width: 250px; max-height: calc(100% - 20px); overflow-y: auto;
+    background: rgba(25, 30, 34, 0.88); color: #e6e9eb; border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,0.35);
+    font-size: 13px; user-select: none; }
+  #panel.closed .body { display: none; }
+  #panel .head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; }
+  #panel .head .t { flex: 1; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #panel .head .burger { font-size: 16px; line-height: 1; opacity: 0.85; }
+  details { border-top: 1px solid rgba(255,255,255,0.12); }
+  summary { padding: 7px 10px; cursor: pointer; font-weight: 600; color: #b9d7ef; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: "\25B8"; display: inline-block; width: 14px; transition: transform .15s; }
+  details[open] summary::before { transform: rotate(90deg); }
+  .sec { padding: 2px 12px 10px 12px; }
+  .row { margin: 6px 0; }
+  .row label { display: flex; justify-content: space-between; font-size: 12px; color: #cfd6db; }
+  .row input[type=range] { width: 100%; accent-color: #6fb3e6; }
+  .bgrow { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #cfd6db; }
+  .bgrow span { flex: 1; }
+  .bgrow input[type=color] { width: 42px; height: 22px; padding: 0; border: 1px solid #56697a; border-radius: 3px; background: none; cursor: pointer; }
+  .chk { display: flex; align-items: center; gap: 6px; margin: 6px 0; cursor: pointer; }
+  .chk input { accent-color: #6fb3e6; }
+  button { background: #3a4a57; color: #eef2f4; border: 1px solid #56697a; border-radius: 4px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+  button:hover { background: #46596a; }
+  .note { font-size: 11px; color: #9aa6ae; margin-top: 6px; line-height: 1.35; }
+  .credit { font-size: 10px; color: #8c979e; padding: 6px 10px 8px; border-top: 1px solid rgba(255,255,255,0.12); }
+  #msg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(255,255,255,0.92); color: #333;
+    padding: 14px 18px; border-radius: 6px; font-size: 14px; max-width: 80%; text-align: center; box-shadow: 0 2px 10px rgba(0,0,0,0.2); }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<canvas id="marks"></canvas>
+<img id="legend" alt="Key">
+<div id="panel">
+  <div class="head" id="head" title="Show or hide the settings"><span class="burger">&#9776;</span><span class="t" id="ttl"></span></div>
+  <div class="body">
+    <details open>
+      <summary>Light</summary>
+      <div class="sec">
+        <div class="row"><label title="Extra sunlight on the model; 0 shows it exactly as it was made">Sunlight <span id="v_sun"></span></label><input id="sun" type="range" min="0" max="1" step="0.01" value="0"></div>
+        <div class="row"><label title="Where the sun shines from, clockwise from north">Sun direction <span id="v_az"></span></label><input id="az" type="range" min="0" max="360" step="1"></div>
+        <div class="row"><label title="How high the sun is above the horizon">Sun height <span id="v_alt"></span></label><input id="alt" type="range" min="2" max="90" step="1"></div>
+        <div class="row"><label title="Overall brightness of the model">Brightness <span id="v_br"></span></label><input id="br" type="range" min="0.5" max="1.6" step="0.01" value="1"></div>
+        <div class="row bgrow" title="The colour behind the model (the ground shadow follows it)"><span>Background</span><input id="bgcol" type="color"><button id="bgreset" title="Back to the colour it was made with">Reset</button></div>
+        <button id="lightreset" title="Back to the light it was made with">Reset light</button>
+      </div>
+    </details>
+    <details open>
+      <summary>Camera</summary>
+      <div class="sec">
+        <label class="chk" title="Turn the model slowly by itself"><input id="spin" type="checkbox"> Turn slowly</label>
+        <div class="row"><label title="How fast it turns, and which way">Turning speed <span id="v_spd"></span></label><input id="spd" type="range" min="-40" max="40" step="1" value="10"></div>
+        <button id="camreset" title="Back to the view it was saved with">Reset view</button>
+        <div class="note">Drag to turn &middot; scroll or pinch to zoom &middot; right-drag, Shift-drag or two fingers to move.</div>
+      </div>
+    </details>
+    <details open id="showsec">
+      <summary>Show</summary>
+      <div class="sec">
+        <label class="chk" id="c_pts" title="The points standing on the model"><input id="pts" type="checkbox" checked> Points</label>
+        <label class="chk" id="c_lab" title="The labels floating above the model, with their lines"><input id="lab" type="checkbox" checked> Labels</label>
+        <div class="note" id="noshow">This scene has no points or labels.</div>
+      </div>
+    </details>
+    <div class="credit">Made with SODcomplex</div>
+  </div>
+</div>
+<div id="msg">Loading the 3D scene&hellip;</div>
+<script id="meta" type="application/json">%%META%%</script>
+<script id="bin" type="application/octet-stream">%%DATA%%</script>
+<script>
+"use strict";
+(async function () {
+const msg = document.getElementById("msg");
+function fail(t) { msg.style.display = "block"; msg.textContent = t; document.title = "Error: " + t; }
+window.addEventListener("error", e => fail("Something went wrong: " + e.message));
+try {
+const M = JSON.parse(document.getElementById("meta").textContent);
+const D2R = Math.PI / 180;
+document.getElementById("ttl").textContent = M.title;
+
+// ---------------------------------------------------------------- the numbers
+if (typeof DecompressionStream === "undefined") { fail("This browser is too old to show the scene. Please open it in a current Chrome, Edge, Firefox or Safari."); return; }
+const txt = document.getElementById("bin").textContent.replace(/\s+/g, "");
+const raw = atob(txt);
+const packed = new Uint8Array(raw.length);
+for (let i = 0; i < raw.length; i++) packed[i] = raw.charCodeAt(i);
+const buf = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+
+// ---------------------------------------------------------------- WebGL
+const cv = document.getElementById("view");
+const gl = cv.getContext("webgl2", { antialias: true, alpha: false, preserveDrawingBuffer: true });
+if (!gl) { fail("This browser or computer can't show 3D graphics (WebGL 2 is off or missing)."); return; }
+const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+
+const VS = `#version 300 es
+in vec3 aPos; in vec2 aUV; in vec3 aNor; in vec4 aCol;
+uniform mat4 uMV, uP;
+out vec2 vUV; out vec3 vN; out vec3 vW; out vec3 vE; out vec4 vC;
+void main() { vec4 e = uMV * vec4(aPos, 1.0); vE = e.xyz; vW = aPos; vUV = aUV; vN = aNor; vC = aCol; gl_Position = uP * e; }`;
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUV; in vec3 vN; in vec3 vW; in vec3 vE; in vec4 vC;
+uniform sampler2D uTex; uniform int uMode; uniform vec4 uColor; uniform bool uLit; uniform bool uSmooth;
+uniform vec3 uSun; uniform float uSunK; uniform float uBright; uniform vec3 uEye;
+out vec4 o;
+void main() {
+  vec4 c = uMode == 1 ? texture(uTex, vUV) : (uMode == 2 ? vC : vec4(1.0));
+  c *= uColor;
+  if (c.a < 0.004) discard;
+  vec3 l = pow(max(c.rgb, 0.0), vec3(2.2));
+  float sh = 1.0;
+  if (uLit) { vec3 fe = normalize(cross(dFdx(vE), dFdy(vE))); sh = 0.45 + 0.55 * max(min(abs(fe.z), 1.0), abs(fe.y) * 0.6); }
+  if (uSunK > 0.0) {
+    vec3 n = uSmooth ? normalize(vN) : normalize(cross(dFdx(vW), dFdy(vW)));
+    if (!uSmooth && dot(n, uEye - vW) < 0.0) n = -n;
+    float dif = max(dot(n, uSun), 0.0);
+    sh *= mix(1.0, 0.28 + 1.05 * dif, uSunK);
+  }
+  o = vec4(pow(max(l * sh * uBright, 0.0), vec3(1.0 / 2.2)), c.a);
+}`;
+function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.bindAttribLocation(prog, 0, "aPos"); gl.bindAttribLocation(prog, 1, "aUV"); gl.bindAttribLocation(prog, 2, "aNor"); gl.bindAttribLocation(prog, 3, "aCol");
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+const U = {};
+for (const n of ["uMV", "uP", "uTex", "uMode", "uColor", "uLit", "uSmooth", "uSun", "uSunK", "uBright", "uEye"]) U[n] = gl.getUniformLocation(prog, n);
+
+// a vertex array from positions (and optional uv, normals, colours) with indices or without
+function mesh(pos, uv, nor, col, idx, mode) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const attr = (loc, data, size) => {
+    if (!data) { gl.disableVertexAttribArray(loc); if (size === 4) gl.vertexAttrib4f(loc, 1, 1, 1, 1); else gl.vertexAttrib3f(loc, 0, 1, 0); return; }
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  };
+  attr(0, pos, 3); attr(1, uv, 2); attr(2, nor, 3); attr(3, col, 4);
+  let count = pos.length / 3;
+  if (idx) { const b = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW); count = idx.length; }
+  gl.bindVertexArray(null);
+  return { vao, count, indexed: !!idx, mode: mode === undefined ? gl.TRIANGLES : mode };
+}
+// a part drawn into the same index buffer
+function sub(m, first, count) { return { vao: m.vao, first, count, indexed: true, mode: gl.TRIANGLES }; }
+
+// ---------------------------------------------------------------- pictures
+const textures = await Promise.all(M.tex.map(t => new Promise((ok, bad) => {
+  const im = new Image();
+  im.onload = () => {
+    const tx = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tx);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, t.wrap ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    ok(tx);
+  };
+  im.onerror = () => bad(new Error("a picture could not be read"));
+  im.src = t.src;
+})));
+
+// ---------------------------------------------------------------- the terrain
+const T = M.terrain;
+const nx = T.nx, ny = T.ny;
+const hq = new Uint16Array(buf, T.off, nx * ny);
+const tpos = new Float32Array(nx * ny * 3), tuv = new Float32Array(nx * ny * 2);
+const hgt = new Float32Array(nx * ny);
+for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+  const k = j * nx + i, q = hq[k];
+  const y = q === 65535 ? NaN : T.ylo + q / 65534 * T.span;
+  hgt[k] = y;
+  tpos[k * 3] = T.xs[i] - T.ox; tpos[k * 3 + 1] = isNaN(y) ? 0 : y; tpos[k * 3 + 2] = T.ys[j] - T.oy;
+  tuv[k * 2] = T.xs[i] / (T.w - 1); tuv[k * 2 + 1] = T.ys[j] / (T.h - 1);
+}
+const cells = [];
+for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+  const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+  if (!isNaN(hgt[a]) && !isNaN(hgt[b]) && !isNaN(hgt[c]) && !isNaN(hgt[d])) cells.push(a, c, b, b, c, d);
+}
+const tidx = new Uint32Array(cells);
+const tnor = new Float32Array(nx * ny * 3);
+for (let t = 0; t < tidx.length; t += 3) {
+  const a = tidx[t] * 3, b = tidx[t + 1] * 3, c = tidx[t + 2] * 3;
+  const ux = tpos[b] - tpos[a], uy = tpos[b + 1] - tpos[a + 1], uz = tpos[b + 2] - tpos[a + 2];
+  const vx = tpos[c] - tpos[a], vy = tpos[c + 1] - tpos[a + 1], vz = tpos[c + 2] - tpos[a + 2];
+  let nxx = uy * vz - uz * vy, nyy = uz * vx - ux * vz, nzz = ux * vy - uy * vx;
+  if (nyy < 0) { nxx = -nxx; nyy = -nyy; nzz = -nzz; }
+  for (const v of [a, b, c]) { tnor[v] += nxx; tnor[v + 1] += nyy; tnor[v + 2] += nzz; }
+}
+const terrain = mesh(tpos, tuv, tnor, null, tidx);
+
+// ---------------------------------------------------------------- the rest of the scene
+const G = M.geom;
+const draws = [];
+draws.push({ part: terrain, m: 0, tr: false, smooth: true, c: [0, 0, 0] });
+if (G.ni > 0) {
+  const gm = mesh(new Float32Array(buf, G.pos, G.nv * 3), new Float32Array(buf, G.uv, G.nv * 2), null, null, new Uint32Array(buf, G.idx, G.ni));
+  for (const g of M.groups) draws.push({ part: sub(gm, g.first, g.n), m: g.m, tr: g.tr, smooth: false, c: g.c, shadow: !!(M.shadow && M.shadow.m === g.m) });
+}
+for (const p of M.planes) {
+  const pp = new Float32Array(tpos); for (let k = 1; k < pp.length; k += 3) pp[k] = p.y;
+  draws.push({ part: mesh(pp, tuv, null, null, tidx), m: p.m, tr: p.tr, smooth: false, c: [0, p.y, 0] });
+}
+const lines = M.lines.map(l => ({ part: mesh(new Float32Array(buf, l.off, l.n * 3), null, null, null, null, gl.LINES), c: l.c, a: l.a }));
+
+// points: small spheres
+function spheres(list) {
+  if (!list.length) return null;
+  const rings = list.length > 3000 ? 4 : list.length > 600 ? 6 : 8, segs = list.length > 3000 ? 6 : list.length > 600 ? 10 : 14;
+  const pos = [], col = [], idx = [];
+  for (const p of list) {
+    const base = pos.length / 3;
+    for (let i = 0; i <= rings; i++) for (let j = 0; j <= segs; j++) {
+      const th = Math.PI * i / rings, ph = 2 * Math.PI * j / segs;
+      pos.push(p[0] + p[3] * Math.sin(th) * Math.cos(ph), p[1] + p[3] * Math.cos(th), p[2] + p[3] * Math.sin(th) * Math.sin(ph));
+      col.push(p[4], p[5], p[6], p[7]);
+    }
+    for (let i = 0; i < rings; i++) for (let j = 0; j < segs; j++) {
+      const a = base + i * (segs + 1) + j, b = a + 1, c = a + segs + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  return mesh(new Float32Array(pos), null, null, new Float32Array(col), new Uint32Array(idx));
+}
+const solidPts = spheres(M.points.filter(p => p[7] >= 0.999));
+const clearPts = spheres(M.points.filter(p => p[7] < 0.999));
+
+// ---------------------------------------------------------------- the camera (as SODcomplex's 3D view)
+const C = M.center, R = Math.max(M.radius, 1e-6);
+const start = JSON.parse(JSON.stringify(M.cam));
+let cam = JSON.parse(JSON.stringify(M.cam));
+let W = 1, H = 1, P = null;
+function camera() {
+  const th = cam.theta * D2R, ph = cam.phi * D2R;
+  const ct = Math.cos(th), st = Math.sin(th), cp = Math.cos(ph), sp = Math.sin(ph);
+  const c = [C[0] + cam.pan[0], C[1], C[2] + cam.pan[1]];
+  const persp = cam.fov > 0;
+  const f = Math.min(Math.max(cam.fov, 0.01), 179) * D2R;
+  const d = R / Math.sin(f / 2);
+  const half = Math.min(W, H) / 2;
+  const zoom = Math.max(cam.zoom, 0.01);
+  const t = Math.tan(f / 2) * zoom, s = half / (R * zoom);
+  const r0 = [ct, 0, -st], r1 = [-st * sp, cp, -ct * sp], r2 = [st * cp, sp, ct * cp];
+  const dist = persp ? d : 3 * R;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const mv = new Float32Array([r0[0], r1[0], r2[0], 0, r0[1], r1[1], r2[1], 0, r0[2], r1[2], r2[2], 0, -dot(r0, c), -dot(r1, c), -dot(r2, c) - dist, 1]);
+  let pm;
+  if (persp) {
+    const near = d * 0.02, far = d + R * 8, ax = half / (W / 2) / t, ay = half / (H / 2) / t;
+    pm = new Float32Array([ax, 0, 0, 0, 0, ay, 0, 0, 0, 0, -(far + near) / (far - near), -1, 0, 0, -2 * far * near / (far - near), 0]);
+  } else {
+    const near = R * 0.01, far = dist + R * 8, ax = s / (W / 2), ay = s / (H / 2);
+    pm = new Float32Array([ax, 0, 0, 0, 0, ay, 0, 0, 0, 0, -2 / (far - near), 0, 0, 0, -(far + near) / (far - near), 1]);
+  }
+  const eye = [c[0] + r2[0] * dist, c[1] + r2[1] * dist, c[2] + r2[2] * dist];
+  const view = q => { const x = q[0] - c[0], y = q[1] - c[1], z = q[2] - c[2]; return [r0[0] * x + r0[2] * z, r1[0] * x + r1[1] * y + r1[2] * z, r2[0] * x + r2[1] * y + r2[2] * z]; };
+  // a point on the screen, in page pixels (as SODcomplex projects it)
+  const project = q => {
+    const r = view(q);
+    if (persp) { const depth = d - r[2]; if (depth < d * 0.02) return null; const k = half / (depth * t); return { x: W / 2 + r[0] * k, y: H / 2 - r[1] * k, depth }; }
+    return { x: W / 2 + r[0] * s, y: H / 2 - r[1] * s, depth: R - r[2] };
+  };
+  return { mv, pm, eye, persp, r2, project, depthOf: q => { const r = view(q); return persp ? d - r[2] : R - r[2]; } };
+}
+
+// ---------------------------------------------------------------- light and switches
+const $ = id => document.getElementById(id);
+const L = { sun: 0, az: M.sun[0], alt: M.sun[1], br: 1 };
+function sunDir() { const a = L.az * D2R, h = L.alt * D2R; return [Math.sin(a) * Math.cos(h), Math.sin(h), -Math.cos(a) * Math.cos(h)]; }
+function bindRange(id, key, fmt) {
+  const el = $(id), out = $("v_" + id);
+  const show = () => { out.textContent = fmt(L[key]); };
+  el.value = L[key]; show();
+  el.addEventListener("input", () => { L[key] = parseFloat(el.value); show(); redraw(); });
+  return () => { el.value = L[key]; show(); };
+}
+const refresh = [
+  bindRange("sun", "sun", v => v === 0 ? "as made" : Math.round(v * 100) + "%"),
+  bindRange("az", "az", v => Math.round(v) + "°"),
+  bindRange("alt", "alt", v => Math.round(v) + "°"),
+  bindRange("br", "br", v => Math.round(v * 100) + "%"),
+];
+$("lightreset").onclick = () => { L.sun = 0; L.az = M.sun[0]; L.alt = M.sun[1]; L.br = 1; refresh.forEach(f => f()); redraw(); };
+let spin = !!M.auto, speed = 10;
+$("spin").checked = spin;
+$("spin").onchange = e => { spin = e.target.checked; last = 0; redraw(); };
+const spd = $("spd"); const showSpd = () => { $("v_spd").textContent = speed + "°/s"; };
+spd.oninput = () => { speed = parseFloat(spd.value); showSpd(); }; showSpd();
+$("camreset").onclick = () => { cam = JSON.parse(JSON.stringify(start)); redraw(); };
+let showPts = true, showLab = true;
+const hasPts = M.points.length > 0, hasLab = M.labels.length > 0;
+$("c_pts").style.display = hasPts ? "" : "none";
+$("c_lab").style.display = hasLab ? "" : "none";
+$("noshow").style.display = hasPts || hasLab ? "none" : "";
+$("pts").onchange = e => { showPts = e.target.checked; redraw(); };
+$("lab").onchange = e => { showLab = e.target.checked; redraw(); };
+const panel = $("panel");
+if (window.innerWidth < 600) panel.classList.add("closed");
+$("head").onclick = () => panel.classList.toggle("closed");
+
+// the key, flat on the picture
+const lg = $("legend");
+if (M.legend) { lg.src = M.legend.src; lg.style.display = "block"; }
+function placeLegend() {
+  if (!M.legend) return;
+  const m = Math.min(W, H), k = m / 1000, gw = M.legend.w * k, gh = M.legend.h * k, mg = m * Math.max(M.legend.margin, 0) / 100;
+  lg.style.width = gw + "px"; lg.style.height = gh + "px";
+  const p = M.legend.pos;
+  let x = W - gw - mg, y = (H - gh) / 2;
+  if (p.includes("left")) x = mg; else if (p === "top" || p === "bottom") x = (W - gw) / 2;
+  if (p.startsWith("top")) y = mg; else if (p.startsWith("bottom")) y = H - gh - mg;
+  lg.style.left = x + "px"; lg.style.top = y + "px";
+}
+
+// ---------------------------------------------------------------- drawing
+const mk = $("marks"), ctx = mk.getContext("2d");
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.max(window.innerWidth, 1); H = Math.max(window.innerHeight, 1);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  mk.width = Math.round(W * dpr); mk.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  placeLegend(); redraw();
+}
+// the background colour, and the ground shadow's colour that goes with it
+const rgbOf = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+const toLin = c => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+const toSrgb = c => { c = Math.min(Math.max(c, 0), 1); return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; };
+// darken a colour by scaling its CIE L* (as SODcomplex makes the shadow from the background)
+function darken(c, d) {
+  const [r, g, b] = c.map(toLin);
+  const X = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047, Y = 0.2126 * r + 0.7152 * g + 0.0722 * b, Z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+  const f = t => t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116;
+  const fx = f(X), fy = f(Y), fz = f(Z);
+  const L = (116 * fy - 16) * d, A = 500 * (fx - fy), B = 200 * (fy - fz);
+  const gy = (L + 16) / 116, gx = gy + A / 500, gz = gy - B / 200;
+  const fi = t => t * t * t > 216 / 24389 ? t * t * t : (116 * t - 16) / (24389 / 27);
+  const x = fi(gx) * 0.95047, y = fi(gy), z = fi(gz) * 1.08883;
+  return [3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.2040 * y + 1.0570 * z].map(toSrgb);
+}
+let bgc = rgbOf(M.bg), shadowCol = [0, 0, 0];
+function setBackground(hex) {
+  bgc = rgbOf(hex);
+  document.body.style.background = hex;
+  if (M.shadow) shadowCol = M.shadow.c ? rgbOf(M.shadow.c) : darken(bgc, M.shadow.d);
+  $("bgcol").value = hex;
+}
+setBackground(M.bg);
+$("bgcol").addEventListener("input", e => { setBackground(e.target.value); redraw(); });
+$("bgreset").onclick = () => { setBackground(M.bg); redraw(); };
+function useMat(m) {
+  const mt = M.mats[m];
+  if (mt.t >= 0) { gl.uniform1i(U.uMode, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, textures[mt.t]); gl.uniform4f(U.uColor, 1, 1, 1, mt.a); }
+  else { gl.uniform1i(U.uMode, 0); gl.uniform4f(U.uColor, mt.c[0], mt.c[1], mt.c[2], mt.a); }
+  gl.uniform1i(U.uLit, mt.lit ? 1 : 0);
+}
+function drawPart(p) {
+  gl.bindVertexArray(p.vao);
+  if (p.indexed) gl.drawElements(p.mode, p.count, gl.UNSIGNED_INT, (p.first || 0) * 4); else gl.drawArrays(p.mode, 0, p.count);
+}
+function render() {
+  P = camera();
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(bgc[0], bgc[1], bgc[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
+  gl.useProgram(prog);
+  gl.uniformMatrix4fv(U.uMV, false, P.mv); gl.uniformMatrix4fv(U.uP, false, P.pm);
+  gl.uniform1i(U.uTex, 0);
+  const sd = sunDir(); gl.uniform3f(U.uSun, sd[0], sd[1], sd[2]);
+  gl.uniform1f(U.uBright, L.br); gl.uniform3f(U.uEye, P.eye[0], P.eye[1], P.eye[2]);
+  const lightOn = k => gl.uniform1f(U.uSunK, k ? L.sun : 0);
+  // solid parts, pushed back a hair so lines on them stay visible
+  gl.disable(gl.BLEND); gl.depthMask(true);
+  gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 2);
+  lightOn(true);
+  for (const d of draws) if (!d.tr) { useMat(d.m); gl.uniform1i(U.uSmooth, d.smooth ? 1 : 0); drawPart(d.part); }
+  if (showPts && solidPts) { gl.uniform1i(U.uMode, 2); gl.uniform4f(U.uColor, 1, 1, 1, 1); gl.uniform1i(U.uLit, 1); gl.uniform1i(U.uSmooth, 0); drawPart(solidPts); }
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+  // lines (the base's edges, the shoreline)
+  lightOn(false); gl.uniform1i(U.uMode, 0); gl.uniform1i(U.uLit, 0);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  for (const l of lines) { gl.uniform4f(U.uColor, l.c[0], l.c[1], l.c[2], l.a); drawPart(l.part); }
+  // see-through parts (water, clouds), far to near
+  gl.depthMask(false); lightOn(true);
+  // (the ground shadow first: it lies under everything else)
+  const tr = draws.filter(d => d.tr).map(d => ({ d, k: d.shadow ? Infinity : P.depthOf(d.c) }));
+  if (showPts && clearPts) tr.push({ d: null, k: P.depthOf(C) });
+  tr.sort((a, b) => b.k - a.k);
+  for (const { d } of tr) {
+    if (!d) { gl.uniform1i(U.uMode, 2); gl.uniform4f(U.uColor, 1, 1, 1, 1); gl.uniform1i(U.uLit, 1); gl.uniform1i(U.uSmooth, 0); drawPart(clearPts); continue; }
+    useMat(d.m); gl.uniform1i(U.uSmooth, 0);
+    if (d.shadow) {
+      // see-through darkening in the shadow's colour, untouched by the light and brightness
+      gl.uniform4f(U.uColor, shadowCol[0], shadowCol[1], shadowCol[2], 1); gl.uniform1f(U.uSunK, 0); gl.uniform1f(U.uBright, 1);
+      drawPart(d.part);
+      gl.uniform1f(U.uSunK, L.sun); gl.uniform1f(U.uBright, L.br);
+      continue;
+    }
+    drawPart(d.part);
+  }
+  gl.depthMask(true);
+  drawMarks();
+}
+
+// is a point hidden behind the ground? (a walk along the line of sight over the heights)
+function groundAt(x, z) {
+  const gx = x + T.ox, gz = z + T.oy;
+  if (gx < 0 || gz < 0 || gx > T.w - 1 || gz > T.h - 1) return NaN;
+  const step = nx > 1 ? T.xs[1] - T.xs[0] : 1, stepz = ny > 1 ? T.ys[1] - T.ys[0] : 1;
+  const i = Math.min(Math.floor(gx / step), nx - 2), j = Math.min(Math.floor(gz / stepz), ny - 2);
+  if (i < 0 || j < 0) return NaN;
+  const fx = (gx - T.xs[i]) / Math.max(T.xs[i + 1] - T.xs[i], 1e-6), fz = (gz - T.ys[j]) / Math.max(T.ys[j + 1] - T.ys[j], 1e-6);
+  const a = hgt[j * nx + i], b = hgt[j * nx + i + 1], c = hgt[(j + 1) * nx + i], d = hgt[(j + 1) * nx + i + 1];
+  return (a * (1 - fx) + b * fx) * (1 - fz) + (c * (1 - fx) + d * fx) * fz;
+}
+function hidden(q) {
+  const from = P.persp ? P.eye : [q[0] + P.r2[0] * 4 * R, q[1] + P.r2[1] * 4 * R, q[2] + P.r2[2] * 4 * R];
+  const tol = R * 0.004;
+  for (let k = 1; k < 64; k++) {
+    const t = k / 64;
+    if (t > 0.985) break;
+    const x = from[0] + (q[0] - from[0]) * t, y = from[1] + (q[1] - from[1]) * t, z = from[2] + (q[2] - from[2]) * t;
+    const g = groundAt(x, z);
+    if (g === g && g > y + tol) return true;
+  }
+  return false;
+}
+
+function fontOf(name, px) { return px.toFixed(1) + "px \"" + (name || "Arial") + "\", Arial, Helvetica, sans-serif"; }
+function drawMarks() {
+  ctx.clearRect(0, 0, W, H);
+  const taken = [];
+  const hits = b => taken.some(t => t[0] < b[2] && b[0] < t[2] && t[1] < b[3] && b[1] < t[3]);
+  const items = [];
+  for (const f of M.fixed) { const p = P.project(f.p); if (p) items.push({ fixed: true, f, p, key: -Infinity }); }
+  if (showLab) for (const l of M.labels) {
+    const top = [l.x, l.y1, l.z], p = P.project(top);
+    if (!p || hidden(top)) continue;
+    items.push({ fixed: false, l, p, key: p.depth });
+  }
+  items.sort((a, b) => a.key - b.key);
+  const texts = [];
+  for (const it of items) {
+    if (it.fixed) {
+      const s = it.f.s, dot = Math.max(s * 2, 1);
+      ctx.font = fontOf(null, s * 14);
+      const tw = ctx.measureText(it.f.t).width, th = dot * 7, pad = dot * 2;
+      taken.push([it.p.x - tw / 2 - pad, it.p.y - th - pad * 1.2, it.p.x + tw / 2 + pad, it.p.y + pad * 0.9]);
+      texts.push({ x: it.p.x, by: it.p.y, t: it.f.t, c: it.f.c, s, font: null, halo: null });
+      continue;
+    }
+    const l = it.l, dot = Math.max(l.s * 2, 1), th = dot * 7, pad = dot * 2;
+    ctx.font = fontOf(l.f, l.s * 14);
+    const tw = ctx.measureText(l.t).width;
+    const tx = it.p.x; let by = it.p.y - dot * 2.5;
+    const boxed = y => [tx - tw / 2 - pad, y - th - pad * 1.2, tx + tw / 2 + pad, y + pad * 0.9];
+    let bx = boxed(by), raised = null;
+    if (l.avoid && hits(bx)) {
+      const from = by; let tries = 0;
+      while (hits(bx) && tries < 6) { by -= th + pad * 2; bx = boxed(by); tries++; }
+      if (hits(bx) || bx[1] < 0) continue;
+      raised = [from, by + pad * 0.9];
+    }
+    taken.push(bx);
+    // the leader line, where it isn't behind the ground
+    if (l.lw > 0 && l.y1 > l.y0) {
+      ctx.save();
+      ctx.strokeStyle = l.lc; ctx.globalAlpha = l.la; ctx.lineWidth = l.lw;
+      ctx.setLineDash(l.dash ? [Math.max(l.lw * 4, 5), Math.max(l.lw * 4, 5)] : []);
+      const n = 16; let pen = false;
+      ctx.beginPath();
+      for (let k = 0; k <= n; k++) {
+        const y = l.y0 + (l.y1 - l.y0) * k / n, q = [l.x, y, l.z], p = P.project(q);
+        const vis = p && (k === n || !hidden(q));
+        if (vis) { if (pen) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); pen = true; } else pen = false;
+      }
+      ctx.stroke(); ctx.restore();
+    }
+    if (raised) { ctx.save(); ctx.strokeStyle = l.lc; ctx.globalAlpha = 0.7; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(tx, raised[0]); ctx.lineTo(tx, raised[1]); ctx.stroke(); ctx.restore(); }
+    texts.push({ x: tx, by, t: l.t, c: l.c, s: l.s, font: l.f, halo: l.halo, bg: l.bg, bga: l.bga, box: bx, border: l.bg && l.lw > 0 ? l.lc : null });
+  }
+  for (const t of texts) {
+    if (t.bg) {
+      ctx.save(); ctx.globalAlpha = Math.min(Math.max(t.bga, 0), 1); ctx.fillStyle = t.bg;
+      ctx.fillRect(t.box[0], t.box[1], t.box[2] - t.box[0], t.box[3] - t.box[1]); ctx.restore();
+      if (t.border) { ctx.strokeStyle = t.border; ctx.lineWidth = 1; ctx.strokeRect(t.box[0] + 0.5, t.box[1] + 0.5, t.box[2] - t.box[0] - 1, t.box[3] - t.box[1] - 1); }
+    }
+    ctx.font = fontOf(t.font, t.s * 14); ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
+    const y = t.by - Math.max(t.s * 2, 1) * 0.8;
+    if (t.halo) { ctx.strokeStyle = t.halo; ctx.lineWidth = Math.max(2.5, t.s * 3); ctx.lineJoin = "round"; ctx.strokeText(t.t, t.x, y); }
+    ctx.fillStyle = t.c; ctx.fillText(t.t, t.x, y);
+  }
+}
+
+// ---------------------------------------------------------------- moving the camera
+let want = false, last = 0;
+function redraw() { if (!want) { want = true; requestAnimationFrame(frame); } }
+function frame(ts) {
+  want = false;
+  if (spin) {
+    if (last) cam.theta = ((cam.theta - speed * (ts - last) / 1000) % 360 + 360) % 360;
+    last = ts; redraw();
+  } else last = 0;
+  render();
+}
+const pointers = new Map();
+let pinch = null;
+function panBy(dx, dy) {
+  const k = R * cam.zoom / Math.max(Math.min(W, H) / 2, 1);
+  const st = Math.sin(cam.theta * D2R), ct = Math.cos(cam.theta * D2R);
+  const sp = Math.max(Math.abs(Math.sin(cam.phi * D2R)), 0.25);
+  const mx = -dx * k, my = -dy * k / sp;
+  cam.pan[0] += mx * ct + my * st; cam.pan[1] += -mx * st + my * ct;
+}
+cv.addEventListener("contextmenu", e => e.preventDefault());
+cv.addEventListener("pointerdown", e => {
+  cv.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey || e.ctrlKey });
+  cv.classList.add("drag");
+  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; }
+});
+cv.addEventListener("pointermove", e => {
+  const p = pointers.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (pointers.size >= 2 && pinch) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    if (pinch.d > 0 && d > 0) cam.zoom = Math.min(Math.max(cam.zoom * pinch.d / d, 0.05), 4);
+    panBy(mx - pinch.mx, my - pinch.my);
+    pinch = { d, mx, my };
+  } else if (p.pan) panBy(dx, dy);
+  else { cam.theta = ((cam.theta - dx * 0.4) % 360 + 360) % 360; cam.phi = Math.min(Math.max(cam.phi + dy * 0.3, -89), 89); }
+  redraw();
+});
+const up = e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null; if (!pointers.size) cv.classList.remove("drag"); };
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  cam.zoom = Math.min(Math.max(cam.zoom * Math.exp(dy * 0.002), 0.05), 4); redraw();
+}, { passive: false });
+window.addEventListener("resize", resize);
+msg.style.display = "none";
+resize();
+document.title = M.title;
+} catch (e) { fail("The scene could not be shown: " + (e && e.message ? e.message : e)); }
+})();
+</script>
+</body>
+</html>
