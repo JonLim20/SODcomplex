@@ -199,6 +199,8 @@ pub struct JApp {
     export_rx: Option<std::sync::mpsc::Receiver<(String, bool)>>,
     pending_wait: u32,
     bold_font: bool,
+    /// the logo beside the program's name in the menu bar
+    logo: Option<egui::TextureHandle>,
     /// picture for the base sides: (file path, original pixels)
     base_src: Option<(String, Arc<Img>)>,
     base_look: crate::grid::PictureLook,
@@ -231,6 +233,27 @@ pub struct JApp {
 }
 
 const MAX_WORKING: usize = 1000;
+
+/// The SODcomplex logo (the person's sodsymbol picture, cropped square, 256 px, transparent
+/// around it).
+pub const LOGO_PNG: &[u8] = include_bytes!("../assets/sodsymbol.png");
+
+/// The logo as RGBA pixels (width, height, bytes).
+pub fn logo_rgba() -> (u32, u32, Vec<u8>) {
+    match image::load_from_memory(LOGO_PNG) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            (rgba.width(), rgba.height(), rgba.into_raw())
+        }
+        Err(_) => (1, 1, vec![0, 0, 0, 0]),
+    }
+}
+
+/// The window and taskbar icon.
+pub fn logo_icon() -> egui::IconData {
+    let (width, height, rgba) = logo_rgba();
+    egui::IconData { rgba, width, height }
+}
 
 impl JApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, open: Vec<PathBuf>, script: Option<PathBuf>) -> Self {
@@ -399,6 +422,11 @@ impl JApp {
             export_rx: None,
             pending_wait: 0,
             bold_font,
+            logo: {
+                let (w, h, rgba) = logo_rgba();
+                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                Some(cc.egui_ctx.load_texture("sodcomplex_logo", img, egui::TextureOptions::LINEAR))
+            },
             base_src: None,
             base_look: crate::grid::PictureLook::default(),
             base_adjusted: None,
@@ -1692,6 +1720,11 @@ impl JApp {
 
     fn menu(&mut self, ui: &mut egui::Ui) {
         egui::menu::bar(ui, |ui| {
+            // the logo, small, beside the name (it takes no more height than the menu bar)
+            if let Some(t) = &self.logo {
+                let h = ui.spacing().interact_size.y.max(18.0);
+                ui.add(egui::Image::new((t.id(), egui::vec2(h, h)))).on_hover_text("SODcomplex: Spatial Optical Diorama");
+            }
             ui.label(RichText::new("SODcomplex").strong().color(Color32::from_rgb(120, 200, 255)));
             ui.separator();
             ui.menu_button("File", |ui| {

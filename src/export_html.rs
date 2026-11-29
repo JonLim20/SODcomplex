@@ -514,6 +514,11 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
         );
     }
 
+    // --- the SODcomplex logo, small (the panel's header and the browser tab)
+    if let Some(url) = logo_url(64) {
+        meta += &format!("\"logo\":{},", js(&url));
+    }
+
     // --- camera, framing, background and light
     let c = inp.cam;
     let bg = parse_color(&v.background).unwrap_or([1.0; 3]);
@@ -544,6 +549,15 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
         .replace("%%META%%", &meta)
         .replace("%%DATA%%", &b64(&packed));
     Ok(page)
+}
+
+/// The logo as a small PNG data address.
+fn logo_url(side: u32) -> Option<String> {
+    use image::ImageEncoder;
+    let img = image::load_from_memory(crate::app::LOGO_PNG).ok()?.resize(side, side, image::imageops::FilterType::Lanczos3).to_rgba8();
+    let mut buf = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut buf).write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8).ok()?;
+    Some(format!("data:image/png;base64,{}", b64(&buf)))
 }
 
 fn html_escape(s: &str) -> String {

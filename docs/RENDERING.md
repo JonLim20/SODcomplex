@@ -304,6 +304,10 @@ Picture extras:
   - right-drag, Shift-drag or two fingers to pan, with the program's pan formula;
   - turn slowly at a chosen speed;
   - reset view;
-  - sunlight, its direction and height, brightness, and background colour (the shadow's
-    colour follows the background through the same CIE L\* darkening);
+  - sunlight strength, brightness, and background colour (the shadow's colour follows the
+    background through the same CIE L\* darkening);
+  - the **sun dial**, a canvas showing the sky from above with north at the top. The angle
+    around the centre is the sun's direction (`atan2(dx, −dy)`, clockwise from north), and
+    the distance from the centre is `90° − height` (rim = horizon, clamped to 2°; middle =
+    overhead). Dragging it sets both; it turns sunlight up to 60% if it was off;
   - points and labels on or off.

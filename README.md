@@ -57,6 +57,8 @@ src/                      all program code (Rust), plus help.txt and viewer.html
 assets/*.sodem.gz         the built-in sample elevation data in a compact format (see
                           DATA_AND_FORMATS.md), compiled in with include_bytes!
 assets/presets/*.R        the sample presets: a whole project for each sample
+assets/sodsymbol.png      the SODcomplex logo (256 px), compiled in as the window icon
+                          and menu-bar mark
 docs/                     the documentation
 ```
 

@@ -183,6 +183,7 @@ Export as HTML writes either **one `.html` file** or a **website folder**:
     darkness;
   - `points`: x, y, z, radius, r, g, b, opacity; `labels`: position, line, text and style;
   - `legend`: the picture, size, position and margin;
+  - `logo`: the SODcomplex logo as a 64 px PNG data URL (panel header and tab icon);
   - `cam`: theta, phi, zoom, fov and pan; `center` and `radius`; `bg`; `sun`; `auto`;
     `title`.
 - `<script id="bin" type="application/octet-stream">`: base64 of a gzip stream. Unzipped, it

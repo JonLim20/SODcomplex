@@ -28,6 +28,13 @@
   .row { margin: 6px 0; }
   .row label { display: flex; justify-content: space-between; font-size: 12px; color: #cfd6db; }
   .row input[type=range] { width: 100%; accent-color: #6fb3e6; }
+  .dialrow { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+  #sundial { width: 96px; height: 96px; flex: none; cursor: grab; touch-action: none; }
+  #sundial.drag { cursor: grabbing; }
+  .dialinfo { font-size: 12px; color: #cfd6db; line-height: 1.55; }
+  .dialinfo b { color: #fff; font-weight: 600; margin-left: 4px; }
+  .dialinfo .note { margin-top: 2px; }
+  #panel .head .logo { width: 22px; height: 22px; flex: none; }
   .bgrow { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #cfd6db; }
   .bgrow span { flex: 1; }
   .bgrow input[type=color] { width: 42px; height: 22px; padding: 0; border: 1px solid #56697a; border-radius: 3px; background: none; cursor: pointer; }
@@ -46,14 +53,20 @@
 <canvas id="marks"></canvas>
 <img id="legend" alt="Key">
 <div id="panel">
-  <div class="head" id="head" title="Show or hide the settings"><span class="burger">&#9776;</span><span class="t" id="ttl"></span></div>
+  <div class="head" id="head" title="Show or hide the settings"><span class="burger">&#9776;</span><img class="logo" id="logo" alt="" style="display:none"><span class="t" id="ttl"></span></div>
   <div class="body">
     <details open>
       <summary>Light</summary>
       <div class="sec">
         <div class="row"><label title="Extra sunlight on the model; 0 shows it exactly as it was made">Sunlight <span id="v_sun"></span></label><input id="sun" type="range" min="0" max="1" step="0.01" value="0"></div>
-        <div class="row"><label title="Where the sun shines from, clockwise from north">Sun direction <span id="v_az"></span></label><input id="az" type="range" min="0" max="360" step="1"></div>
-        <div class="row"><label title="How high the sun is above the horizon">Sun height <span id="v_alt"></span></label><input id="alt" type="range" min="2" max="90" step="1"></div>
+        <div class="dialrow">
+          <canvas id="sundial" title="Drag the sun: around the circle is its direction (north at the top), towards the middle is higher in the sky"></canvas>
+          <div class="dialinfo">
+            <div>Sun direction <b id="v_az"></b></div>
+            <div>Sun height <b id="v_alt"></b></div>
+            <div class="note">Drag the sun: around = direction, inwards = higher.</div>
+          </div>
+        </div>
         <div class="row"><label title="Overall brightness of the model">Brightness <span id="v_br"></span></label><input id="br" type="range" min="0.5" max="1.6" step="0.01" value="1"></div>
         <div class="row bgrow" title="The colour behind the model (the ground shadow follows it)"><span>Background</span><input id="bgcol" type="color"><button id="bgreset" title="Back to the colour it was made with">Reset</button></div>
         <button id="lightreset" title="Back to the light it was made with">Reset light</button>
@@ -92,6 +105,10 @@ try {
 const M = JSON.parse(document.getElementById("meta").textContent);
 const D2R = Math.PI / 180;
 document.getElementById("ttl").textContent = M.title;
+if (M.logo) {
+  const lg0 = document.getElementById("logo"); lg0.src = M.logo; lg0.style.display = "";
+  const fav = document.createElement("link"); fav.rel = "icon"; fav.type = "image/png"; fav.href = M.logo; document.head.appendChild(fav);
+}
 
 // ---------------------------------------------------------------- the numbers
 if (typeof DecompressionStream === "undefined") { fail("This browser is too old to show the scene. Please open it in a current Chrome, Edge, Firefox or Safari."); return; }
@@ -294,13 +311,59 @@ function bindRange(id, key, fmt) {
   el.addEventListener("input", () => { L[key] = parseFloat(el.value); show(); redraw(); });
   return () => { el.value = L[key]; show(); };
 }
-const refresh = [
-  bindRange("sun", "sun", v => v === 0 ? "as made" : Math.round(v * 100) + "%"),
-  bindRange("az", "az", v => Math.round(v) + "°"),
-  bindRange("alt", "alt", v => Math.round(v) + "°"),
-  bindRange("br", "br", v => Math.round(v * 100) + "%"),
-];
-$("lightreset").onclick = () => { L.sun = 0; L.az = M.sun[0]; L.alt = M.sun[1]; L.br = 1; refresh.forEach(f => f()); redraw(); };
+const refreshSun = bindRange("sun", "sun", v => v === 0 ? "as made" : Math.round(v * 100) + "%");
+const refresh = [refreshSun, bindRange("br", "br", v => Math.round(v * 100) + "%")];
+
+// the sun dial: the sky seen from above, north at the top. Around the circle is the sun's
+// direction (clockwise from north); from the rim (the horizon) to the middle (overhead) its height
+const dial = $("sundial"), dctx = dial.getContext("2d");
+const DS = 96;
+function drawDial() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  if (dial.width !== Math.round(DS * dpr)) { dial.width = Math.round(DS * dpr); dial.height = Math.round(DS * dpr); }
+  dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  dctx.clearRect(0, 0, DS, DS);
+  const c = DS / 2, r = DS / 2 - 11;
+  // sky: lighter towards the middle
+  const g = dctx.createRadialGradient(c, c, 2, c, c, r);
+  g.addColorStop(0, "#3d6b8f"); g.addColorStop(1, "#1d3447");
+  dctx.fillStyle = g; dctx.beginPath(); dctx.arc(c, c, r, 0, 2 * Math.PI); dctx.fill();
+  // height rings at 30° and 60°, and the compass lines
+  dctx.strokeStyle = "rgba(255,255,255,0.18)"; dctx.lineWidth = 1;
+  for (const h of [30, 60]) { dctx.beginPath(); dctx.arc(c, c, r * (90 - h) / 90, 0, 2 * Math.PI); dctx.stroke(); }
+  dctx.beginPath(); dctx.moveTo(c - r, c); dctx.lineTo(c + r, c); dctx.moveTo(c, c - r); dctx.lineTo(c, c + r); dctx.stroke();
+  dctx.strokeStyle = "rgba(255,255,255,0.45)"; dctx.beginPath(); dctx.arc(c, c, r, 0, 2 * Math.PI); dctx.stroke();
+  dctx.fillStyle = "#b9d7ef"; dctx.font = "600 9px Segoe UI, Arial, sans-serif"; dctx.textAlign = "center"; dctx.textBaseline = "middle";
+  dctx.fillText("N", c, 5.5); dctx.fillText("S", c, DS - 5); dctx.fillText("E", DS - 4.5, c); dctx.fillText("W", 5, c);
+  // the sun
+  const a = L.az * D2R, d = r * (90 - L.alt) / 90;
+  const sx = c + d * Math.sin(a), sy = c - d * Math.cos(a);
+  dctx.strokeStyle = "rgba(255,214,90,0.6)"; dctx.beginPath(); dctx.moveTo(c, c); dctx.lineTo(sx, sy); dctx.stroke();
+  dctx.globalAlpha = L.sun > 0 ? 1 : 0.55;
+  dctx.fillStyle = "#ffd65a"; dctx.strokeStyle = "#fff6d0"; dctx.lineWidth = 1.5;
+  dctx.beginPath(); dctx.arc(sx, sy, 6, 0, 2 * Math.PI); dctx.fill(); dctx.stroke();
+  dctx.globalAlpha = 1;
+  $("v_az").textContent = Math.round(L.az) + "°";
+  $("v_alt").textContent = Math.round(L.alt) + "°";
+}
+let dialDrag = false;
+function dialAt(e) {
+  const b = dial.getBoundingClientRect();
+  const c = DS / 2, r = DS / 2 - 11;
+  const dx = (e.clientX - b.left) * DS / b.width - c, dy = (e.clientY - b.top) * DS / b.height - c;
+  L.az = ((Math.atan2(dx, -dy) / D2R) % 360 + 360) % 360;
+  L.alt = Math.min(Math.max(90 - Math.min(Math.hypot(dx, dy) / r, 1) * 90, 2), 90);
+  // moving the sun means wanting to see it: turn the extra sunlight up if it's off
+  if (L.sun === 0) { L.sun = 0.6; refreshSun(); }
+  drawDial(); redraw();
+}
+dial.addEventListener("pointerdown", e => { dialDrag = true; dial.setPointerCapture(e.pointerId); dial.classList.add("drag"); dialAt(e); });
+dial.addEventListener("pointermove", e => { if (dialDrag) dialAt(e); });
+const dialUp = () => { dialDrag = false; dial.classList.remove("drag"); };
+dial.addEventListener("pointerup", dialUp); dial.addEventListener("pointercancel", dialUp);
+$("sun").addEventListener("input", drawDial);
+drawDial();
+$("lightreset").onclick = () => { L.sun = 0; L.az = M.sun[0]; L.alt = M.sun[1]; L.br = 1; refresh.forEach(f => f()); drawDial(); redraw(); };
 let spin = !!M.auto, speed = 10;
 $("spin").checked = spin;
 $("spin").onchange = e => { spin = e.target.checked; last = 0; redraw(); };

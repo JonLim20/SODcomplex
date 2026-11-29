@@ -25,7 +25,8 @@ Main functions:
 
 | Function | Role |
 |---|---|
-| `new` | builds the workers, loads fonts, opens the first preset (or the files given), applies test hooks |
+| `new` | builds the workers, loads fonts and the logo texture, opens the first preset (or the files given), applies test hooks |
+| `LOGO_PNG`, `logo_rgba`, `logo_icon` | the logo (`assets/sodsymbol.png`): the window icon (used by `main.rs`), the menu-bar mark, and the web page's small copy |
 | `update` | the frame loop (HOW_IT_WORKS.md §2) |
 | `set_data`, `rederive`, `apply_scale`, `apply_displacement` | from loaded data to `hm` (§3) |
 | `open_file`, `open_new_data`, `open_many`, `reset_project` | loading data; new data resets the project |
