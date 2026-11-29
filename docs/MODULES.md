@@ -1,0 +1,172 @@
+# The source files
+
+All code is in `src/`. Each file starts with a `//!` comment describing it. This guide
+gives the purpose of each file and where to look first. Sizes are approximate.
+
+## The program and its window
+
+### `main.rs` (≈80 lines)
+Declares the modules, reads the command line (`--screenshot`, `--script`, files to open),
+sets up the window (title "SODcomplex", 1440 × 900) and starts eframe with `app::JApp`.
+In release builds it hides the console window.
+
+### `app.rs` (≈4800 lines): the window
+`JApp` holds all state:
+
+- the elevation (`original`, `hm_base`, `hm`, `custom_hm`) and the settings (`map:
+  MapSettings`, `view: View3D`, `cam: Camera`, `terrain: TerrainDetail`, `exag`,
+  `resolution`, swap/flip);
+- the pictures (`map_img`, `map_override`, `custom_tex`) and the 3D scenes
+  (`scene_fine`, `scene_coarse`);
+- the workers, the code box and output, the project path and autosave, and export
+  settings.
+
+Main functions:
+
+| Function | Role |
+|---|---|
+| `new` | builds the workers, loads fonts, opens the first preset (or the files given), applies test hooks |
+| `update` | the frame loop (HOW_IT_WORKS.md §2) |
+| `set_data`, `rederive`, `apply_scale`, `apply_displacement` | from loaded data to `hm` (§3) |
+| `open_file`, `open_new_data`, `open_many`, `reset_project` | loading data; new data resets the project |
+| `open_preset`, `preset_window`, `make_sample` | sample presets and built-in data |
+| `run_code`, `apply_effects`, `apply_state_effect`, `process_pending` | running scripts and applying their effects |
+| `make_code`, `data_code`, `project_head`, `save_project_to`, `autosave_tick` | projects as scripts |
+| `pump`, `ensure_scene`, `scene_hm`, `scene_tex` | background results, 3D scene building |
+| `view3d`, `map_view`, `paint_on_map`, `hover_readout` | the 3D view and 2D map tabs, painting colour-layer masks, the readout |
+| `side_panel` and its sections (`colour_layer_controls`, `vector_section`, `legend_controls`, ...) | the left panel |
+| `snapshot`, `start_highquality`, `start_movie`, `save_obj`, `save_stl`, `save_html` | exports |
+| `apply_reset`, `reset_dialog` | the "Defaults" buttons of each section |
+| `screenshot_step` | `--screenshot` mode |
+
+`app.rs` declares three submodules that extend `JApp` in their own files (`export_ui`,
+`fetch_ui` and `points`):
+
+### `export_ui.rs`: the Export menu
+`ExportKind` (Map, Snapshot, HighQuality, Turntable, Html, Obj, Stl), each with a title,
+description and options window (`export_window`), then `run_export` asks where to save.
+It also holds the project and autosave helpers used by the File menu.
+
+### `fetch_ui.rs`: the Get data view
+A slippy map with tiles drawn from the cache, place search, the sampling square (preset
+sizes, unlock up to 200 km), the source choices (30 m or GMRT elevation; Basemap:
+topographic or satellite), the readout of cells and resolution, and the download buttons.
+It runs jobs from `fetch.rs` on a thread and shows their progress.
+
+### `points.rs`: new point layers
+Vector layers → New point layer: clicks on the map or model add named, classed points to a
+GeoJSON file.
+
+## Data
+
+### `grid.rs`
+`Grid` (heights, `NaN` = missing; `get`, `sample` bilinear, `min_max`, `resized`,
+`filled`, `transposed`, `flip_vertical`...) and `Img` (linear RGBA; `sample_uv`,
+`resized`, `to_srgba8`). Colour helpers: `parse_color` (names, `greyNN`, `#hex`), sRGB ↔
+linear, CIE Lab, `darken_color`, HSV, and picture loading and adjustment (`load_picture`,
+`adjust_picture`).
+
+### `terrain.rs`
+Elevation file readers (`load`), the built-in samples (`SAMPLES`, `builtin`, the SODEM1
+`pack`/`unpack`), the sample presets (`PRESETS`, each an `include_str!` of
+`assets/presets/*.R`), `sample_info`, and older procedural practice terrains (`sample`).
+
+### `vector.rs` (≈3000 lines)
+Coordinate systems (`Crs`, `GeoRef`, `reproject`, UTM and Web Mercator); readers for
+GeoJSON, shapefiles, KML and GPX (`load`); `VectorStyle` (colours by value or class,
+symbols, line widths, labels, 3D points and labels); drawing layers onto the map
+(`draw_layers`); 3D `markers`; legends (`legend_spec`, `draw_legend`, `legend_image`);
+palettes including Crameri's maps; writing the code for a layer.
+
+### `raster.rs`
+Rasters that colour the surface: loading GeoTIFF bands or pictures, stretching (range,
+percent clip, standard deviations, gamma), palettes, resampling onto the grid by map
+position, the blend modes (`blend`, W3C compositing formulas) and legends.
+
+## The 2D map
+
+### `pipeline.rs`
+`MapSettings` (the 2D recipe), `Cache` (keyed results), `compute` (the recipe run in order;
+HOW_IT_WORKS.md §4), `to_code` (the recipe as a script) and `Worker` (a background thread
+that only works on the newest job).
+
+### `shade.rs`
+The rayshader layer functions:
+
+- surface colour: `sphere_shade`, `height_shade`, `constant_shade`;
+- light: `lamb_shade`, `ray_shade` (+ `shadow_search`, `sun_anglebreaks`), `ambient_shade`;
+- water: `detect_water`, `water_below`, `add_water`;
+- compositing: `add_shadow`, `add_overlay`;
+- contours: `contour_overlay`, `contour_overlay_interval`;
+- `smooth_heights`, `base_shape` (round and hexagonal bases), the colour textures
+  (`create_texture`, built-in palettes) and the water colour sets.
+
+### `layers.rs`
+Colour layers (`ColourLayer`): masks by altitude, slope, lean, hollows and rises, painting
+and parent layer, with fractal breakup (`mask`, `masks`); colouring (`apply`,
+`colour_one`); ground displacement (`displace`); example stacks; their code.
+
+### `detail.rs` and `erosion.rs`
+Terrain detail (`TerrainDetail`, `apply_cell`): clean-up, refinement, crests, strata,
+roughness, gullies and debris. `erosion::erode` is the hydraulic and thermal erosion
+simulation (RENDERING.md §5).
+
+### `clouds.rs`
+Perlin and fractal noise (`Perlin`, also used by layers and detail), `CloudParams`,
+`cloud_field` (density layers), `layer_images` (the 3D cloud layer pictures with light
+attenuation), `ground_shadow` (cloud shadows on the map) and `fill_between`.
+
+### `scalebar.rs` and `text.rs`
+The 2D scale bar and north arrow, and the 3D bar's settings. `text.rs` holds the label
+fonts: TrueType fonts found on the system (`FONT_CHOICES`, drawn with `ab_glyph`) with a
+5 × 7 bitmap font as the fallback, number formatting and nice lengths for scale bars.
+
+## 3D and output
+
+### `render3d.rs` (≈2100 lines)
+`View3D` (every 3D setting), `Camera`, `Marker3D` (points and floating labels), `Scene` and
+`build_scene` (the mesh, base, shadow, water and its shader texture, clouds, bar, arrow,
+legend, markers and framing), `render`/`render_with_depth` (the software rasterizer),
+`pick_ground` (mouse → ground), `depths` (base and shadow depths), and `web_parts` (the
+scene taken apart for the HTML export).
+
+### `hq.rs`
+`render_highquality` (ray-traced lighting), depth of field (`apply_dof`), titles,
+overlays and vignettes (`apply_extras`), GIF writing and MP4 through R
+(`save_gif`, `find_rscript`, `save_mp4_with_r`), and their settings.
+
+### `export.rs`
+PNG with DPI, opening files in the system viewer, CSV, OBJ (+ MTL + texture), STL.
+
+### `export_html.rs` and `viewer.html`
+Export as HTML. `build_html` packs the scene (DATA_AND_FORMATS.md, "The exported web
+page"), `save_html` writes one file, and `save_site` writes a website folder (`index.html`,
+`.nojekyll`, `HOW_TO_PUT_ONLINE.txt`). `viewer.html` is the page template: CSS, the panel,
+and the WebGL 2 viewer in plain JavaScript (RENDERING.md §9).
+
+## The code box
+
+### `script.rs` (≈2400 lines)
+The language (SCRIPTING.md): `lex`, `Parser` (statements, `|>`, arithmetic, calls with
+named arguments), `Value`, `Interp` (`eval`, and `call` with every command), `formals`
+(argument names per command), `bind`, `Effect` and `MapLook` (what a script asks the window
+to do), `data_key` (which data a project uses). Tests run every preset.
+
+### `help.txt`
+The command reference shown by `help()`, compiled in.
+
+## Downloads
+
+### `fetch.rs`
+Web Mercator tile maths, the tile cache and `curl` fetching, `Square` (a square in a UTM
+zone), the sources (`Source`: Terrarium, GMRT, Sentinel-2 2024/2016, USGS, topographic map),
+`fetch_elevation`, `fetch_gmrt`, `fetch_imagery`, `find_place` (Nominatim), `write_geotiff`,
+the attribution files (`citation`, `write_attribution`) and the job runner (`Job`, `run`,
+`start`).
+
+## Assets
+
+- `assets/<sample>.sodem.gz`: the built-in elevation data. Changing it is described in
+  BUILDING.md.
+- `assets/presets/<preset>.R`: the sample projects. Editing a preset changes what it opens
+  with, after a rebuild.

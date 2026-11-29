@@ -1,0 +1,309 @@
+# The algorithms
+
+All pictures are `Img`: linear-light RGBA in `f32`. Colours given as names or `#hex` are
+sRGB and are decoded to linear on the way in (`grid::lin3`). They are encoded back to sRGB
+only when shown or saved (`Img::to_srgba8`). Shadow and mask grids hold 0 (dark/none) to 1
+(lit/full). Grid row 0 is north, and x grows east. Angles follow rayshader: the sun's
+direction is a compass bearing (0 = north, 90 = east, clockwise), and its altitude is
+degrees above the horizon.
+
+## 1. Surface colour (shade.rs)
+
+- **`calculate_normals(hm, zscale)`**: the surface normal of every cell from its neighbours,
+  with heights divided by `zscale` so they share units with the cell spacing.
+- **`sphere_shade`** (rayshader's signature look) maps each normal onto a hemispherical
+  colour texture:
+  - the texture radius is `(1 − n_z) × centre`, so flat ground takes the middle and steep
+    slopes the rim;
+  - the direction is the azimuth the slope faces minus the sun angle, so the "lit" side of
+    the texture always faces the sun.
+  - Textures are made by `create_texture(highlight, shadow, left, right, centre)` from five
+    colours. Built-in sets are `imhof1–4`, `desert`, `bw` and `unicorn`. `colorintensity`
+    sets the normal's zscale (1 / intensity).
+- **`height_shade`**: elevation mapped through a palette. The palettes are interpolated colour
+  stops, including Fabio Crameri's scientific colour maps.
+- **`constant_shade`**: a single colour.
+
+## 2. Light and shadow (shade.rs)
+
+- **`lamb_shade`** (Lambert): the dot product of the surface normal and the sun direction,
+  divided by its maximum, with negatives set to 0. Following rayshader's C++, the normal is
+  the unrenormalised average of the two triangle normals at the cell (east/south and
+  west/north).
+- **`ray_shade`** (cast shadows): from every cell, rays march towards the sun one cell at a
+  time.
+  - Ten altitudes spread across the sun's disc (`sun_anglebreaks`, 0.533° wide by default;
+    "sun size" widens it for softer edges).
+  - A ray is blocked when the terrain rises above it. The search stops at the highest point
+    of the map or at the farthest distance a ray could still be blocked.
+  - The light value comes from rayshader's bisection over the sorted altitudes
+    (`shadow_search`, reproduced exactly; a unit test compares it with rayshader).
+  - With `lambert = TRUE` the result is multiplied by `lamb_shade`. Rows run in parallel.
+- **`ambient_shade`** (ambient occlusion): `ray_shade` from `sunbreaks` compass directions,
+  each with 17 sky altitudes (90·cos 5°…85°) and a short search distance, averaged. Open
+  ground scores near 1, and valley floors and gullies lower.
+- **`add_shadow(img, shadow, max_darken)`**: each pixel is multiplied by
+  `max_darken + s·(1 − max_darken)`, so `max_darken` is the darkest a shadow can make it.
+- **`add_overlay`**: alpha compositing (contours, rasters drawn as overlays).
+
+## 3. Water (shade.rs)
+
+- **`water_below(hm, level, min_area)`**: 4-connected regions of cells at or below the level
+  become water if they are larger than `min_area` cells (default: 1/400 of the map). Only
+  ground that really lies below the level is flooded; rayshader's `pmax` trick also fills
+  every flat area above it.
+- **`detect_water`**: rayshader's flat-area detection. A cell counts as flat when
+  `normal_z ≥ cutoff`. Connected flat patches larger than `min_area` become water,
+  optionally only those below a height.
+- **`add_water`**: paints water cells in the chosen water colour (named sets such as
+  `imhof1`, or any colour).
+
+## 4. Colour layers (layers.rs)
+
+Colour layers are distribution shaders in the style of Terragen. Each layer has a colour (or
+a texture of colour variation) laid where the ground allows. The mask (`mask`) is the
+product of:
+
+- **altitude and slope limits**, each fading in over its own fuzzy zone (`ramp`);
+- **lean**: slopes facing away from a compass direction lose the layer;
+- **favour hollows or rises**: height above or below the surrounding ground (a box blur
+  over `favour_zone` cells), in standard deviations;
+- a **painted mask** (the layer's paintbrush picture), and for a **child layer**, the mask of
+  the layer under it;
+- × **coverage**.
+
+**Fractal breakup** then turns soft densities into patches with ragged edges. Fractal noise
+(octaves from the feature scale and roughness, optionally warped by a slow noise) becomes a
+threshold spread evenly over 0..1. A cell is covered where its density beats the threshold;
+the contrast sets how sharp that edge is.
+
+The layers are painted bottom first (`apply`). The panel lists the top layer first, so the
+top of the list is painted on top. A layer can also **displace** the ground (`displace`):
+it raises or lowers the heights where it lies, for example woodland canopy above the
+terrain. Where layers lie is decided on the undisplaced ground (`hm_base`), so displacement
+never feeds back into the masks.
+
+## 5. Terrain detail and erosion (detail.rs, erosion.rs)
+
+`detail::apply_cell` makes coarse data look natural up close, deterministically (a unit test
+checks that each run gives the same result):
+
+1. **Clean up**: removes fine stripes and whole-metre steps common in DEMs, on the data's
+   own cells (applied even when the detail box is off).
+2. **Refine**: grids up to about 1600 cells a side may be made up to 12× finer
+   (Catmull-Rom interpolation), with natural detail added between the data's cells.
+3. **Alpine crests**: "sharp crests" above 1 reshapes the mountains into horns and
+   knife-edge ridges above broad valleys.
+4. **Rock strata**: stepped ledges with wobbling, irregular layer thickness, hardness and
+   dip.
+5. **Roughness**: fractal rock texture, rounded to ridged, strongest on steep ground.
+6. **Gullies**: channels carved along where water would flow. **Debris**: rock fall and
+   scree heaped at the foot of slopes, only scattered on flat ground.
+7. **Erosion** (`erosion::erode`), a hydraulic and thermal simulation on a grid of at most
+   about 400 cells a side, with the change laid back onto the full grid. Each step:
+   - routes water downhill over the ground with its lakes filled (priority flood),
+     accumulating flow;
+   - cuts in where the water can carry more sediment than it holds (stream power,
+     flow^0.5 × slope), and drops sediment where it slows, a little unevenly so channels
+     meander;
+   - wears banks back beside channels (less downcutting gives wider valleys);
+   - lets slopes steeper than the talus angle slump onto the ground below.
+
+   The parameters (fluvial strength, rock softness, downcutting, base level, thermal) follow
+   the parameter set of classic erosion tools; the method is SODcomplex's own.
+
+## 6. Clouds (clouds.rs)
+
+`cloud_field` builds a stack of density layers between a start and end altitude:
+
+- **Density**: 3D fractal Perlin noise, sampled at (x, layer, z) with time as an offset, then
+  rescaled so the `cloud_cover` share of the sky is cloud (rayshader's `render_clouds`).
+- **SodComplex's shape additions**, all off by default:
+  - taper towards the top (rounded crowns);
+  - sharper edges;
+  - wisps that fray the thin edges;
+  - streaks (the pattern stretched along a direction, for cirrus);
+  - a lead-in warp;
+  - drift with time and a density multiplier.
+- **3D**: `layer_images` turns each layer into an RGBA picture with light falling through the
+  layers above (attenuation). In the 3D scene the layers are see-through quads at their
+  altitudes.
+- **2D**: `ground_shadow` marches from each ground cell towards the sun through the density
+  layers, so the map darkens under the clouds (cloud shadows).
+
+## 7. The 3D renderer (render3d.rs)
+
+### Building the scene
+
+`build_scene(hm, texture, view, clouds, base_picture, hq, max_cells)` makes a list of
+vertices (position, uv), opaque and see-through triangles with a material each (texture,
+repeated texture or flat colour; opacity; lit or not), lines and labels.
+
+Scene coordinates are measured in **cells**:
+
+```text
+x = column − (w−1)/2     (east)
+y = elevation / zscale   (up)
+z = row − (h−1)/2        (south)
+```
+
+The parts of the scene:
+
+- **Terrain**: a grid of every `step`-th cell (step = ⌈longer side / max_cells⌉, keeping the
+  last row and column). Each cell whose four corners have data becomes two triangles,
+  textured with the 2D map. The 3D view uses no lighting of its own: the map is already
+  shaded, as in rayshader.
+- **Base**: walls along the outline of the valid cells down to the base depth, and a bottom.
+  A round or hexagonal `baseshape` masks the grid first, and the bottom then follows the
+  outline triangle by triangle. Optional edge lines, and a picture wrapped around the walls.
+- **Ground shadow**: a blurred mask of the model's footprint, coloured from the background
+  darkened in CIE L\* by `shadow_darkness`, on a quad below the base.
+- **Water**: a see-through box at the water level with a surface, walls where the terrain
+  edge is below the water, and the shoreline. The shoreline is traced across the same
+  triangles that draw the terrain, so it lies exactly on the visible surface. With the
+  **water shader** on, the surface is a texture (`water_texture`):
+  - deep and shallow colours by depth (or by distance from the shore);
+  - foam near the shore;
+  - wind patches and ripples (Perlin noise), sun glint and caustics.
+
+  The water also reflects: the land above the water, mirrored in its plane, is drawn into a
+  reflection picture at render time and mixed in by viewing angle (Fresnel), and the cloud
+  layers are mirrored too.
+- **Clouds**: one textured quad per layer.
+- **Scale bar** (rayshader `render_scalebar`): alternating prisms beside the model with end
+  labels. **North arrow** (`render_compass`): a bevelled disc with an arrow and "N".
+  **Legend** on the ground: the key's picture laid flat beside the model.
+- **Points**: UV spheres (fewer facets when there are thousands). **Floating labels**: a
+  leader line from the ground or point up to the label's height, then the text as a
+  billboard (with halo, background panel and border).
+- **Framing**: the bounding box of the terrain, base, shadow and markers gives a centre and a
+  radius. The camera always fits this sphere.
+
+### Camera and projection
+
+`Camera { theta, phi, zoom, fov, pan }`: `theta` turns around the vertical axis, `phi` tilts
+(90 = straight down), `zoom` < 1 is closer, `fov` is the field of view (0 = orthographic),
+and `pan` moves the centre across the ground (east, south) in cells.
+
+```text
+centre c = scene centre + (pan_x, 0, pan_z)
+q  = p − c
+x1 = q.x·cosθ − q.z·sinθ           z1 = q.x·sinθ + q.z·cosθ
+y2 = q.y·cosφ − z1·sinφ            z2 = q.y·sinφ + z1·cosφ
+half = min(width, height) / 2
+
+perspective (fov > 0):  d = radius / sin(fov/2)       camera distance (fixed)
+                        t = tan(fov/2) · zoom          zoom narrows the view
+                        depth = d − z2
+                        screen = (cx + x1·k, cy − y2·k),  k = half / (depth · t)
+orthographic (fov = 0): s = half / (radius · zoom)
+                        screen = (cx + x1·s, cy − y2·s)
+```
+
+The camera doesn't move closer when zooming; zoom narrows the view, as rgl's does, so
+framing stays stable. The HTML viewer uses exactly these formulas, which is why its first
+view matches the program.
+
+### Rasterizing
+
+`render_with_depth` projects every vertex once (in parallel), then:
+
+1. sorts the triangles into bands of 32 rows;
+2. draws the reflections into their own picture (when the water reflects);
+3. fills opaque triangles band by band in parallel, using a z-buffer, perspective-correct
+   texture coordinates and bilinear texture sampling;
+4. draws see-through triangles far to near with blending, and then lines;
+5. draws lines with a depth tolerance (so they aren't lost in the surface they lie on),
+   with widths, dashes, and a `through` value that lets them show through clouds;
+6. draws labels last, nearest first. Floating labels hidden behind terrain are skipped.
+   With "keep clear" on, a label is raised above the labels in its way, with a thin line
+   from where it would have been, or left out if there's no room.
+
+Supersampling (`ss`, 1–4) renders at a multiple of the size and averages down. The function
+also returns per-pixel depth for depth of field. Lit materials (points, the scale bar) use
+headlight shading: `0.45 + 0.55·max(|n_z|, 0.6·|n_y|)` of the normal in view space.
+
+## 8. High-quality renders and extras (hq.rs)
+
+`render_highquality` replaces the 3D view's flat texture with ray-traced light:
+
+- the model and a ground around it are joined into one height field (the base is solid
+  down to the ground);
+- `ray_shade` over a sun disc of the chosen size gives soft sun shadows, including the
+  model's shadow on the ground. `ambient_shade` with many directions gives sky light;
+- each surface point gets `albedo × (sun colour × sun visibility × N·L × strength + sky
+  colour × sky visibility × strength)`, plus cloud shadows;
+- water absorbs light with depth, so the water colour shows through, and reflects a little
+  sky;
+- exposure is applied as `1 − e^(−c·exposure)`;
+- the ground is a **shadow catcher**: it keeps the background colour wherever it is fully
+  lit, so only the shadow shows, and it fades out before its edge.
+
+The lit texture then goes through the normal rasterizer.
+
+Picture extras:
+
+- `apply_dof`: depth of field from the depth buffer. The blur grows with distance from the
+  focus, and bright spots bloom into bokeh discs.
+- `apply_extras`: a title (any installed font), an overlay picture and a vignette.
+- `save_gif`: an animated GIF.
+- `save_mp4_with_r`: writes PNG frames and calls R's `av` package to encode an MP4.
+
+## 9. The HTML viewer (export_html.rs + viewer.html)
+
+**The exporter** builds a page that reproduces the 3D view in a browser with WebGL 2:
+
+1. Builds the scene again at the chosen detail, **without points and labels** (the page draws
+   those itself so they can be switched off), and takes it apart (`render3d::web_parts`):
+   - **Vertices** used by the kept triangles.
+   - **Triangles** grouped by material: opaque first, then see-through.
+   - **Materials, lines and fixed labels.**
+   - The ground **shadow**: a white picture whose opacity is the shadow, so it darkens any
+     background.
+2. The **terrain** isn't sent as triangles. Its heights on the same columns and rows are
+   quantised to 16 bits, and the page rebuilds the mesh. Flat copies of the terrain's outline
+   (the bottom of a round base, a round water surface) are sent as "planes" and rebuilt the
+   same way. Everything else is deduplicated and sent as `Float32`/`Uint32` arrays.
+3. All numbers are packed into one binary blob, gzip-compressed and base64-encoded inside a
+   `<script>` tag. Pictures become JPEG (PNG where they have transparency) data URLs. The map
+   picture is shrunk by box averaging to the chosen size.
+4. A JSON block holds the camera, the framing (centre, radius), the materials, the groups,
+   the points (centre, radius, colour, opacity), the floating labels (position, line, text
+   style), the key's picture and the background.
+
+**The page** (`viewer.html`, a template with `%%TITLE%%`, `%%BG%%`, `%%META%%` and
+`%%DATA%%` filled in):
+
+- **Decoding**: `atob`, then `DecompressionStream("gzip")` into an `ArrayBuffer`; typed-array
+  views onto it.
+- **Geometry**: rebuilds the terrain mesh and smooth vertex normals from the heights, the
+  planes and the point spheres.
+- **Camera**: the matrices are built from the formulas in §7. The view matrix's rows are the
+  rotation's rows. The projection maps `x·half/(W/2)/t` and `y·half/(H/2)/t` with the
+  perspective divide on the distance, or an orthographic projection for fov = 0.
+- **Drawing**:
+  - opaque groups first (pushed back with polygon offset so lines stay visible), then lines;
+  - then see-through groups far to near, without depth writes: the ground shadow first, then
+    water, clouds and see-through points.
+  - One shader handles textures, flat colours and vertex colours. It decodes sRGB to linear,
+    applies the headlight for lit materials, adds the optional extra sunlight (smooth
+    normals on the terrain, face normals elsewhere, `mix(1, 0.28 + 1.05·N·L, strength)`) and
+    brightness, then re-encodes. With sunlight 0 and brightness 1, the colours pass through
+    unchanged.
+- **Labels**: drawn on a 2D canvas over the WebGL canvas, with the program's placement rules:
+  - nearest first, anchored above the leader line;
+  - raised to keep clear where asked;
+  - halo, background panel and border;
+  - a label or a leader-line segment hidden behind the ground isn't drawn. The page tests this
+    by walking along the line of sight over the bilinearly sampled heights.
+- **The key**: an image placed and scaled like the program's (position and margin relative
+  to the shorter side).
+- **Controls**:
+  - drag to turn (0.4°/px, 0.3°/px);
+  - wheel or pinch to zoom (clamped 0.05–4);
+  - right-drag, Shift-drag or two fingers to pan, with the program's pan formula;
+  - turn slowly at a chosen speed;
+  - reset view;
+  - sunlight, its direction and height, brightness, and background colour (the shadow's
+    colour follows the background through the same CIE L\* darkening);
+  - points and labels on or off.

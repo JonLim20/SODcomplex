@@ -1,0 +1,43 @@
+[package]
+name = "jtech3d"
+version = "0.13.0"
+edition = "2021"
+description = "SODcomplex - a standalone desktop studio for shaded 2D and 3D maps from elevation data"
+
+[[bin]]
+name = "jtech3d"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.29"
+rayon = "1.10"
+ab_glyph = "0.2"
+rfd = "0.15"
+tiff = "0.9"
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# already used by tiff and png; read directly for TIFFs the tiff decoder refuses
+weezl = "=0.1.12"
+flate2 = "=1.1.11"
+
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# the shared build: as small as it can be without slowing the renderer down (whole-program
+# optimisation in one unit, no debug symbols, no unwinding tables)
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+debug = false
+panic = "abort"
+incremental = false
+
+# the libraries (window, fonts, file formats) are built for size; JTech3D's own code, where the
+# rendering happens, stays built for speed
+[profile.release.package."*"]
+opt-level = "s"
