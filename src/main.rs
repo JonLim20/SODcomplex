@@ -48,6 +48,7 @@ fn main() -> eframe::Result<()> {
 
     let mut vp = egui::ViewportBuilder::default()
         .with_title("SODcomplex")
+        .with_icon(app::logo_icon())
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([900.0, 600.0]);
     if screenshot.is_some() {
