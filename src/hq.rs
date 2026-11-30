@@ -1,7 +1,7 @@
 //! High-quality output, after rayshader's render_highquality, render_depth, render_snapshot extras
 //! and render_movie video files.
 //!
-//! render_highquality in rayshader path-traces the scene with rayrender. JTech3D instead ray-traces
+//! render_highquality in rayshader path-traces the scene with rayrender. SODcomplex instead ray-traces
 //! the light with its own shadow and sky tracers (the same ones as ray_shade / ambient_shade) over
 //! the model *and* the ground around it, so it gets soft sun shadows from a sized sun, sky light,
 //! the model's shadow cast onto a lit ground, and water that darkens with depth.

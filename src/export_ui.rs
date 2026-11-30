@@ -56,7 +56,7 @@ impl ExportKind {
 impl JApp {
     /// File → Open project: load a saved project into the code box and run it.
     pub(super) fn open_project_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("JTech3D project", &["R", "r", "txt"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex project", &["R", "r", "txt"]).pick_file() {
             match std::fs::read_to_string(&p) {
                 Ok(code) => {
                     self.output.push((format!("Opened project {}", p.display()), false));
@@ -87,7 +87,7 @@ impl JApp {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.autosave, "Autosave every").on_hover_text(
                 "Save the project by itself every few minutes when something has changed: to the project's file once it has one, \
-                 otherwise to Documents\\JTech3D\\autosave_jtech3d.R (File → Open the last autosave brings it back)",
+                 otherwise to Documents\\SODcomplex\\autosave_sodcomplex.R (File → Open the last autosave brings it back)",
             );
             ui.add_enabled(self.autosave, egui::DragValue::new(&mut self.autosave_minutes).range(0.5..=60.0).speed(0.1).suffix(" min"));
             if !self.save_note.is_empty() {
@@ -101,20 +101,209 @@ impl JApp {
         });
     }
 
-    /// Picture width in pixels (snapshots, renders, turntables).
+    /// Picture size (snapshots, renders, turntables): any width, a shape (the 3D view's, a ratio,
+    /// paper, or a height of its own), and the Export preview.
     fn width_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Picture width");
-            ui.add(egui::DragValue::new(&mut self.snap_width).range(200..=8000).speed(20).suffix(" px"))
-                .on_hover_text("Width of the saved picture; the height follows the 3D view's shape");
+            ui.add(egui::DragValue::new(&mut self.snap_width).range(64..=12000).speed(20).suffix(" px"))
+                .on_hover_text("Width of the saved picture, in pixels (any size)");
             for w in [1280usize, 1920, 3840] {
                 if ui.small_button(format!("{w}")).clicked() {
                     self.snap_width = w;
                 }
             }
         });
+        self.shape_row(ui);
         let (w, h) = self.snapshot_size();
-        ui.small(format!("{w} x {h} px"));
+        ui.horizontal(|ui| {
+            ui.small(format!("{w} x {h} px"));
+            let label = if self.preview_open { "Preview is open" } else { "Preview…" };
+            if ui
+                .button(RichText::new(label).strong())
+                .on_hover_text(
+                    "A window showing exactly how the picture will be framed at this size (with its title, overlay, vignette and depth of field). \
+                     Resize it, turn and zoom the camera in it, or set the picture's shape from it.",
+                )
+                .clicked()
+            {
+                self.preview_open = true;
+            }
+        });
+    }
+
+    /// The picture's shape: the 3D view's, a ratio, ISO paper, or a height of its own.
+    fn shape_row(&mut self, ui: &mut egui::Ui) {
+        const SHAPES: [(&str, &str); 8] = [
+            ("view", "Same as the 3D view"),
+            ("16:9", "16:9 (widescreen)"),
+            ("3:2", "3:2"),
+            ("4:3", "4:3"),
+            ("1:1", "Square"),
+            ("a4l", "Paper, landscape (A4, A3...)"),
+            ("a4p", "Paper, portrait (A4, A3...)"),
+            ("custom", "Height of its own"),
+        ];
+        let (w, h) = self.snapshot_size();
+        ui.horizontal(|ui| {
+            ui.label("Shape");
+            let cur = SHAPES.iter().find(|(k, _)| *k == self.snap_shape).map(|(_, l)| *l).unwrap_or("Same as the 3D view");
+            egui::ComboBox::from_id_salt("snap_shape")
+                .selected_text(cur)
+                .width(190.0)
+                .show_ui(ui, |ui| {
+                    for (k, l) in SHAPES {
+                        if ui.selectable_label(self.snap_shape == k, l).clicked() {
+                            if k == "custom" {
+                                // start from the height it has now
+                                self.snap_height = h;
+                            }
+                            self.snap_shape = k.to_string();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("The saved picture's shape. \"Height of its own\" lets you type any height");
+            if self.snap_shape == "custom" {
+                ui.label("Height");
+                ui.add(egui::DragValue::new(&mut self.snap_height).range(64..=12000).speed(20).suffix(" px")).on_hover_text("Height of the saved picture, in pixels");
+            }
+        });
+        let _ = w;
+    }
+
+    /// The Export preview: a resizable window showing the saved picture's exact framing (the
+    /// same camera at the same shape gives the same picture), with the camera controls of the 3D
+    /// view, and the picture's size set by numbers or by the window's own shape.
+    pub(super) fn export_preview(&mut self, ctx: &egui::Context) {
+        if !self.preview_open {
+            return;
+        }
+        self.ensure_scene();
+        let mut open = true;
+        let (w, h) = self.snapshot_size();
+        egui::Window::new(RichText::new(format!("Export preview: {w} × {h} px")).strong())
+            .id(egui::Id::new("export_preview"))
+            .open(&mut open)
+            .resizable(true)
+            .collapsible(false)
+            .default_size([760.0, 560.0])
+            .min_size([340.0, 280.0])
+            .show(ctx, |ui| {
+                // the size, by numbers
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Width");
+                    ui.add(egui::DragValue::new(&mut self.snap_width).range(64..=12000).speed(10).suffix(" px")).on_hover_text("Width of the saved picture");
+                    ui.label("Height");
+                    let mut hh = h;
+                    if ui.add(egui::DragValue::new(&mut hh).range(64..=12000).speed(10).suffix(" px")).on_hover_text("Height of the saved picture (gives it a shape of its own)").changed() {
+                        self.snap_shape = "custom".into();
+                        self.snap_height = hh;
+                    }
+                });
+                self.shape_row(ui);
+                let mut use_window = false;
+                ui.horizontal_wrapped(|ui| {
+                    use_window = ui
+                        .button("Use this window's shape")
+                        .on_hover_text("Make the saved picture the shape of the preview area: resize this window to the shape you want, then press this")
+                        .clicked();
+                    if ui.button("Close").clicked() {
+                        self.preview_open = false;
+                    }
+                    ui.small("Drag to turn · scroll to zoom · right-drag for perspective · Ctrl + right-drag to move");
+                });
+                // the preview area, and the picture fitted into it at the saved shape
+                let avail = ui.available_size() - egui::vec2(0.0, 22.0);
+                let (area, _) = ui.allocate_exact_size(avail.max(egui::vec2(120.0, 80.0)), egui::Sense::hover());
+                if use_window && area.width() > 10.0 {
+                    self.snap_shape = "custom".into();
+                    self.snap_height = ((self.snap_width as f32 * area.height() / area.width()).round() as usize).max(64);
+                }
+                let (w, h) = self.snapshot_size();
+                let aspect = w as f32 / h.max(1) as f32;
+                let fit = if area.width() / area.height().max(1.0) > aspect {
+                    egui::Rect::from_center_size(area.center(), egui::vec2(area.height() * aspect, area.height()))
+                } else {
+                    egui::Rect::from_center_size(area.center(), egui::vec2(area.width(), area.width() / aspect))
+                };
+                let painter = ui.painter_at(area);
+                painter.rect_filled(area, 0.0, Color32::from_gray(60));
+                // the camera, as in the 3D view (it is the same camera)
+                let resp = ui.interact(fit, egui::Id::new("export_preview_area"), egui::Sense::click_and_drag());
+                if resp.dragged() {
+                    let d = resp.drag_delta();
+                    let (secondary, ctrl) = ui.input(|i| (i.pointer.secondary_down(), i.modifiers.ctrl || i.modifiers.command));
+                    if secondary && ctrl {
+                        let radius = self.scene_fine.as_ref().map(|s| s.radius()).unwrap_or(100.0);
+                        let k = radius * self.cam.zoom / (fit.width().min(fit.height()) / 2.0).max(1.0);
+                        let (st, ct) = self.cam.theta.to_radians().sin_cos();
+                        let sp = self.cam.phi.to_radians().sin().abs().max(0.25);
+                        let (mx, my) = (-d.x * k, -d.y * k / sp);
+                        self.cam.pan[0] += mx * ct + my * st;
+                        self.cam.pan[1] += -mx * st + my * ct;
+                    } else if secondary {
+                        self.cam.fov = (self.cam.fov + d.y * 0.3).clamp(0.0, 120.0);
+                    } else {
+                        self.cam.theta = (self.cam.theta - d.x * 0.4).rem_euclid(360.0);
+                        self.cam.phi = (self.cam.phi + d.y * 0.3).clamp(-89.0, 89.0);
+                    }
+                }
+                let scroll = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+                if scroll != 0.0 {
+                    self.cam.zoom = (self.cam.zoom * (-scroll * 0.002).exp()).clamp(0.05, 4.0);
+                }
+                let interacting = resp.dragged() || scroll != 0.0;
+                // render at the shown size (at most 1000 px across), quicker while moving
+                let ppp = ctx.pixels_per_point();
+                let mut pw = (fit.width() * ppp) as usize;
+                let mut ph = (fit.height() * ppp) as usize;
+                let cap = if interacting { 500 } else { 1000 };
+                if pw.max(ph) > cap {
+                    let k = cap as f32 / pw.max(ph) as f32;
+                    pw = ((pw as f32 * k) as usize).max(16);
+                    ph = ((ph as f32 * k) as usize).max(16);
+                }
+                if pw >= 16 && ph >= 16 {
+                    let key = (self.cam, [pw, ph], interacting, self.scene_gen, self.extras.clone(), self.dof.clone());
+                    if self.preview_key.as_ref() != Some(&key) {
+                        let scene = if interacting { self.scene_coarse.as_ref() } else { self.scene_fine.as_ref() };
+                        if let Some(scene) = scene {
+                            let (mut img, depth) = crate::render3d::render_with_depth(scene, &self.cam, pw, ph, if interacting { 1 } else { 2 });
+                            if !interacting && self.dof.enabled {
+                                img = crate::hq::apply_dof(&img, &depth, &self.dof);
+                            }
+                            // titles and vignettes scale with the picture, so they show as saved
+                            crate::hq::apply_extras(&mut img, &self.extras);
+                            let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &crate::render3d::to_srgb_bytes(&img));
+                            match &mut self.preview_tex {
+                                Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
+                                None => self.preview_tex = Some(ctx.load_texture("export_preview", ci, egui::TextureOptions::LINEAR)),
+                            }
+                            self.preview_key = Some(key);
+                            if interacting {
+                                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                            }
+                        }
+                    }
+                }
+                match &self.preview_tex {
+                    Some(t) => {
+                        painter.image(t.id(), fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        painter.text(fit.center(), egui::Align2::CENTER_CENTER, "Preparing the scene…", egui::FontId::proportional(16.0), Color32::LIGHT_GRAY);
+                    }
+                }
+                painter.rect_stroke(fit, 0.0, egui::Stroke::new(1.0f32, Color32::from_gray(200)));
+                ui.small(
+                    "Exactly what will be saved, at the saved shape. A high-quality render's sunlight and soft shadows are traced when it is made, \
+                     so they don't show here.",
+                );
+            });
+        if !open {
+            self.preview_open = false;
+        }
     }
 
     fn open_after_row(&mut self, ui: &mut egui::Ui) {
@@ -404,7 +593,7 @@ impl JApp {
             ExportKind::Map => {
                 let img = self.map_override.clone().or_else(|| self.map_img.clone());
                 if let Some(img) = img {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("jtech3d_map.png").save_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_map.png").save_file() {
                         match crate::export::save_png_dpi(&img, &p, self.map_dpi) {
                             Ok(()) => {
                                 self.output.push((format!("Saved map {}", p.display()), false));
@@ -419,14 +608,14 @@ impl JApp {
             }
             ExportKind::Snapshot => self.snapshot_dialog(),
             ExportKind::HighQuality => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("jtech3d_highquality.png").save_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_highquality.png").save_file() {
                     self.start_highquality(p, None, None, self.hq_settings.clone());
                 }
             }
             ExportKind::Turntable => {
                 let target = match self.movie_kind.as_str() {
-                    "MP4 video" => rfd::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("jtech3d_turntable.mp4").save_file(),
-                    "Animated GIF" => rfd::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("jtech3d_turntable.gif").save_file(),
+                    "MP4 video" => rfd::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("sodcomplex_turntable.mp4").save_file(),
+                    "Animated GIF" => rfd::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("sodcomplex_turntable.gif").save_file(),
                     _ => rfd::FileDialog::new().set_title("Folder for the animation frames").pick_folder(),
                 };
                 if let Some(t) = target {
@@ -434,12 +623,12 @@ impl JApp {
                 }
             }
             ExportKind::Obj => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("jtech3d_model.obj").save_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("sodcomplex_model.obj").save_file() {
                     self.save_obj(&p);
                 }
             }
             ExportKind::Stl => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("jtech3d_print.stl").save_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("sodcomplex_print.stl").save_file() {
                     self.save_stl(&p, self.stl_width_mm);
                 }
             }

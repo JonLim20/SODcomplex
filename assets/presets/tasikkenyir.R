@@ -2,10 +2,8 @@
 # Edit anything, then press Run (Ctrl+Enter). Type help() for every command.
 # Elevation data (loaded only if the window shows something else)
 use_heightmap(sample = "tasikkenyir", detail = 1, swap = FALSE, flip = FALSE,
-  terrain = TRUE, clean = 0, refine = 3, roughness = 0.38, roughness_size = 8, ridged = 0.9, gullies = 1.1, terraces = 0, terrace_count = 12, strata_irregular = 0, detail_seed = 1,
-  debris = 0, debris_size = 2, debris_seed = 1)
+  beta = "noise strength=0.47 size=6 roughness=0.5", beta_refine = 2)
 hm = heightmap
-
 
 # Colour layers in the panel (Surface colour), bottom first
 add_colour_layer(name = "Layer 2", color = "#fbeace", opacity = 0.47, coverage = 0.19,
@@ -32,9 +30,8 @@ map = hm |>
   add_water(water_below(hm, level = 200, min_area = 100), color = "#fff4dd") |>
   add_shadow(ray_shade(hm, sunaltitude = 45, sunangle = 315, zscale = 7.5, lambert = TRUE), 0.5) |>
   add_shadow(lamb_shade(hm, sunaltitude = 45, sunangle = 315, zscale = 7.5), 0.7) |>
-  add_shadow(cloud_shade(hm, zscale = 7.5, sun_altitude = 60, sun_angle = 315,
-    start_altitude = 1000, end_altitude = 1100, cloud_cover = 0.39, layers = 15, frequency = 0.005, fractal_levels = 32, attenuation_coef = 1, seed = 1, time = 0,
-    taper = 0.05), 0.3)
+  add_shadow(cloud_shade(hm, zscale = 7.5, sun_altitude = 60, sun_angle = 315, start_altitude = 1000, end_altitude = 1100, cloud_cover = 0.39, layers = 15, frequency = 0.005, fractal_levels = 32, attenuation_coef = 1, seed = 1, time = 0,
+  taper = 0.05), 0.3)
 
 plot_map(map)
 
@@ -45,7 +42,7 @@ map |> plot_3d(hm, zscale = 7.5, solid = TRUE, solidcolor = "#312005", solidline
         water_wind = 0.5, water_caustics = 0.4, water_deep = TRUE,
         theta = 67.467, phi = 14, zoom = 0.218, fov = 33.6, background = "#fffbee")
 
-render_clouds(hm, zscale = 7.5, sun_altitude = 10, sun_angle = 315,
+render_clouds(hm, zscale = 7.5, sun_altitude = 60, sun_angle = 315,
   start_altitude = 1000, end_altitude = 1100, cloud_cover = 0.39, layers = 15, frequency = 0.005, fractal_levels = 32, attenuation_coef = 1, seed = 1, time = 0,
   taper = 0.05)
 

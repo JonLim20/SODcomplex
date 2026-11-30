@@ -4,7 +4,7 @@
 //! fractal breakup with feature scale, contrast, invert and lead-in warp; altitude and slope
 //! limits each with a fuzzy zone; lean towards a direction; intersect underlying favouring
 //! depressions or rises; smoothing; colour functions with a colour contrast; child layers); the
-//! arithmetic here is JTech3D's own.
+//! arithmetic here is SODcomplex's own.
 
 use crate::clouds::Perlin;
 use crate::grid::{lin3, parse_color, Grid, Img};

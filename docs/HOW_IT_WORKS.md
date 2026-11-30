@@ -93,9 +93,9 @@ size (`base_cell`), resets the exaggeration to 1 and calls `rederive`.
 `rederive` builds the working grid from `original`, in this order:
 
 1. **Detail** (the resolution slider): `original.scale(resolution)`.
-2. **Terrain detail** (`detail::apply_cell`): stripe clean-up, optional refinement to a finer
-   grid, alpine crests, rock strata, fractal roughness, gullies, debris and the erosion
-   simulation (`erosion.rs`). See RENDERING.md.
+2. **Terrain details** (`detail::apply_cell`): stripe clean-up, then, when filters are on, a
+   finer grid and the filter stack (erosion, talus, sediment, terraces, ridges, distort,
+   noise, dunes, smooth, sharpen, height curve, plateaus). See RENDERING.md.
 3. **Swap rows and columns** (for R's matrix layout) and **flip north/south**.
 4. **Upside down**: a negative exaggeration negates the heights.
 
@@ -190,7 +190,7 @@ current heights, the 3D settings and the camera to the **script worker**. The in
 
 | Effect | What the window does |
 |---|---|
-| `UseData` | load the named file or sample, with its detail, swap, flip, upside-down and terrain detail (only when the window shows something else) |
+| `UseData` | load the named file or sample, with its detail, swap, flip, upside-down and terrain details (only when the window shows something else) |
 | `MapLook` | the panel takes on the project's 2D look (surface, sun, shadows, water, cloud shadows) |
 | `ShowMap` | show a picture the script made in the 2D Map tab |
 | `Plot3D` | show the script's texture and heights in 3D with its `View3D` and camera |
@@ -207,7 +207,7 @@ raster and colour layers; `pipeline::to_code` writes the map recipe, `plot_3d(..
 the scene and camera, and the clouds. **A saved project is that script** (an `.R` file).
 Opening a project runs it, which sets the panel back up. Autosave writes the same script
 every few minutes when it changed: to the project's file once it has one, otherwise to
-`Documents\JTech3D\autosave_jtech3d.R`.
+`Documents\SODcomplex\autosave_sodcomplex.R`.
 
 **Presets** (`terrain::PRESETS`) are such scripts compiled into the program. Each uses a
 built-in sample (`terrain::SAMPLES`). The first preset ("Kayira (Starting Scene)") opens at
@@ -226,6 +226,21 @@ save:
 | Turntable | frames rendered around the model, saved as GIF (`hq::save_gif`), PNG frames, or MP4 through R's `av` package (`hq::save_mp4_with_r`) |
 | Export as HTML | `export_html::build_html`: one self-contained web page (RENDERING.md §8, DATA_AND_FORMATS.md) |
 | OBJ / STL | `export::save_obj` (mesh + MTL + PNG texture), `export::save_stl` (closed solid at a print width in mm) |
+
+**Picture size and the Export preview.** Snapshots, high-quality renders and turntables can
+be any size. `JApp::snapshot_size` gives the width chosen and a height from the **shape**:
+
+- the 3D view's own shape, 16:9, 3:2, 4:3 or square;
+- ISO paper, portrait or landscape (√2);
+- a height of its own.
+
+"Preview…" opens `JApp::export_preview`, a resizable window. It renders the scene with the
+same camera at the saved shape, adding the title, overlay, vignette and depth of field. The
+projection frames by the shorter side, so the same camera at the same shape gives the same
+framing, and what the preview shows is exactly what is saved. The camera can be turned,
+zoomed and moved in the preview; it is the same camera as the 3D view. "Use this window's
+shape" sets the picture's shape from the preview area. A high-quality render's traced light
+appears only in the saved file.
 
 ## 8. The downloader (Get data)
 

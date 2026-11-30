@@ -610,45 +610,28 @@ impl Bound {
     }
 }
 
-/// Terrain detail settings from a preset name and any values given.
-fn terrain_args(a: &Bound, default_on: bool) -> Result<crate::detail::TerrainDetail, String> {
-    use crate::detail::TerrainDetail;
-    let mut d = match a.raw("terrain") {
-        Some(Value::Bool(b)) => TerrainDetail { enabled: *b, ..TerrainDetail::default() },
-        Some(Value::Num(v)) => TerrainDetail { enabled: *v != 0.0, ..TerrainDetail::default() },
-        // projects saved before the tick box named a landscape preset
-        Some(Value::Str(s)) => TerrainDetail::preset(s),
-        _ => TerrainDetail { enabled: default_on, ..TerrainDetail::default() },
-    };
-    d.refine = a.num("refine", d.refine as f64)?.round().clamp(1.0, 12.0) as usize;
-    d.roughness = a.f("roughness", d.roughness)?.clamp(0.0, 2.0);
-    d.roughness_size = a.f("roughness_size", d.roughness_size)?.clamp(1.0, 200.0);
-    d.ridged = a.f("ridged", d.ridged)?.clamp(0.0, 4.0);
-    d.gullies = a.f("gullies", d.gullies)?.clamp(0.0, 2.0);
-    // weathering, sediment, meander, river_width and talus are still accepted from older
-    // projects but no longer used (weathering overlapped erosion; the others hardly changed it)
-    d.terraces = a.f("terraces", d.terraces)?.clamp(0.0, 1.0);
-    d.terrace_count = a.f("terrace_count", d.terrace_count)?.clamp(1.0, 200.0);
-    d.strata_irregular = a.f("strata_irregular", d.strata_irregular)?.clamp(0.0, 1.0);
-    d.seed = a.num("detail_seed", d.seed as f64)?.max(0.0) as u32;
-    d.debris = a.f("debris", d.debris)?.clamp(0.0, 1.0);
-    d.debris_size = a.f("debris_size", d.debris_size)?.clamp(0.5, 40.0);
-    d.debris_seed = a.num("debris_seed", d.debris_seed as f64)?.max(0.0) as u32;
-    d.clean = a.f("clean", d.clean)?.clamp(0.0, 1.0);
-    d.erosion = a.f("erosion", d.erosion)?.clamp(0.0, 1.0);
-    d.fluvial = a.f("fluvial", d.fluvial)?.clamp(0.0, 3.0);
-    d.softness = a.f("softness", d.softness)?.clamp(0.0, 1.0);
-    d.downcutting = a.f("downcutting", d.downcutting)?.clamp(0.0, 1.0);
-    d.base_level = a.f("base_level", d.base_level)?.clamp(0.0, 1.0);
-    d.thermal = a.f("thermal", d.thermal)?.clamp(0.0, 1.0);
-    // Terrain Details Beta: the filter stack as one text, and its own refining
+/// Terrain details from use_heightmap / add_terrain_detail: the clean-up, the filter stack (one
+/// text) and the finer grid. Also says whether the older terrain detail was asked for (its
+/// settings are still accepted from older projects, but no longer do anything).
+fn terrain_args(a: &Bound) -> Result<(crate::detail::TerrainDetail, bool), String> {
+    let mut d = crate::detail::TerrainDetail::default();
+    d.clean = a.f("clean", 0.0)?.clamp(0.0, 1.0);
     if let Some(s) = a.opt_text("beta")? {
         d.beta = crate::beta::parse_spec(&s)?;
     }
-    d.beta_refine = a.num("beta_refine", d.beta_refine as f64)?.round().clamp(1.0, 12.0) as usize;
-    Ok(d)
+    d.beta_refine = a.num("beta_refine", 1.0)?.round().clamp(1.0, 12.0) as usize;
+    let old = match a.raw("terrain") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Num(v)) => *v != 0.0,
+        Some(Value::Str(s)) => s != "off",
+        _ => false,
+    };
+    Ok((d, old))
 }
 
+/// The note when a project still asks for the older terrain detail.
+const OLD_TERRAIN_NOTE: &str =
+    "This project asks for the older terrain detail, which SODcomplex no longer has; its settings are ignored. Use the Terrain details section (beta = \"...\" in code) instead.";
 /// Biggest working grid side: larger files are reduced to this when loaded (as the panel does).
 pub const MAX_WORKING: usize = 1000;
 
@@ -1301,7 +1284,10 @@ impl<'a> Interp<'a> {
             }
             "add_terrain_detail" => {
                 let hm = self.heightmap_arg(a, "add_terrain_detail")?;
-                let d = terrain_args(a, true)?;
+                let (d, old) = terrain_args(a)?;
+                if old {
+                    self.out.log.push((OLD_TERRAIN_NOTE.into(), false));
+                }
                 m(crate::detail::apply(&hm, &d))
             }
             "use_heightmap" => {
@@ -1317,7 +1303,10 @@ impl<'a> Interp<'a> {
                 if path.is_none() && sample.is_none() {
                     return Err("use_heightmap(): give a file, use_heightmap(\"dem.tif\"), or a sample, use_heightmap(sample = \"bay\", size = 400, seed = 1)".into());
                 }
-                let terrain = terrain_args(a, false)?;
+                let (terrain, old) = terrain_args(a)?;
+                if old {
+                    self.out.log.push((OLD_TERRAIN_NOTE.into(), false));
+                }
                 let key = data_key(path.as_deref(), sample.as_ref().map(|(k, s, d)| (k.as_str(), *s, *d)), detail, swap, flip, upside_down, &terrain);
                 if self.data_key.as_deref() != Some(key.as_str()) {
                     // not what the window shows: load it the way the panel would
@@ -2386,38 +2375,45 @@ mod tests {
         }
     }
 
-    /// The presets look as they did before Terrain Details Beta and the ambient occlusion strength:
-    /// their terrain detail gives bit-for-bit the heights of the older terrain detail alone, and
-    /// none of them uses beta filters or a stronger ambient occlusion.
+    /// The presets use the terrain filters as the person set them up, with no settings of the
+    /// older terrain detail left, and their terrain comes out the same every time.
     #[test]
-    fn presets_look_as_before() {
+    fn presets_use_the_terrain_filters() {
         for (key, _, code) in crate::terrain::PRESETS {
-            assert!(!code.contains("beta"), "{key} uses beta filters");
-            assert!(!code.contains("strength ="), "{key} sets an ambient occlusion strength");
+            for old in ["terrain =", "roughness_size", "gullies", "debris", "ridged"] {
+                assert!(!code.contains(old), "{key} still has the older terrain detail's {old}");
+            }
             let data = if *key == "kayira_start" { "kayira" } else { *key };
             let (g, cell) = crate::terrain::sample(data, 400, 1);
             let stage = |_: &str| {};
             let out = Interp::new(Arc::new(g.clone()), View3D::default(), Camera::default(), &stage).run(code);
+            assert!(!out.log.iter().any(|(m, _)| m.contains("older terrain detail")), "{key}");
             let terrain = out
                 .effects
                 .iter()
                 .find_map(|e| if let Effect::UseData { terrain, .. } = e { Some((**terrain).clone()) } else { None })
                 .expect("use_heightmap");
-            assert!(!terrain.beta_active(), "{key}");
-            if terrain.is_off() {
-                continue;
+            // the person's updated presets use filters; the starting scene and Suungaaciq have none
+            let filtered = !matches!(*key, "kayira_start" | "suungaaciq");
+            assert_eq!(terrain.beta_active(), filtered, "{key}");
+            if filtered {
+                let a = crate::detail::apply_cell(&g, &terrain, cell);
+                let b = crate::detail::apply_cell(&g, &terrain, cell);
+                assert!(a.data.iter().zip(&b.data).all(|(x, y)| x.to_bits() == y.to_bits()), "{key}");
             }
-            let now = crate::detail::apply_cell(&g, &terrain, cell);
-            let before = crate::detail::apply_classic(&g, &terrain, cell);
-            assert_eq!((now.w, now.h), (before.w, before.h), "{key}");
-            assert!(now.data.iter().zip(&before.data).all(|(a, b)| a.to_bits() == b.to_bits()), "{key}: heights differ");
         }
+        // an older project still runs, with a note
+        let (g, _) = crate::terrain::sample("kayira", 400, 1);
+        let stage = |_: &str| {};
+        let out = Interp::new(Arc::new(g), View3D::default(), Camera::default(), &stage)
+            .run("use_heightmap(sample = \"kayira\", terrain = TRUE, refine = 2, roughness = 0.5, gullies = 0.5, erosion = 0.2)");
+        assert!(!out.log.iter().any(|(_, e)| *e), "{:?}", out.log);
+        assert!(out.log.iter().any(|(m, _)| m.contains("older terrain detail")));
         // ambient occlusion at strength 1 (what code gets by default) is rayshader's, unchanged
         let (g, _) = crate::terrain::sample("kayira", 400, 1);
         let ao = shade::ambient_shade(&g, 8, 20.0, 30.0);
         assert_eq!(shade::ao_strength(ao.clone(), 1.0).data, ao.data);
     }
-
     #[test]
     fn preset_hands_its_map_look_to_the_panel() {
         // the default preset, Kayira

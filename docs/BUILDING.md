@@ -20,8 +20,8 @@ fonts used for labels are found in `C:\Windows\Fonts` or the usual macOS/Linux f
 ## Build
 
 ```text
-cargo build --release          # optimised: target\release\jtech3d.exe
-cargo build                    # quicker to build, still fast to run: target\debug\jtech3d.exe
+cargo build --release          # optimised: target\release\sodcomplex.exe
+cargo build                    # quicker to build, still fast to run: target\debug\sodcomplex.exe
 ```
 
 The debug profile uses `opt-level = 2` for the program and `opt-level = 3` for its
@@ -45,7 +45,7 @@ this in any of three ways:
 
 ## Run
 
-Double-click `jtech3d.exe`, or start it from a terminal. It opens on the "Kayira (Starting
+Double-click `sodcomplex.exe`, or start it from a terminal. It opens on the "Kayira (Starting
 Scene)" preset.
 
 Command-line options (all optional):
@@ -64,7 +64,8 @@ Environment variables used by the automatic checks:
 | `JT_FETCH_TEST=<folder>` | Download a small test square into the folder and open it (checks the downloader end to end) |
 | `JT_POINT_TEST=<file.geojson>` | Make a point layer in that file and add points to it without clicking (checks the "New point layer" tool) |
 | `JT_EXPORT_WINDOW=<kind>` | Open that Export options window at start-up: `Map`, `Snapshot`, `HighQuality`, `Turntable`, `Html`, `Obj` or `Stl` |
-| `JT_OPEN=beta` | With `--screenshot`: open the Terrain Details Beta section |
+| `JT_OPEN=beta` | With `--screenshot`: open the Terrain details section |
+| `JT_PREVIEW=1` | Open the Export preview window at start-up |
 | `JT_TRACE=1` | Print start-up progress to the console |
 
 Optional runtime extra: turntable films saved as **MP4** are encoded by calling R
@@ -79,14 +80,17 @@ cargo test -- --ignored          # only the ignored ones: slow reports, online c
 
 What the tests cover:
 
-- **script.rs**: every built-in preset runs without errors (`every_preset_runs_cleanly`), and
-  a preset hands its 2D map settings to the panel.
+- **script.rs**: every built-in preset runs without errors (`every_preset_runs_cleanly`); a
+  preset hands its 2D map settings to the panel; the presets use only the terrain filters, and
+  an older project naming the earlier terrain detail still runs, with a note
+  (`presets_use_the_terrain_filters`).
 - **shade.rs**: ray_shade's sun search matches the bisection in rayshader's C++
   (`matches_rayshade_cpp_bisection`).
+- **beta.rs**: the filter stack's text form round-trips; every filter changes the land and
+  keeps it finite; limits keep a filter where they say; erosion only cuts down and keeps
+  missing cells (`timing` and `ao_stats` are ignored reports).
 - **raster.rs**: the blend-mode formulas. **clouds.rs**: cloud noise is continuous across
-  cells. **detail.rs**: terrain detail gives the same result each time. **erosion.rs**:
-  erosion cuts valleys and keeps holes (`erosion_report` and `slider_report` are ignored
-  reports).
+  cells. **detail.rs**: terrain details give the same result each time.
 - **render3d.rs**: a click on the 3D view finds the right ground even with a narrow field of
   view.
 - **vector.rs**: UTM round trips, GeoJSON and WKT reading, natural breaks, polygon coverage,
@@ -120,13 +124,13 @@ DATA_AND_FORMATS.md). To add or replace a sample:
 ## Packaging a release
 
 1. `cargo build --release`
-2. Copy `target\release\jtech3d.exe` to `SODcomplex\SODcomplex.exe` and add a README for
+2. Copy `target\release\sodcomplex.exe` to `SODcomplex\SODcomplex.exe` and add a README for
    users.
 3. Zip the `SODcomplex` folder, keeping forward-slash paths such as
    `SODcomplex/SODcomplex.exe`.
 
 The program keeps nothing beside itself. It writes:
 
-- autosaves to `Documents\JTech3D\autosave_jtech3d.R`;
+- autosaves to `Documents\SODcomplex\autosave_sodcomplex.R`;
 - downloaded map tiles to a cache folder, `%TEMP%\sodcomplex_tiles`;
 - everything else only where the person chooses.

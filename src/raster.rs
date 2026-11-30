@@ -524,7 +524,7 @@ pub fn load(path: &Path) -> Result<Raster, String> {
     let mut r = match ext.as_str() {
         "tif" | "tiff" => tiff_raster(path)?,
         "png" | "jpg" | "jpeg" | "bmp" | "gif" => picture_raster(path)?,
-        _ => return Err(format!("'.{ext}' is not a raster JTech3D reads (GeoTIFF, PNG, JPEG)")),
+        _ => return Err(format!("'.{ext}' is not a raster SODcomplex reads (GeoTIFF, PNG, JPEG)")),
     };
     r.name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     r.path = crate::vector::full_path(path);

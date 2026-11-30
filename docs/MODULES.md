@@ -107,22 +107,28 @@ Colour layers (`ColourLayer`): masks by altitude, slope, lean, hollows and rises
 and parent layer, with fractal breakup (`mask`, `masks`); colouring (`apply`,
 `colour_one`); ground displacement (`displace`); example stacks; their code.
 
-### `detail.rs` and `erosion.rs`
-Terrain detail (`TerrainDetail`, `apply_cell`): the classic steps (`apply_classic`:
-clean-up, refinement, crests, strata, roughness, gullies and debris), then the Terrain
-Details Beta stack (`beta.rs`). `erosion::erode` is the hydraulic and thermal erosion
-simulation (RENDERING.md §5).
+### `detail.rs`
+Terrain details (`TerrainDetail`: `clean`, the filter stack `beta` and the finer grid
+`beta_refine`; `apply_cell`): the clean-up (`clean`), Catmull-Rom refinement (`refine`),
+then the filter stack (`beta.rs`). It also writes the settings as code arguments
+(`code_args`).
 
 ### `beta.rs`
-Terrain Details Beta: the filter kinds (`Kind`, `KINDS`, each with two `Param`s), masks
-(`Mask`), `Filter`, the ready-made stacks (`PRESETS`, `preset`), the text form used in code
-(`to_spec`, `parse_spec`), the shared helpers (blur, slopes, fBm, priority-flood
-`drainage`), the filters themselves (`run`) and the stack runner (`apply`). The panel
-section is `JApp::terrain_beta_controls` in `app.rs`. The stack is stored in
+The terrain filters ("Terrain details" in the panel). It holds:
+
+- the filter kinds (`Kind`, `KINDS`, each with two `Param`s);
+- the limits on where a filter works (`Limits`: altitude, slope, facing, each with a fuzzy
+  zone, combined by `limits_mask`);
+- `Filter`, and the ready-made stacks (`PRESETS`, `preset`);
+- the text form used in code (`to_spec`, `parse_spec`);
+- the shared helpers (blur, slopes, fBm, priority-flood `drainage`);
+- the filters themselves (`run`) and the stack runner (`apply`).
+
+The panel section is `JApp::terrain_beta_controls` in `app.rs`. The stack is stored in
 `TerrainDetail.beta`, so it travels with `use_heightmap` and projects.
 
 ### `clouds.rs`
-Perlin and fractal noise (`Perlin`, also used by layers and detail), `CloudParams`,
+Perlin and fractal noise (`Perlin`, also used by layers and the terrain filters), `CloudParams`,
 `cloud_field` (density layers), `layer_images` (the 3D cloud layer pictures with light
 attenuation), `ground_shadow` (cloud shadows on the map) and `fill_between`.
 
