@@ -1,6 +1,6 @@
 //! Elevation grids, linear-light RGBA images and colour helpers.
 //!
-//! Convention used everywhere in JTech3D: row 0 is the northern edge, x grows east.
+//! Convention used everywhere in SODcomplex: row 0 is the northern edge, x grows east.
 
 #[derive(Clone, Debug)]
 pub struct Grid {

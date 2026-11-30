@@ -1,4 +1,4 @@
-//! The JTech3D window: side panel controls, 2D map and 3D view, and the code box.
+//! The SODcomplex window: side panel controls, 2D map and 3D view, and the code box.
 
 use crate::clouds::{cloud_field, CloudParams};
 use crate::grid::{color_to_hex, parse_color, Grid, Img};
@@ -186,6 +186,14 @@ pub struct JApp {
     open_after_save: bool,
     /// the Export menu's options window, while one is open
     export_dialog: Option<ExportKind>,
+    /// the saved picture's shape: "view" (as the 3D view), a ratio such as "16:9", "a4p" /
+    /// "a4l" (ISO paper), or "custom" (snap_height)
+    snap_shape: String,
+    snap_height: usize,
+    /// the Export preview window: open, its picture and what it was made from
+    preview_open: bool,
+    preview_tex: Option<egui::TextureHandle>,
+    preview_key: Option<(Camera, [usize; 2], bool, u64, crate::hq::SnapshotExtras, crate::hq::DofSettings)>,
     /// 3D print width (mm), 2D map DPI and snapshot edge smoothing (export options)
     stl_width_mm: f32,
     /// Export as HTML: the page's detail, picture size, title
@@ -201,7 +209,7 @@ pub struct JApp {
     bold_font: bool,
     /// the logo beside the program's name in the menu bar
     logo: Option<egui::TextureHandle>,
-    /// how long the last Terrain Details Beta update took (ms)
+    /// how long the last Terrain details update took (ms)
     beta_ms: u128,
     /// picture for the base sides: (file path, original pixels)
     base_src: Option<(String, Arc<Img>)>,
@@ -404,6 +412,12 @@ impl JApp {
             shot: screenshot.map(|path| Shot { path, frames: 0, requested: false, idle_frames: 0, start: Instant::now() }),
             toast: None,
             snap_width: 1600,
+            snap_shape: "view".into(),
+            snap_height: 1200,
+            // (JT_PREVIEW=1 opens the Export preview, for automatic checks)
+            preview_open: std::env::var("JT_PREVIEW").is_ok(),
+            preview_tex: None,
+            preview_key: None,
             snap_vignette: false,
             movie_frames: 360,
             movie_fps: 30.0,
@@ -701,8 +715,7 @@ impl JApp {
         );
     }
 
-    /// Clean up stripes (the old Terrain detail section was replaced by Terrain Details Beta;
-    /// projects that use it still get it, with a switch to turn it off in that section).
+    /// Clean up stripes (in Elevation data).
     fn terrain_detail_controls(&mut self, ui: &mut egui::Ui) {
         let r = ui
             .add(egui::Slider::new(&mut self.terrain.clean, 0.0..=1.0).text("Clean up stripes"))
@@ -715,9 +728,9 @@ impl JApp {
         }
     }
 
-    /// Terrain Details Beta: a stack of quick filters (erosion, talus, sediment, terraces, ridges,
+    /// Terrain details: a stack of quick filters (erosion, talus, sediment, terraces, ridges,
     /// distort, noise, dunes, smooth, sharpen, height curve, plateaus), each with a strength and
-    /// where it works, applied top to bottom after the classic terrain detail.
+    /// limits on where it works, applied top to bottom.
     fn terrain_beta_controls(&mut self, ui: &mut egui::Ui) {
         use crate::beta::{self, Filter, KINDS};
         let n = self.terrain.beta.len();
@@ -725,29 +738,19 @@ impl JApp {
         let (alo, ahi) = self.hm_base.min_max();
         let span = (ahi - alo).abs().max(1.0);
         let fz_speed = (span / 300.0).max(0.1);
-        let title = if n == 0 { "Terrain Details Beta".to_string() } else { format!("Terrain Details Beta ({n})") };
+        let title = if n == 0 { "Terrain details".to_string() } else { format!("Terrain details ({n})") };
         // (open when a project uses it; JT_OPEN=beta opens it for automatic checks)
         let mut header = egui::CollapsingHeader::new(self.hdr(&title)).id_salt("terrain_beta").default_open(n > 0);
         if self.shot.is_some() && std::env::var("JT_OPEN").as_deref() == Ok("beta") {
             header = header.open(Some(true));
         }
         header.show(ui, |ui| {
-            reset_button(ui, &mut self.reset_ask, "Terrain Details Beta");
+            reset_button(ui, &mut self.reset_ask, "Terrain details");
             ui.small(
                 "A stack of quick terrain filters, run top to bottom. Each has a strength, and can be limited to an altitude band, a range of \
                  slopes and the way the ground faces, each fading in over a fuzzy zone (as colour layers are).",
             );
             let mut redo = false;
-            // projects made before this section may still use the older terrain detail
-            if self.terrain.detail_active() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.small(RichText::new("This project also uses the older terrain detail (from its code), run before these filters.").color(Color32::from_rgb(200, 120, 0)));
-                    if ui.small_button("Turn it off").on_hover_text("Stop using the older terrain detail (its settings stay in the code until you save)").clicked() {
-                        self.terrain.enabled = false;
-                        redo = true;
-                    }
-                });
-            }
             // ready-made stacks
             ui.horizontal_wrapped(|ui| {
                 ui.label("Start from:");
@@ -777,21 +780,19 @@ impl JApp {
                     redo = true;
                 }
             });
-            // its own refining, when the classic section isn't refining
-            if !self.terrain.detail_active() || self.terrain.refine <= 1 {
+            // the finer working grid
+            {
                 let (dw, dh) = (((self.original.w as f32 * self.resolution).round() as usize).max(2), ((self.original.h as f32 * self.resolution).round() as usize).max(2));
                 let kmax = crate::detail::TerrainDetail::max_refine(dw, dh);
                 let mut k = self.terrain.beta_refine.clamp(1, kmax);
                 let text = if k <= 1 { "Finer grid: off".to_string() } else { format!("Finer grid ×{k}") };
                 let r = ui
                     .add_enabled(kmax > 1, egui::Slider::new(&mut k, 1..=kmax).text(text))
-                    .on_hover_text("Work on a finer grid so the filters can draw finer channels and dunes (smoothly in-between the data's cells). Used when Terrain detail isn't refining; up to about 1600 cells a side.");
+                    .on_hover_text("Work on a finer grid so the filters can draw finer channels and dunes (smoothly in-between the data's cells); up to about 1600 cells a side.");
                 if k != self.terrain.beta_refine.clamp(1, kmax) {
                     self.terrain.beta_refine = k;
                 }
                 redo |= (r.changed() && !r.dragged()) || r.drag_stopped();
-            } else {
-                ui.small("Works on Terrain detail's refined grid.");
             }
             // the stack
             let mut action: Option<(usize, i32)> = None;
@@ -928,9 +929,9 @@ impl JApp {
     fn save_project_dialog(&mut self) {
         let name = Path::new(&self.data_name).file_stem().map(|s| s.to_string_lossy().replace(':', "").replace(' ', "_")).unwrap_or_else(|| "project".into());
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("JTech3D project (R-style code)", &["R"])
+            .add_filter("SODcomplex project (R-style code)", &["R"])
             .add_filter("Text", &["txt"])
-            .set_file_name(format!("{name}_jtech3d.R"))
+            .set_file_name(format!("{name}_sodcomplex.R"))
             .save_file()
         {
             self.project_path = Some(p.clone());
@@ -946,13 +947,13 @@ impl JApp {
         }
     }
 
-    /// Where unsaved work is autosaved: Documents\JTech3D\autosave_jtech3d.R.
+    /// Where unsaved work is autosaved: Documents\SODcomplex\autosave_sodcomplex.R.
     fn autosave_file() -> PathBuf {
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        home.join("Documents").join("JTech3D").join("autosave_jtech3d.R")
+        home.join("Documents").join("SODcomplex").join("autosave_sodcomplex.R")
     }
 
-    /// Where a painted area is kept: beside the project when it has a file, else in JTech3D's
+    /// Where a painted area is kept: beside the project when it has a file, else in SODcomplex's
     /// own folder.
     fn paint_file(&self, layer: usize) -> PathBuf {
         match &self.project_path {
@@ -1858,7 +1859,7 @@ impl JApp {
                     ui.close_menu();
                     self.save_project_dialog();
                 }
-                if ui.button("Open the last autosave").on_hover_text("Load Documents\\JTech3D\\autosave_jtech3d.R (work saved automatically before it had a project file)").clicked() {
+                if ui.button("Open the last autosave").on_hover_text("Load Documents\\SODcomplex\\autosave_sodcomplex.R (work saved automatically before it had a project file)").clicked() {
                     ui.close_menu();
                     self.open_last_autosave();
                 }
@@ -1882,7 +1883,7 @@ impl JApp {
                 });
                 if ui.button("Save elevation data (CSV)…").on_hover_text("The working elevation matrix as numbers").clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("jtech3d_elevation.csv").save_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("sodcomplex_elevation.csv").save_file() {
                         match crate::export::save_csv(&self.hm, &p) {
                             Ok(()) => self.output.push((format!("Saved elevation {}", p.display()), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
@@ -1892,7 +1893,7 @@ impl JApp {
                 ui.separator();
                 if ui.button("Open code file…").on_hover_text(tip("Open code file…")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("JTech3D / R script", &["r", "R", "txt", "jt3d"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex / R script", &["r", "R", "txt"]).pick_file() {
                         if let Ok(s) = std::fs::read_to_string(&p) {
                             self.code = s;
                         }
@@ -1900,7 +1901,7 @@ impl JApp {
                 }
                 if ui.button("Save code file…").on_hover_text("The code box, to keep or to run again later").clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("R script", &["R"]).set_file_name("jtech3d_script.R").save_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("R script", &["R"]).set_file_name("sodcomplex_script.R").save_file() {
                         match std::fs::write(&p, &self.code) {
                             Ok(()) => self.output.push((format!("Saved code {}", p.display()), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
@@ -2039,7 +2040,7 @@ impl JApp {
     }
 
     fn snapshot_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("jtech3d_snapshot.png").save_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
             match self.snapshot(&p, None, None, None) {
                 Ok(()) => {
                     self.output.push((format!("Saved snapshot {}", p.display()), false));
@@ -2848,12 +2849,25 @@ impl JApp {
         });
     }
 
+    /// The saved picture's size: the width chosen, and the height from the chosen shape (the 3D
+    /// view's own shape by default, a fixed ratio, or a height of its own).
     fn snapshot_size(&self) -> (usize, usize) {
         let w = self.snap_width.max(64);
-        match self.view_key {
-            Some((_, s, ..)) if s[0] > 10 => (w, ((s[1] as f32 * w as f32 / s[0] as f32) as usize).max(64)),
-            _ => (w, w * 3 / 4),
-        }
+        let by = |r: f32| ((w as f32 * r).round() as usize).max(64);
+        let h = match self.snap_shape.as_str() {
+            "custom" => self.snap_height.max(64),
+            "16:9" => by(9.0 / 16.0),
+            "4:3" => by(3.0 / 4.0),
+            "3:2" => by(2.0 / 3.0),
+            "1:1" => w,
+            "a4p" => by(std::f32::consts::SQRT_2),
+            "a4l" => by(1.0 / std::f32::consts::SQRT_2),
+            _ => match self.view_key {
+                Some((_, s, ..)) if s[0] > 10 => by(s[1] as f32 / s[0] as f32),
+                _ => by(0.75),
+            },
+        };
+        (w, h)
     }
 
     /// render_movie-style turntable: one full turn rendered on a background thread.
@@ -2895,7 +2909,7 @@ impl JApp {
         std::thread::spawn(move || {
             let frame_dir = match kind {
                 "frames" => target.clone(),
-                _ => std::env::temp_dir().join(format!("jtech3d_frames_{}", std::process::id())),
+                _ => std::env::temp_dir().join(format!("sodcomplex_frames_{}", std::process::id())),
             };
             let _ = std::fs::create_dir_all(&frame_dir);
             let still = render3d::build_scene(&hm, tex.clone(), &view, &clouds, bp.as_ref(), None, 700);
@@ -3508,6 +3522,7 @@ impl eframe::App for JApp {
             }
         }
         self.export_window(ctx);
+        self.export_preview(ctx);
         self.point_window(ctx);
         self.preset_window(ctx);
         self.reset_dialog(ctx);
@@ -3599,7 +3614,7 @@ fn tip(label: &str) -> &'static str {
 
 // ----------------------------------------------------------------- defaults and resets
 
-/// The 3D settings JTech3D starts with (rayshader's plot_3d defaults plus water shown).
+/// The 3D settings SODcomplex starts with (rayshader's plot_3d defaults plus water shown).
 fn default_view() -> View3D {
     let mut view = View3D::default();
     view.water = true;
@@ -4701,15 +4716,7 @@ impl JApp {
         let d = MapSettings::default();
         let v = default_view();
         match section {
-            "Terrain detail" => {
-                // the sliders only: the tick box and the stripe clean-up stay as they are
-                let (on, clean) = (self.terrain.enabled, self.terrain.clean);
-                // (the beta section keeps its own stack)
-                let (beta, beta_refine) = (self.terrain.beta.clone(), self.terrain.beta_refine);
-                self.terrain = crate::detail::TerrainDetail { enabled: on, clean, beta, beta_refine, ..crate::detail::TerrainDetail::default() };
-                self.rederive();
-            }
-            "Terrain Details Beta" => {
+            "Terrain details" => {
                 self.terrain.beta.clear();
                 self.terrain.beta_refine = 1;
                 self.rederive();
@@ -4854,6 +4861,8 @@ impl JApp {
             }
             "Export options" => {
                 self.snap_width = 1600;
+                self.snap_shape = "view".into();
+                self.snap_height = 1200;
                 self.snap_smooth = 3;
                 self.stl_width_mm = 125.0;
                 self.map_dpi = 300.0;

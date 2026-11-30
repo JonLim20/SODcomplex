@@ -311,7 +311,7 @@ pub fn load(path: &Path) -> Result<VectorData, String> {
         "shp" => load_shapefile(path)?,
         "kml" => load_kml(path)?,
         "gpx" => load_gpx(path)?,
-        _ => return Err(format!("'.{ext}' is not a vector file JTech3D reads (GeoJSON, shapefile .shp, KML or GPX).")),
+        _ => return Err(format!("'.{ext}' is not a vector file SODcomplex reads (GeoJSON, shapefile .shp, KML or GPX).")),
     };
     d.name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     d.path = full_path(path);

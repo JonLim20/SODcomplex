@@ -429,7 +429,7 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
         c.seed,
         n(c.time)
     );
-    // JTech3D's cloud shape and light additions, only when used
+    // SODcomplex's cloud shape and light additions, only when used
     let d = crate::clouds::CloudParams::default();
     let mut cloud_args = cloud_args;
     let extra: Vec<String> = [

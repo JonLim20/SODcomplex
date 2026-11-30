@@ -93,7 +93,7 @@ pub fn save_obj(hm: &Grid, tex: &Img, zscale: f32, base_depth: f32, path: &Path)
     let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut o = std::io::BufWriter::new(f);
     let e = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
-    e(writeln!(o, "# JTech3D terrain\nmtllib {stem}.mtl\no terrain"))?;
+    e(writeln!(o, "# SODcomplex terrain\nmtllib {stem}.mtl\no terrain"))?;
     for &y in &ys {
         for &x in &xs {
             let h = hm.get(x, y);
@@ -168,7 +168,8 @@ pub fn save_stl(hm: &Grid, zscale: f32, base_depth: f32, width_mm: f32, path: &P
     let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut o = std::io::BufWriter::new(f);
     let mut header = [0u8; 80];
-    header[..17].copy_from_slice(b"JTech3D model STL");
+    let name = b"SODcomplex model STL";
+    header[..name.len()].copy_from_slice(name);
     let e = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
     e(o.write_all(&header))?;
     e(o.write_all(&(tris.len() as u32).to_le_bytes()))?;

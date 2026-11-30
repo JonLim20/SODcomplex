@@ -89,41 +89,19 @@ it raises or lowers the heights where it lies, for example woodland canopy above
 terrain. Where layers lie is decided on the undisplaced ground (`hm_base`), so displacement
 never feeds back into the masks.
 
-## 5. Terrain detail and erosion (detail.rs, erosion.rs)
+## 5. Terrain details (detail.rs, beta.rs)
 
-`detail::apply_cell` makes coarse data look natural up close, deterministically (a unit test
-checks that each run gives the same result):
+`detail::apply_cell` reshapes the terrain, deterministically: the same settings always give
+the same heights, and a unit test checks this. It runs three steps:
 
-1. **Clean up**: removes fine stripes and whole-metre steps common in DEMs, on the data's
-   own cells (applied even when the detail box is off).
-2. **Refine**: grids up to about 1600 cells a side may be made up to 12× finer
-   (Catmull-Rom interpolation), with natural detail added between the data's cells.
-3. **Alpine crests**: "sharp crests" above 1 reshapes the mountains into horns and
-   knife-edge ridges above broad valleys.
-4. **Rock strata**: stepped ledges with wobbling, irregular layer thickness, hardness and
-   dip.
-5. **Roughness**: fractal rock texture, rounded to ridged, strongest on steep ground.
-6. **Gullies**: channels carved along where water would flow. **Debris**: rock fall and
-   scree heaped at the foot of slopes, only scattered on flat ground.
-7. **Erosion** (`erosion::erode`), a hydraulic and thermal simulation on a grid of at most
-   about 400 cells a side, with the change laid back onto the full grid. Each step:
-   - routes water downhill over the ground with its lakes filled (priority flood),
-     accumulating flow;
-   - cuts in where the water can carry more sediment than it holds (stream power,
-     flow^0.5 × slope), and drops sediment where it slows, a little unevenly so channels
-     meander;
-   - wears banks back beside channels (less downcutting gives wider valleys);
-   - lets slopes steeper than the talus angle slump onto the ground below.
-
-   The parameters (fluvial strength, rock softness, downcutting, base level, thermal) follow
-   the parameter set of classic erosion tools; the method is SODcomplex's own.
-
-### Terrain Details Beta (beta.rs)
-
-This is a second, independent way to reshape the terrain: an ordered **stack of filters**,
-modelled on the filter stacks of landscape tools such as World Creator. It runs after the
-classic detail above, on its grid. It can also refine on its own: Catmull-Rom interpolation
-when the classic section isn't refining.
+1. **Clean up** (the Elevation data section's "Clean up stripes"): 3 × 3 median passes with a
+   little smoothing. Fine stripes and whole-metre steps common in DEMs disappear, while real
+   edges stay.
+2. **Finer grid** (`beta_refine`): when filters are on, grids up to about 1600 cells a side
+   may be made up to 12× finer with Catmull-Rom interpolation. The filters can then draw
+   finer channels and dunes.
+3. **The filter stack** (the "Terrain details" section, `beta.rs`): an ordered stack of quick
+   filters, modelled on the filter stacks of landscape tools such as World Creator.
 
 Each filter has a strength (0–1.5), two settings, a seed for patterned filters, and
 **limits** like a colour layer's:
@@ -137,10 +115,9 @@ mask. Flat ground under about 2–10° has no facing, so it stays in. The result
 `h + (filtered − h)·strength·mask`. Missing cells are filled for the work and restored
 afterwards.
 
-The older terrain detail no longer has a panel section. Projects and presets that set it in
-`use_heightmap()` still get it exactly as before (`detail::apply_classic`); the test
-`presets_look_as_before` checks this bit for bit.
-
+Older projects may still name the settings of an earlier terrain detail system
+(`terrain = TRUE`, `roughness`, `gullies`, `erosion`...). They still run: those settings are
+accepted and ignored, with a note in Output.
 | Filter | Method |
 |---|---|
 | erosion | Priority-flood drainage (pits filled to spill points, D8 receivers, flow accumulated from the highest cells down). Stream power is `√area × tan(slope)`, normalised by its 99.5th percentile. The cut is a narrow blur plus a wide blur (valley width) of that field, times depth × 6% of the relief |

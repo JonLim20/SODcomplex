@@ -35,26 +35,10 @@ Quick start
       detail        share of the cells kept (1 = all)
       swap, flip    swap rows and columns (R matrix layout) / turn north and south over
       clean = 0     0-1, remove thin stripes and whole-metre steps in the data
-      Terrain detail (as the panel's Terrain detail section):
-      terrain = TRUE     switch the detail on
-      refine = 3         1-12, make the grid finer first, adding natural detail between cells
-      roughness = 0.6    0-2, rock texture         roughness_size = 8   its size in cells
-      ridged = 0.7       0-4, sharp crests (above 1: pointed alpine peaks)
-      gullies = 0.6      0-2, river channels
-      terraces = 0       0-1, rock strata          terrace_count = 12   number of layers
-      strata_irregular = 0   0-1, wavy, tilted and uneven layers
-      debris = 0         0-1, scree at the foot of slopes
-      debris_size = 2    block size in cells       debris_seed = 1, detail_seed = 1
-      Erosion simulation (water cuts valleys and lays down sediment; steep slopes slump):
-      erosion = 0        0-1, how long it runs (0 = off)
-      fluvial = 1        0-3, water erosion        softness = 0.5       0-1, soft rock: many fine gullies
-      downcutting = 0.6  0-1, 1 = narrow gorges, 0 = broad rounded valleys
-      base_level = 0     0-1 of the height range, no cutting below it (sea or lake level)
-      thermal = 0.3      0-1, slope collapse into scree (talus 42 degrees at 0 .. 25 at 1)
-      Terrain Details Beta (the panel's section of that name; the older detail above is still
-      read from projects): a stack of quick filters, run top to bottom, as one text separated by ;
-      beta = "erosion strength=1 depth=1.2 width=2; talus angle=38 passes=8 where=steep"
-      beta_refine = 1    1-12, work on a finer grid (when the detail above isn't refining)
+      Terrain details (as the panel's Terrain details section): a stack of quick filters, run top
+      to bottom, as one text separated by ;
+      beta = "erosion strength=1 depth=1.2 width=2; talus angle=38 passes=8 min_slope=15"
+      beta_refine = 1    1-12, work on a finer grid (smooth in-between the data's cells)
       filters and their settings (each also strength=0..1.5, seed= for the patterned ones, off to
       switch it off, and limits like colour layers: min_alt= max_alt= (elevation units),
       min_slope= max_slope= (degrees), facing= facing_spread= (degrees), each with a _fuzzy= zone,
@@ -63,8 +47,8 @@ Quick start
         terraces steps sharpness ridges size height       warp size amount
         noise size roughness     dunes wavelength wind    smooth radius keep
         sharpen radius amount    curve gamma contrast     plateau level flatness
-  add_terrain_detail(hm, roughness = 1, debris = 0.5, ...)
-      The same terrain detail on any matrix; returns the new matrix.
+  add_terrain_detail(hm, beta = "noise size=6", beta_refine = 1, clean = 0)
+      The same terrain details on any matrix; returns the new matrix.
   sample_terrain(kind = "redlake")
       A sample dataset as a matrix ("kayira", "benmacdhui", "tasikkenyir", "redlake" or "suungaaciq").
   set_heightmap(hm, name)
@@ -229,7 +213,7 @@ Quick start
       Floating cloud layers.
       cloud_cover = 0.5, frequency = 0.005, fractal_levels = 16, sun_altitude = 10,
       sun_angle = 315, seed = 1, time = 0, clear_clouds = TRUE (remove them)
-      Shape and light (JTech3D; all 0 = rayshader's plain clouds):
+      Shape and light (SODcomplex; all 0 = rayshader's plain clouds):
       taper = 0 (thin towards the top: rounded crowns), edge_sharpness = 0, warp = 0 (billows),
       wisps = 0, light_propagation = 0 (bright right through at 1), silver_lining = 0,
       sky_light = 0, sky_tint = "#a9c0de" (light from the sky in the shaded parts),

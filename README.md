@@ -28,11 +28,10 @@ a thread pool and the native file dialogs.
 1. Install Rust:      https://rustup.rs  (on Windows, the default MSVC toolchain)
 2. Get the code:      git clone <this repository>, then cd into it
 3. Build:             cargo build --release
-4. Run:               target\release\jtech3d.exe
+4. Run:               target\release\sodcomplex.exe
 ```
 
-The executable is called `jtech3d.exe` (the crate's original internal name). Rename it to
-`SODcomplex.exe` to share it. The first build downloads the dependencies listed in
+Rename the executable `SODcomplex.exe` to share it. The first build downloads the dependencies listed in
 `Cargo.lock` from crates.io and takes a few minutes. [docs/BUILDING.md](docs/BUILDING.md)
 covers toolchains, tests, command-line options and packaging.
 
@@ -43,7 +42,7 @@ covers toolchains, tests, command-line options and packaging.
 | [docs/BUILDING.md](docs/BUILDING.md) | Building, running, command-line options and test hooks, the tests, packaging a release, toolchain notes |
 | [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) | The architecture: how data flows from a file to the 2D map, the 3D view and the exports; threads, caching, projects, presets, the panel ↔ code round trip |
 | [docs/MODULES.md](docs/MODULES.md) | Every source file: what it holds and its main types and functions |
-| [docs/RENDERING.md](docs/RENDERING.md) | The algorithms: 2D shading, water, clouds, colour layers, terrain detail and erosion, the 3D renderer and its camera, high-quality renders, the HTML viewer |
+| [docs/RENDERING.md](docs/RENDERING.md) | The algorithms: 2D shading, water, clouds, colour layers, terrain details (the filter stack), the 3D renderer and its camera, high-quality renders, the HTML viewer |
 | [docs/DATA_AND_FORMATS.md](docs/DATA_AND_FORMATS.md) | Files read and written: elevation, rasters, vectors, projects, the packed sample format, GeoTIFF output, attribution files, the web page; the downloader and its sources |
 | [docs/SCRIPTING.md](docs/SCRIPTING.md) | The code box language: syntax, values, how a script turns into changes in the window, and how to add a command |
 | [src/help.txt](src/help.txt) | The full command reference (shown by `help()` in the program) |
@@ -51,7 +50,7 @@ covers toolchains, tests, command-line options and packaging.
 ## Repository layout
 
 ```text
-Cargo.toml, Cargo.lock    the crate (named "jtech3d") and its exact dependency versions
+Cargo.toml, Cargo.lock    the crate (named "sodcomplex") and its exact dependency versions
 src/                      all program code (Rust), plus help.txt and viewer.html, which
                           are compiled into the program with include_str!
 assets/*.sodem.gz         the built-in sample elevation data in a compact format (see

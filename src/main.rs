@@ -1,11 +1,10 @@
-// the shared (release) build opens only its window, no console window behind it
+﻿// the shared (release) build opens only its window, no console window behind it
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod beta;
 mod clouds;
 mod detail;
-mod erosion;
 mod export;
 mod export_html;
 mod fetch;
