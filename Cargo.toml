@@ -1,11 +1,11 @@
 [package]
-name = "jtech3d"
+name = "sodcomplex"
 version = "0.13.0"
 edition = "2021"
 description = "SODcomplex - a standalone desktop studio for shaded 2D and 3D maps from elevation data"
 
 [[bin]]
-name = "jtech3d"
+name = "sodcomplex"
 path = "src/main.rs"
 
 [dependencies]
@@ -37,7 +37,7 @@ debug = false
 panic = "abort"
 incremental = false
 
-# the libraries (window, fonts, file formats) are built for size; JTech3D's own code, where the
+# the libraries (window, fonts, file formats) are built for size; SODcomplex's own code, where the
 # rendering happens, stays built for speed
 [profile.release.package."*"]
 opt-level = "s"

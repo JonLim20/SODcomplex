@@ -60,7 +60,7 @@ pub fn calculate_normals(hm: &Grid, zscale: f32) -> Normals {
 
 /// Built-in sphere_shade palettes: light, shadow, left, right, center (sRGB hex).
 pub const PALETTES: &[(&str, [&str; 5])] = &[
-    // JTech3D's own default: the greens of a temperate mosaic grassland (sunlit fresh grass,
+    // SODcomplex's own default: the greens of a temperate mosaic grassland (sunlit fresh grass,
     // deep hedgerow green, meadow and pasture greens, pale summer grass)
     ("verdant", ["#e4ee9c", "#24502f", "#86b464", "#4d8a4c", "#a8cd7d"]),
     ("imhof1", ["#fff673", "#55967a", "#8fb28a", "#55967a", "#cfe0a9"]),
@@ -617,7 +617,7 @@ pub fn detect_water(hm: &Grid, zscale: f32, cutoff: f32, min_area: Option<f32>, 
 }
 
 /// Water below a level: every connected patch of cells at or below `level` larger than
-/// `min_area` cells (default cells/400, as detect_water). JTech3D addition.
+/// `min_area` cells (default cells/400, as detect_water). SODcomplex addition.
 pub fn water_below(hm: &Grid, level: f32, min_area: Option<f32>) -> Grid {
     let (w, h) = (hm.w, hm.h);
     let below: Vec<bool> = hm.data.iter().map(|v| v.is_finite() && *v <= level).collect();

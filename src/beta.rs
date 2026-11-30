@@ -1,13 +1,13 @@
-//! Terrain Details Beta: a stack of quick terrain filters applied top to bottom, after the idea
+//! Terrain details: a stack of quick terrain filters applied top to bottom, after the idea
 //! of the filter stacks in landscape tools such as World Creator (hydraulic erosion, talus,
 //! sediment, terraces, ridges, distortion, noise, dunes, smoothing, sharpening, height curves
-//! and plateaus, each with a strength and a mask saying where it works). The arithmetic is
+//! and plateaus, each with a strength and limits on where it works). The arithmetic is
 //! SODcomplex's own and every filter is one or a few passes over the grid, so the stack stays
-//! as quick as the classic Terrain detail.
+//! quick.
 //!
 //! The stack is written in code as one text, `beta = "erosion strength=0.8 depth=1 width=2;
-//! talus where=steep angle=38 passes=8"`: filters separated by `;`, each its name then
-//! `key=value` settings, `where=` for its mask and `off` when it's switched off.
+//! talus angle=38 passes=8 min_slope=15 min_slope_fuzzy=20"`: filters separated by `;`, each its
+//! name then `key=value` settings (its limits too) and `off` when it's switched off.
 
 use crate::clouds::Perlin;
 use crate::grid::Grid;

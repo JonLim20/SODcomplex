@@ -21,7 +21,7 @@ pub struct CloudParams {
     pub fractal_levels: usize,
     pub attenuation_coef: f32,
     pub seed: u32,
-    // --- JTech3D additions after the ideas of landscape renderers' cloud layers (Terragen's
+    // --- SODcomplex additions after the ideas of landscape renderers' cloud layers (Terragen's
     // cloud base/depth, taper top and base, edge sharpness, lead-in warp, micro wisps, drift,
     // light propagation, sun glow / silver lining, environment light and tint). All 0 = rayshader.
     /// thin the cloud towards its top (rounded crowns) and a little at its base (0..1)
@@ -214,7 +214,7 @@ pub fn cloud_field(hm_w: usize, hm_h: usize, p: &CloudParams, max_side: usize) -
     let cover = p.cloud_cover.clamp(0.0, 1.0);
     let alpha_coef = if cover > 0.0 { 1.0 - 1.0 / cover } else { -1e9 };
     let frac = Fractal::new(p.seed, p.fractal_levels, p.frequency);
-    // the JTech3D shape additions (all off by default, so render_clouds stays rayshader's)
+    // the SODcomplex shape additions (all off by default, so render_clouds stays rayshader's)
     let warp_noise = [Perlin::new(p.seed.wrapping_add(901)), Perlin::new(p.seed.wrapping_add(907))];
     let wisp_noise = Perlin::new(p.seed.wrapping_add(919));
     let warp = p.warp.clamp(0.0, 1.0) * 0.6 / p.frequency.max(1e-6);

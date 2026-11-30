@@ -78,7 +78,7 @@ error still apply.
 
 "Code from current settings" writes the panel's state as a script (`JApp::make_code`):
 
-1. `use_heightmap(...)`: the data and its detail, swap, flip and terrain detail settings
+1. `use_heightmap(...)`: the data and its detail, swap, flip and terrain details settings
    (`data_code`);
 2. the layers the panel keeps: vector layers (with their 3D points and labels), the raster
    and the colour layers (`project_head`);

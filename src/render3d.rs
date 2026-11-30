@@ -220,7 +220,7 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        // JTech3D's starting view (the person's choice): looking north, 30° down, zoom 0.619,
+        // SODcomplex's starting view (the person's choice): looking north, 30° down, zoom 0.619,
         // 50° perspective. plot_3d() in code keeps rayshader's 45/45.
         Camera { theta: 0.0, phi: 30.0, zoom: 0.619, fov: 50.0, pan: [0.0, 0.0] }
     }
