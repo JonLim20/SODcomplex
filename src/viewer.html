@@ -35,6 +35,11 @@
   .dialinfo b { color: #fff; font-weight: 600; margin-left: 4px; }
   .dialinfo .note { margin-top: 2px; }
   #panel .head .logo { width: 22px; height: 22px; flex: none; }
+  #panel .head .hide { background: none; border: none; color: #9aa6ae; font-size: 13px; padding: 2px 4px; line-height: 1; }
+  #panel .head .hide:hover { color: #fff; background: rgba(255,255,255,0.1); }
+  #showpanel { position: absolute; left: 10px; top: 10px; width: 32px; height: 32px; padding: 0; font-size: 16px;
+    background: rgba(25, 30, 34, 0.75); border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; color: #e6e9eb; opacity: 0.7; }
+  #showpanel:hover { opacity: 1; background: rgba(25, 30, 34, 0.9); }
   .bgrow { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #cfd6db; }
   .bgrow span { flex: 1; }
   .bgrow input[type=color] { width: 42px; height: 22px; padding: 0; border: 1px solid #56697a; border-radius: 3px; background: none; cursor: pointer; }
@@ -53,7 +58,7 @@
 <canvas id="marks"></canvas>
 <img id="legend" alt="Key">
 <div id="panel">
-  <div class="head" id="head" title="Show or hide the settings"><span class="burger">&#9776;</span><img class="logo" id="logo" alt="" style="display:none"><span class="t" id="ttl"></span></div>
+  <div class="head" id="head" title="Show or hide the settings"><span class="burger">&#9776;</span><img class="logo" id="logo" alt="" style="display:none"><span class="t" id="ttl"></span><button class="hide" id="hidepanel" title="Hide the settings panel (H shows it again)">&#10005;</button></div>
   <div class="body">
     <details open>
       <summary>Light</summary>
@@ -92,6 +97,7 @@
     <div class="credit">Made with SODcomplex</div>
   </div>
 </div>
+<button id="showpanel" title="Show the settings panel (H)" style="display:none">&#9776;</button>
 <div id="msg">Loading the 3D scene&hellip;</div>
 <script id="meta" type="application/json">%%META%%</script>
 <script id="bin" type="application/octet-stream">%%DATA%%</script>
@@ -134,8 +140,22 @@ precision highp float;
 in vec2 vUV; in vec3 vN; in vec3 vW; in vec3 vE; in vec4 vC;
 uniform sampler2D uTex; uniform int uMode; uniform vec4 uColor; uniform bool uLit; uniform bool uSmooth;
 uniform vec3 uSun; uniform float uSunK; uniform float uBright; uniform vec3 uEye;
+// the reflection pass keeps only what is above the water
+uniform bool uClip; uniform float uClipY;
+// the shaded water: the reflection picture, the wind's roughness, and how it reflects
+uniform bool uWater; uniform sampler2D uRefl; uniform sampler2D uRough; uniform vec2 uView;
+uniform float uDpr; uniform bool uPersp; uniform vec3 uViewDir;
+uniform float uWSky; uniform float uWFreq; uniform vec2 uWGrid;
 out vec4 o;
+// gradient noise for the ripples that break up the mirror
+vec2 hash2(vec2 p) { p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3))); return -1.0 + 2.0 * fract(sin(p) * 43758.5453); }
+float gnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(dot(hash2(i), f), dot(hash2(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0)), u.x),
+             mix(dot(hash2(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0)), dot(hash2(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0)), u.x), u.y) * 1.4;
+}
 void main() {
+  if (uClip && vW.y < uClipY) discard;
   vec4 c = uMode == 1 ? texture(uTex, vUV) : (uMode == 2 ? vC : vec4(1.0));
   c *= uColor;
   if (c.a < 0.004) discard;
@@ -148,7 +168,27 @@ void main() {
     float dif = max(dot(n, uSun), 0.0);
     sh *= mix(1.0, 0.28 + 1.05 * dif, uSunK);
   }
-  o = vec4(pow(max(l * sh * uBright, 0.0), vec3(1.0 / 2.2)), c.a);
+  l *= sh;
+  if (uWater) {
+    // as SODcomplex's 3D view: Schlick's Fresnel term for water (2% straight down), lifted so
+    // the mirror shows from above, less where the wind roughens the water; the mirror is
+    // shifted by ripples, open sky reflects half as strongly, rough water blurs towards the sky
+    vec3 vd = uPersp ? (uEye - vW) : uViewDir;
+    float cosv = min(abs(normalize(vd).y), 1.0);
+    float schlick = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
+    float rough = texture(uRough, vUV).r;
+    float amount = clamp(uWSky * (0.3 + 0.7 * sqrt(schlick)) * (1.0 - 0.45 * rough), 0.0, 1.0);
+    vec2 g = vUV * uWGrid * uWFreq * 1.7;
+    vec2 off = vec2(gnoise(g + vec2(2.2, 0.0)), -0.6 * gnoise(g + vec2(0.0, 5.9))) * rough * 5.0 * uDpr;
+    vec4 m = texture(uRefl, (gl_FragCoord.xy + off) / uView);
+    vec3 sky = pow(vec3(0.81, 0.89, 0.94), vec3(2.2));
+    vec3 rc;
+    if (m.a < 0.02) { amount *= 0.5; rc = sky; }
+    else { rc = mix(pow(m.rgb, vec3(2.2)), sky, rough * 0.35); }
+    l = mix(l, rc, amount);
+    c.a += (1.0 - c.a) * amount;
+  }
+  o = vec4(pow(max(l * uBright, 0.0), vec3(1.0 / 2.2)), c.a);
 }`;
 function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
 const prog = gl.createProgram();
@@ -158,7 +198,8 @@ gl.linkProgram(prog);
 if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
 gl.useProgram(prog);
 const U = {};
-for (const n of ["uMV", "uP", "uTex", "uMode", "uColor", "uLit", "uSmooth", "uSun", "uSunK", "uBright", "uEye"]) U[n] = gl.getUniformLocation(prog, n);
+for (const n of ["uMV", "uP", "uTex", "uMode", "uColor", "uLit", "uSmooth", "uSun", "uSunK", "uBright", "uEye",
+  "uClip", "uClipY", "uWater", "uRefl", "uRough", "uView", "uDpr", "uPersp", "uViewDir", "uWSky", "uWFreq", "uWGrid"]) U[n] = gl.getUniformLocation(prog, n);
 
 // a vertex array from positions (and optional uv, normals, colours) with indices or without
 function mesh(pos, uv, nor, col, idx, mode) {
@@ -232,12 +273,33 @@ const draws = [];
 draws.push({ part: terrain, m: 0, tr: false, smooth: true, c: [0, 0, 0] });
 if (G.ni > 0) {
   const gm = mesh(new Float32Array(buf, G.pos, G.nv * 3), new Float32Array(buf, G.uv, G.nv * 2), null, null, new Uint32Array(buf, G.idx, G.ni));
-  for (const g of M.groups) draws.push({ part: sub(gm, g.first, g.n), m: g.m, tr: g.tr, smooth: false, c: g.c, shadow: !!(M.shadow && M.shadow.m === g.m) });
+  for (const g of M.groups) draws.push({ part: sub(gm, g.first, g.n), m: g.m, tr: g.tr, smooth: false, c: g.c, shadow: !!(M.shadow && M.shadow.m === g.m), water: !!M.mats[g.m].water, cloud: !!M.mats[g.m].cloud });
 }
 for (const p of M.planes) {
   const pp = new Float32Array(tpos); for (let k = 1; k < pp.length; k += 3) pp[k] = p.y;
-  draws.push({ part: mesh(pp, tuv, null, null, tidx), m: p.m, tr: p.tr, smooth: false, c: [0, p.y, 0] });
+  draws.push({ part: mesh(pp, tuv, null, null, tidx), m: p.m, tr: p.tr, smooth: false, c: [0, p.y, 0], water: !!M.mats[p.m].water, cloud: !!M.mats[p.m].cloud });
 }
+
+// water reflections: the land (and the clouds) mirrored in the water plane are drawn into a
+// picture first, which the water then mixes in (see the shader)
+const WR = M.water && draws.some(d => d.water) ? M.water : null;
+let reflFbo = null, reflTex = null, reflDepth = null;
+function makeReflection() {
+  if (!WR) return;
+  if (!reflFbo) { reflFbo = gl.createFramebuffer(); reflTex = gl.createTexture(); reflDepth = gl.createRenderbuffer(); }
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, reflTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cv.width, cv.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, reflDepth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, cv.width, cv.height);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, reflFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, reflTex, 0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, reflDepth);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+// the view seen in the mirror: heights turned over about the water level
+function mirrored(mv, y) { const m = new Float32Array(mv); for (let i = 0; i < 4; i++) { m[12 + i] = mv[12 + i] + 2 * y * mv[4 + i]; m[4 + i] = -mv[4 + i]; } return m; }
 const lines = M.lines.map(l => ({ part: mesh(new Float32Array(buf, l.off, l.n * 3), null, null, null, null, gl.LINES), c: l.c, a: l.a }));
 
 // points: small spheres
@@ -380,6 +442,18 @@ $("lab").onchange = e => { showLab = e.target.checked; redraw(); };
 const panel = $("panel");
 if (window.innerWidth < 600) panel.classList.add("closed");
 $("head").onclick = () => panel.classList.toggle("closed");
+// hide the whole panel (✕ or H); a small button in the corner (or H) brings it back. It starts
+// hidden when the page was exported that way, or when the address ends in #nopanel
+function showPanel(on) {
+  panel.style.display = on ? "" : "none";
+  $("showpanel").style.display = on ? "none" : "";
+}
+$("hidepanel").onclick = e => { e.stopPropagation(); showPanel(false); };
+$("showpanel").onclick = () => showPanel(true);
+window.addEventListener("keydown", e => {
+  if ((e.key === "h" || e.key === "H") && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target && /INPUT|TEXTAREA/.test(e.target.tagName))) showPanel(panel.style.display === "none");
+});
+showPanel(!(M.panel === false || location.hash === "#nopanel"));
 
 // the key, flat on the picture
 const lg = $("legend");
@@ -403,6 +477,7 @@ function resize() {
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
   mk.width = Math.round(W * dpr); mk.height = Math.round(H * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  makeReflection();
   placeLegend(); redraw();
 }
 // the background colour, and the ground shadow's colour that goes with it
@@ -443,15 +518,37 @@ function drawPart(p) {
 }
 function render() {
   P = camera();
-  gl.viewport(0, 0, cv.width, cv.height);
-  gl.clearColor(bgc[0], bgc[1], bgc[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
   gl.useProgram(prog);
-  gl.uniformMatrix4fv(U.uMV, false, P.mv); gl.uniformMatrix4fv(U.uP, false, P.pm);
-  gl.uniform1i(U.uTex, 0);
+  gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uRefl, 1); gl.uniform1i(U.uRough, 2);
+  gl.uniform1i(U.uWater, 0); gl.uniform1i(U.uClip, 0);
   const sd = sunDir(); gl.uniform3f(U.uSun, sd[0], sd[1], sd[2]);
   gl.uniform1f(U.uBright, L.br); gl.uniform3f(U.uEye, P.eye[0], P.eye[1], P.eye[2]);
+  gl.uniformMatrix4fv(U.uP, false, P.pm);
   const lightOn = k => gl.uniform1f(U.uSunK, k ? L.sun : 0);
+  if (WR) {
+    // the reflection picture: what is above the water, mirrored in it, against the sky
+    // (its alpha marks where something was mirrored; open sky stays at 0)
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, reflFbo);
+    gl.viewport(0, 0, cv.width, cv.height);
+    gl.clearColor(0.81, 0.89, 0.94, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix4fv(U.uMV, false, mirrored(P.mv, WR.y));
+    gl.uniform1i(U.uClip, 1); gl.uniform1f(U.uClipY, WR.y);
+    gl.disable(gl.BLEND); gl.depthMask(true); lightOn(true);
+    useMat(draws[0].m); gl.uniform1i(U.uSmooth, 1); drawPart(draws[0].part);
+    if (WR.clouds) {
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+      const cl = draws.filter(d => d.cloud).map(d => ({ d, k: P.depthOf([d.c[0], 2 * WR.y - d.c[1], d.c[2]]) })).sort((a, b) => b.k - a.k);
+      for (const { d } of cl) { useMat(d.m); gl.uniform1i(U.uSmooth, 0); drawPart(d.part); }
+      gl.depthMask(true);
+    }
+    gl.uniform1i(U.uClip, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(bgc[0], bgc[1], bgc[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(U.uMV, false, P.mv);
   // solid parts, pushed back a hair so lines on them stay visible
   gl.disable(gl.BLEND); gl.depthMask(true);
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 2);
@@ -477,6 +574,19 @@ function render() {
       gl.uniform4f(U.uColor, shadowCol[0], shadowCol[1], shadowCol[2], 1); gl.uniform1f(U.uSunK, 0); gl.uniform1f(U.uBright, 1);
       drawPart(d.part);
       gl.uniform1f(U.uSunK, L.sun); gl.uniform1f(U.uBright, L.br);
+      continue;
+    }
+    if (d.water && WR) {
+      // the shaded water mixes in the reflection picture
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, reflTex);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, textures[WR.rough]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(U.uWater, 1);
+      gl.uniform2f(U.uView, cv.width, cv.height); gl.uniform1f(U.uDpr, cv.width / W);
+      gl.uniform1i(U.uPersp, P.persp ? 1 : 0); gl.uniform3f(U.uViewDir, P.r2[0], P.r2[1], P.r2[2]);
+      gl.uniform1f(U.uWSky, WR.sky); gl.uniform1f(U.uWFreq, WR.freq); gl.uniform2f(U.uWGrid, WR.grid[0], WR.grid[1]);
+      drawPart(d.part);
+      gl.uniform1i(U.uWater, 0);
       continue;
     }
     drawPart(d.part);

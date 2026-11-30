@@ -286,6 +286,24 @@ pub struct WebMat {
     pub color: [f32; 3],
     pub alpha: f32,
     pub lit: bool,
+    /// the shaded water surface (it shows the reflections) / a cloud layer
+    pub water: bool,
+    pub cloud: bool,
+}
+
+/// How the shaded water reflects, for the HTML export: the water level (scene units), how
+/// strongly it reflects, the ripple strength, frequency (per cell) and wind, the grid size in
+/// cells, whether the clouds are mirrored too, and the roughness picture (how much the wind
+/// ruffles each part of the water, in red, over the grid).
+pub struct WebWater {
+    pub y: f32,
+    pub sky: f32,
+    pub waves: f32,
+    pub freq: f32,
+    pub wind: f32,
+    pub grid: [f32; 2],
+    pub clouds: bool,
+    pub rough: Img,
 }
 
 /// The scene's pieces for the HTML export: vertices used by the kept triangles, triangles by
@@ -303,6 +321,8 @@ pub struct WebParts {
     /// the ground shadow, drawn see-through so it suits any background: (material, the colour
     /// given for it (sRGB) or none to darken the background, how dark)
     pub shadow: Option<(usize, Option<[f32; 3]>, f32)>,
+    /// the water's reflections, when the shaded water reflects
+    pub water: Option<WebWater>,
 }
 
 /// Take a scene apart for the HTML export. `skip_terrain` leaves out the terrain surface
@@ -339,20 +359,52 @@ pub fn web_parts(scene: &Scene, skip_terrain: bool) -> WebParts {
     let mut mats: Vec<WebMat> = scene
         .mats
         .iter()
-        .map(|m| match &m.kind {
-            MatKind::Tex(img) => WebMat { tex: Some((img.clone(), false)), color: [1.0; 3], alpha: m.alpha, lit: m.lit },
-            MatKind::Wrap(img) => WebMat { tex: Some((img.clone(), true)), color: [1.0; 3], alpha: m.alpha, lit: m.lit },
-            MatKind::Flat(c) => WebMat { tex: None, color: *c, alpha: m.alpha, lit: m.lit },
+        .map(|m| {
+            let (tex, color) = match &m.kind {
+                MatKind::Tex(img) => (Some((img.clone(), false)), [1.0; 3]),
+                MatKind::Wrap(img) => (Some((img.clone(), true)), [1.0; 3]),
+                MatKind::Flat(c) => (None, *c),
+            };
+            WebMat { tex, color, alpha: m.alpha, lit: m.lit, water: m.water, cloud: m.cloud }
         })
         .collect();
     let lines = scene.lines.iter().map(|l| (l.a, l.b, l.color, l.alpha)).collect();
     let labels = scene.labels.iter().filter(|l| !l.depth_test).map(|l| (l.pos, l.text.clone(), l.color, l.size)).collect();
     let shadow = scene.shadow_mask.as_ref().map(|(m, mask, color, dark)| {
         let m = *m as usize;
-        mats[m] = WebMat { tex: Some((mask.clone(), false)), color: [1.0; 3], alpha: 1.0, lit: false };
+        mats[m] = WebMat { tex: Some((mask.clone(), false)), color: [1.0; 3], alpha: 1.0, lit: false, water: false, cloud: false };
         (m, *color, *dark)
     });
-    WebParts { pos, uv, groups, mats, lines, labels, shadow }
+    let water = scene.mirror_y.filter(|_| scene.water_sky > 0.0).map(|y| {
+        // the wind patches, as the 3D view ruffles the reflections with them (the ripples
+        // themselves are fine noise the page makes)
+        let [gw, gh] = scene.water_grid;
+        let k = (512.0 / gw.max(gh).max(1.0)).min(1.0);
+        let (tw, th) = (((gw * k).round() as usize).max(2), ((gh * k).round() as usize).max(2));
+        let n = crate::clouds::Perlin::new(23);
+        let mut rough = Img::new(tw, th, [0.0, 0.0, 0.0, 1.0]);
+        for ty in 0..th {
+            for tx in 0..tw {
+                let gx = tx as f32 / (tw - 1) as f32 * gw;
+                let gy = ty as f32 / (th - 1) as f32 * gh;
+                let r = (scene.water_waves * wind_mult(&n, gx, gy, 1.0 / scene.water_freq, scene.water_wind)).clamp(0.0, 1.0);
+                // stored as display values so the picture keeps them exactly as numbers
+                let v = crate::grid::srgb_to_linear(r);
+                rough.set(tx, ty, [v, v, v, 1.0]);
+            }
+        }
+        WebWater {
+            y,
+            sky: scene.water_sky,
+            waves: scene.water_waves,
+            freq: scene.water_freq,
+            wind: scene.water_wind,
+            grid: scene.water_grid,
+            clouds: !scene.refl_clouds.is_empty(),
+            rough,
+        }
+    });
+    WebParts { pos, uv, groups, mats, lines, labels, shadow, water }
 }
 
 pub struct Scene {
@@ -387,6 +439,8 @@ pub struct Scene {
     /// white picture whose opacity is the shadow, the shadow colour if one was given (sRGB),
     /// how dark the shadow makes the background)
     shadow_mask: Option<(u16, Arc<Img>, Option<[f32; 3]>, f32)>,
+    /// the water level the reflections mirror in (when the shaded water reflects)
+    mirror_y: Option<f32>,
 }
 
 struct Label3D {
@@ -1463,6 +1517,7 @@ pub fn build_scene(
         background: lin3(bg),
         sun: hq.map(|h| (h.sun, h.ambient, h.strength)),
         shadow_mask,
+        mirror_y,
         linewidth: v.linewidth,
         triangles,
         labels,

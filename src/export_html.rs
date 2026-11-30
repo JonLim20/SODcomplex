@@ -21,11 +21,13 @@ pub struct HtmlSettings {
     pub auto_turn: bool,
     /// save as a website folder (index.html and how to put it online) rather than one file
     pub folder: bool,
+    /// show the settings panel when the page opens (visitors can show or hide it either way)
+    pub panel: bool,
 }
 
 impl Default for HtmlSettings {
     fn default() -> Self {
-        HtmlSettings { mesh: 600, texture: 2048, title: String::new(), auto_turn: false, folder: true }
+        HtmlSettings { mesh: 600, texture: 2048, title: String::new(), auto_turn: false, folder: true, panel: true }
     }
 }
 
@@ -339,7 +341,23 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
             None => -1,
         };
         let c = enc3(m.color);
-        mats_js.push(format!("{{\"t\":{},\"c\":{},\"a\":{},\"lit\":{}}}", t, arr(&c), n(m.alpha), m.lit));
+        mats_js.push(format!("{{\"t\":{},\"c\":{},\"a\":{},\"lit\":{},\"water\":{},\"cloud\":{}}}", t, arr(&c), n(m.alpha), m.lit, m.water, m.cloud));
+    }
+    // the water's reflections: the page mirrors the land (and clouds) in the water plane and
+    // mixes them in as the 3D view does
+    if let Some(wt) = &parts.water {
+        tex_urls.push(format!("{{\"src\":{},\"wrap\":false}}", js(&picture_url(&wt.rough, 512)?)));
+        meta += &format!(
+            "\"water\":{{\"y\":{},\"sky\":{},\"waves\":{},\"freq\":{},\"wind\":{},\"grid\":{},\"clouds\":{},\"rough\":{}}},",
+            n(wt.y),
+            n(wt.sky),
+            n(wt.waves),
+            n(wt.freq),
+            n(wt.wind),
+            arr(&wt.grid),
+            wt.clouds,
+            tex_urls.len() - 1
+        );
     }
     meta += &format!("\"tex\":[{}],\"mats\":[{}],", tex_urls.join(","), mats_js.join(","));
 
@@ -524,7 +542,7 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
     let bg = parse_color(&v.background).unwrap_or([1.0; 3]);
     let title = if set.title.trim().is_empty() { "3D scene".to_string() } else { set.title.trim().to_string() };
     meta += &format!(
-        "\"cam\":{{\"theta\":{},\"phi\":{},\"zoom\":{},\"fov\":{},\"pan\":{}}},\"center\":{},\"radius\":{},\"bg\":{},\"sun\":{},\"auto\":{},\"title\":{}}}",
+        "\"cam\":{{\"theta\":{},\"phi\":{},\"zoom\":{},\"fov\":{},\"pan\":{}}},\"center\":{},\"radius\":{},\"bg\":{},\"sun\":{},\"auto\":{},\"panel\":{},\"title\":{}}}",
         n(c.theta),
         n(c.phi),
         n(c.zoom),
@@ -535,6 +553,7 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
         js(&hex(bg)),
         arr(&inp.sun),
         set.auto_turn,
+        set.panel,
         js(&title)
     );
 

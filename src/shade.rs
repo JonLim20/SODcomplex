@@ -493,6 +493,57 @@ pub fn ambient_shade(hm: &Grid, sunbreaks: usize, maxsearch: f32, zscale: f32) -
     acc
 }
 
+/// How strongly ambient occlusion shows (a SODcomplex addition). rayshader's values sit close
+/// to 1 (on 30 m data the most enclosed 1% of ground is around 0.9), so its shading is faint.
+/// Each value is multiplied by exp(−occlusion × gain), with the gain set from the terrain so the
+/// most enclosed 1% of the ground keeps 1 − 0.4 × (strength − 1) of its light (0.4 at 2.5): a
+/// smooth roll-off, so even the deepest pockets never go flat black, and open ground stays lit.
+/// The occlusion is softened over 3 × 3 cells first, so rayshader's stepped values don't turn
+/// into speckle. 1 = rayshader's values unchanged.
+pub fn ao_strength(g: Grid, strength: f32) -> Grid {
+    let s = strength.clamp(0.1, 10.0);
+    if (s - 1.0).abs() < 1e-6 || g.w < 3 || g.h < 3 {
+        return g;
+    }
+    let (w, h) = (g.w, g.h);
+    let occ_at = |i: usize| if g.data[i].is_finite() { (1.0 - g.data[i]).clamp(0.0, 1.0) } else { f32::NAN };
+    let soft: Vec<f32> = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            if !g.data[i].is_finite() {
+                return f32::NAN;
+            }
+            let (x, y) = (i % w, i / w);
+            let (mut sum, mut n) = (0.0f32, 0.0f32);
+            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let o = occ_at(yy * w + xx);
+                    if o.is_finite() {
+                        sum += o;
+                        n += 1.0;
+                    }
+                }
+            }
+            sum / n.max(1.0)
+        })
+        .collect();
+    let mut sorted: Vec<f32> = soft.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return g;
+    }
+    let k = ((sorted.len() - 1) as f32 * 0.99) as usize;
+    let p99 = *sorted.select_nth_unstable_by(k, |a, b| a.total_cmp(b)).1;
+    let keep = (1.0 - 0.4 * (s - 1.0)).clamp(0.05, 2.0);
+    let gain = -keep.ln() / p99.max(0.01);
+    let mut out = g;
+    out.data.par_iter_mut().zip(soft.par_iter()).for_each(|(v, o)| {
+        if v.is_finite() {
+            *v = ((1.0 - o) * (-o * gain).exp()).clamp(0.0, 1.0);
+        }
+    });
+    out
+}
+
 // ----------------------------------------------------------------- water
 
 /// rayshader `detect_water`: flat cells (normal z >= cutoff), 4-connected groups larger than

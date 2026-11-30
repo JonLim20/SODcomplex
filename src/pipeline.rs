@@ -38,6 +38,8 @@ pub struct MapSettings {
     pub ambient_darken: f32,
     pub ambient_sunbreaks: usize,
     pub ambient_maxsearch: f32,
+    /// how strongly the occlusion shows: its values raised to this power (1 = rayshader's)
+    pub ambient_strength: f32,
     pub water2d: bool,
     pub water_by_level: bool,
     pub water_level: f32,
@@ -104,6 +106,7 @@ impl Default for MapSettings {
             ambient_darken: 0.0,
             ambient_sunbreaks: 24,
             ambient_maxsearch: 30.0,
+            ambient_strength: 2.5,
             water2d: true,
             water_by_level: true,
             water_level: 0.0,
@@ -254,8 +257,8 @@ pub fn compute(hm: &Arc<Grid>, hm_id: u64, s: &MapSettings, cache: &mut Cache, s
     }
     if s.ambient {
         stage("Tracing ambient occlusion (this one takes a while)");
-        let key = format!("ambient {} {} {}", s.ambient_sunbreaks, s.ambient_maxsearch, s.zscale);
-        let sh = cache.grid(key, || shade::ambient_shade(hm, s.ambient_sunbreaks, s.ambient_maxsearch, s.zscale));
+        let key = format!("ambient {} {} {} {}", s.ambient_sunbreaks, s.ambient_maxsearch, s.zscale, s.ambient_strength);
+        let sh = cache.grid(key, || shade::ao_strength(shade::ambient_shade(hm, s.ambient_sunbreaks, s.ambient_maxsearch, s.zscale), s.ambient_strength));
         img = shade::add_shadow(&img, &sh, s.ambient_darken);
     }
     if s.cloud_shadows {
@@ -405,10 +408,11 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
     }
     if s.ambient {
         o += &format!(
-            " |>\n  add_shadow(ambient_shade(hm, sunbreaks = {}, maxsearch = {}, zscale = {}), {})",
+            " |>\n  add_shadow(ambient_shade(hm, sunbreaks = {}, maxsearch = {}, zscale = {}, strength = {}), {})",
             s.ambient_sunbreaks,
             n(s.ambient_maxsearch),
             n(s.zscale),
+            n(s.ambient_strength),
             n(s.ambient_darken)
         );
     }
