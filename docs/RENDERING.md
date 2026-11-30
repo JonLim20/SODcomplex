@@ -42,6 +42,12 @@ degrees above the horizon.
 - **`ambient_shade`** (ambient occlusion): `ray_shade` from `sunbreaks` compass directions,
   each with 17 sky altitudes (90·cos 5°…85°) and a short search distance, averaged. Open
   ground scores near 1, and valley floors and gullies lower.
+- **`ao_strength`**: rayshader's occlusion is faint (about 0.90–1 on 30 m data), so a
+  strength above 1 deepens it. The occlusion `o = 1 − value` is softened over 3 × 3 cells,
+  and each value becomes `(1 − o)·exp(−o·gain)`. The gain is set from the terrain so the
+  most enclosed 1% of cells keep `1 − 0.4·(strength − 1)` of their light. The roll-off is
+  smooth (never flat black) and open ground stays lit. The panel defaults to 2.5; code
+  defaults to 1 (rayshader's values).
 - **`add_shadow(img, shadow, max_darken)`**: each pixel is multiplied by
   `max_darken + s·(1 − max_darken)`, so `max_darken` is the darkest a shadow can make it.
 - **`add_overlay`**: alpha compositing (contours, rasters drawn as overlays).
@@ -111,6 +117,50 @@ checks that each run gives the same result):
 
    The parameters (fluvial strength, rock softness, downcutting, base level, thermal) follow
    the parameter set of classic erosion tools; the method is SODcomplex's own.
+
+### Terrain Details Beta (beta.rs)
+
+This is a second, independent way to reshape the terrain: an ordered **stack of filters**,
+modelled on the filter stacks of landscape tools such as World Creator. It runs after the
+classic detail above, on its grid. It can also refine on its own: Catmull-Rom interpolation
+when the classic section isn't refining.
+
+Each filter has a strength (0–1.5), two settings, a seed for patterned filters, and
+**limits** like a colour layer's:
+
+- a minimum and maximum altitude (elevation units);
+- a minimum and maximum slope (degrees);
+- the compass direction the ground faces, with a ± spread.
+
+Each limit fades in over its own fuzzy zone (smoothstep), and the limits multiply into a
+mask. Flat ground under about 2–10° has no facing, so it stays in. The result is
+`h + (filtered − h)·strength·mask`. Missing cells are filled for the work and restored
+afterwards.
+
+The older terrain detail no longer has a panel section. Projects and presets that set it in
+`use_heightmap()` still get it exactly as before (`detail::apply_classic`); the test
+`presets_look_as_before` checks this bit for bit.
+
+| Filter | Method |
+|---|---|
+| erosion | Priority-flood drainage (pits filled to spill points, D8 receivers, flow accumulated from the highest cells down). Stream power is `√area × tan(slope)`, normalised by its 99.5th percentile. The cut is a narrow blur plus a wide blur (valley width) of that field, times depth × 6% of the relief |
+| talus | Jacobi passes: material flows between 4-neighbours wherever their difference exceeds `tan(angle)·cell`, at 0.2 of the excess per pass, which conserves volume |
+| sediment | Where the blurred surface is above the ground (hollows), it fills up towards it by `fill` |
+| terraces | `t = (h−lo)/range·steps + wobble`; ledges from `frac(t)^(1+7·sharpness)` |
+| ridges | Ridged multifractal noise (`(1−|n|)²` over 4 octaves) weighted by height, plus the crest's height above its blurred surroundings |
+| warp | Domain warp: the heights resampled at positions pushed by two fBm fields |
+| noise | fBm with amplitude `size·cell/4` and roughness-controlled gain |
+| dunes | An asymmetric profile (78% windward rise, 22% slip face) along the downwind axis, with crests wandering by fBm, sized by `wavelength·cell·0.07`, faded out on slopes over about 6–18° |
+| smooth / sharpen | A three-pass box blur (near Gaussian); sharpen adds `amount·(h − blur)` |
+| curve | Gamma on the normalised height, blended with an S-curve by `contrast` |
+| plateau | A soft knee flattening heights above a level by `flatness` |
+
+Each filter is one or a few passes over the grid, run in parallel with rayon. On 1000 × 1000
+cells each takes 9–220 ms, with erosion the slowest (`cargo test beta::tests::timing --
+--ignored --nocapture`). In code the stack is one text:
+`use_heightmap(..., beta = "erosion strength=1 depth=1.2 width=2; talus angle=38 min_slope=15 min_slope_fuzzy=20", beta_refine = 2)`.
+The limit keys are `min_alt`, `max_alt`, `min_slope`, `max_slope`, `facing` and
+`facing_spread`, each with a matching `_fuzzy` key.
 
 ## 6. Clouds (clouds.rs)
 
@@ -285,6 +335,20 @@ Picture extras:
   - opaque groups first (pushed back with polygon offset so lines stay visible), then lines;
   - then see-through groups far to near, without depth writes: the ground shadow first, then
     water, clouds and see-through points.
+  - **Water reflections** (when the scene's shaded water reflects): before the main pass,
+    each frame draws the terrain into an off-screen picture the size of the canvas. It uses
+    the view matrix mirrored about the water level (`y → 2·level − y`), discards fragments
+    whose unmirrored height is below the water, and adds the cloud layers when they reflect.
+    It is cleared to the sky colour with alpha 0, so alpha marks where something was
+    mirrored. The water surface then samples it at its own screen position, mixed in with
+    the same rules as the program (§7):
+    - Schlick Fresnel (2% straight down);
+    - the amount `water_sky × (0.3 + 0.7·√F) × (1 − 0.45·rough)`;
+    - the lookup shifted by ripple noise × roughness × 5 px;
+    - open sky at half strength;
+    - rough water blurred towards the sky.
+
+    The roughness (wave strength × the wind patches) comes baked into a small picture.
   - One shader handles textures, flat colours and vertex colours. It decodes sRGB to linear,
     applies the headlight for lit materials, adds the optional extra sunlight (smooth
     normals on the terrain, face normals elsewhere, `mix(1, 0.28 + 1.05·N·L, strength)`) and
@@ -310,4 +374,8 @@ Picture extras:
     around the centre is the sun's direction (`atan2(dx, −dy)`, clockwise from north), and
     the distance from the centre is `90° − height` (rim = horizon, clamped to 2°; middle =
     overhead). Dragging it sets both; it turns sunlight up to 60% if it was off;
-  - points and labels on or off.
+  - points and labels on or off;
+  - **hiding the panel**: its ✕ (or the H key) hides it completely, leaving a small ☰ button in
+    the corner that brings it back (or H). The page opens with the panel hidden when exported
+    with "Show the settings panel" off (`"panel": false` in the page data), or when the
+    address ends in `#nopanel`.

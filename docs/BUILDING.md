@@ -64,6 +64,7 @@ Environment variables used by the automatic checks:
 | `JT_FETCH_TEST=<folder>` | Download a small test square into the folder and open it (checks the downloader end to end) |
 | `JT_POINT_TEST=<file.geojson>` | Make a point layer in that file and add points to it without clicking (checks the "New point layer" tool) |
 | `JT_EXPORT_WINDOW=<kind>` | Open that Export options window at start-up: `Map`, `Snapshot`, `HighQuality`, `Turntable`, `Html`, `Obj` or `Stl` |
+| `JT_OPEN=beta` | With `--screenshot`: open the Terrain Details Beta section |
 | `JT_TRACE=1` | Print start-up progress to the console |
 
 Optional runtime extra: turntable films saved as **MP4** are encoded by calling R

@@ -110,7 +110,8 @@ pub struct MapLook {
     /// ray_shade: how dark (add_shadow's max_darken) and lambert
     pub ray: Option<(f32, bool)>,
     pub lamb: Option<f32>,
-    pub ambient: Option<f32>,
+    /// ambient occlusion: how dark (max_darken) and its strength
+    pub ambient: Option<(f32, f32)>,
     /// 2D water: by level (else flat areas), the level, the smallest area, the colour
     pub water: Option<(bool, f32, Option<f32>, String)>,
     /// cloud shadows: how dark, the clouds and the sun height they were cast with
@@ -122,7 +123,7 @@ pub struct MapLook {
 enum Made {
     Ray { lambert: bool, alt: f32, angle: f32 },
     Lamb { alt: f32, angle: f32 },
-    Ambient,
+    Ambient { strength: f32 },
     Cloud(CloudParams, f32),
     Water { by_level: bool, level: f32, min_area: Option<f32> },
 }
@@ -640,6 +641,11 @@ fn terrain_args(a: &Bound, default_on: bool) -> Result<crate::detail::TerrainDet
     d.downcutting = a.f("downcutting", d.downcutting)?.clamp(0.0, 1.0);
     d.base_level = a.f("base_level", d.base_level)?.clamp(0.0, 1.0);
     d.thermal = a.f("thermal", d.thermal)?.clamp(0.0, 1.0);
+    // Terrain Details Beta: the filter stack as one text, and its own refining
+    if let Some(s) = a.opt_text("beta")? {
+        d.beta = crate::beta::parse_spec(&s)?;
+    }
+    d.beta_refine = a.num("beta_refine", d.beta_refine as f64)?.round().clamp(1.0, 12.0) as usize;
     Ok(d)
 }
 
@@ -779,8 +785,8 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "load_heightmap" | "raster_to_matrix" => &["path"],
         "sample_terrain" => &["kind", "size", "seed"],
         "add_raster_layer" => &["filename", "blend_mode", "alphalayer", "palette", "range", "color_stretch", "stretch", "smooth", "before_shadows", "show", "remove", "stretch_percent", "stddev", "gamma", "brightness", "contrast", "legend", "legend_type", "legend_title", "legend_keys", "legend_labels"],
-        "use_heightmap" => &["path", "sample", "size", "seed", "detail", "swap", "flip", "upside_down", "terrain", "refine", "roughness", "roughness_size", "ridged", "gullies", "weathering", "terraces", "terrace_count", "strata_irregular", "detail_seed", "debris", "debris_size", "debris_seed", "clean", "erosion", "fluvial", "softness", "downcutting", "base_level", "sediment", "meander", "river_width", "thermal", "talus"],
-        "add_terrain_detail" => &["heightmap", "terrain", "refine", "roughness", "roughness_size", "ridged", "gullies", "weathering", "terraces", "terrace_count", "strata_irregular", "detail_seed", "debris", "debris_size", "debris_seed", "clean", "erosion", "fluvial", "softness", "downcutting", "base_level", "sediment", "meander", "river_width", "thermal", "talus"],
+        "use_heightmap" => &["path", "sample", "size", "seed", "detail", "swap", "flip", "upside_down", "terrain", "refine", "roughness", "roughness_size", "ridged", "gullies", "weathering", "terraces", "terrace_count", "strata_irregular", "detail_seed", "debris", "debris_size", "debris_seed", "clean", "erosion", "fluvial", "softness", "downcutting", "base_level", "sediment", "meander", "river_width", "thermal", "talus", "beta", "beta_refine"],
+        "add_terrain_detail" => &["heightmap", "terrain", "refine", "roughness", "roughness_size", "ridged", "gullies", "weathering", "terraces", "terrace_count", "strata_irregular", "detail_seed", "debris", "debris_size", "debris_seed", "clean", "erosion", "fluvial", "softness", "downcutting", "base_level", "sediment", "meander", "river_width", "thermal", "talus", "beta", "beta_refine"],
         "set_heightmap" => &["heightmap", "name"],
         "resize_matrix" => &["heightmap", "scale"],
         "flip_vertical" | "flipud" => &["heightmap"],
@@ -809,7 +815,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "constant_shade" => &["heightmap", "color", "alpha"],
         "ray_shade" => &["heightmap", "sunaltitude", "sunangle", "maxsearch", "lambert", "zscale", "multicore", "cache_mask", "shadow_cache", "progbar", "anglebreaks", "lightwidth"],
         "lamb_shade" => &["heightmap", "sunaltitude", "sunangle", "zscale", "zero_negative"],
-        "ambient_shade" => &["heightmap", "anglebreaks", "sunbreaks", "maxsearch", "multicore", "zscale", "cache_mask", "shadow_cache", "progbar"],
+        "ambient_shade" => &["heightmap", "anglebreaks", "sunbreaks", "maxsearch", "multicore", "zscale", "cache_mask", "shadow_cache", "progbar", "strength"],
         "detect_water" => &["heightmap", "zscale", "cutoff", "min_area", "max_height", "normalvectors", "keep_groups", "progbar"],
         "add_water" => &["hillshade", "watermap", "color"],
         "add_shadow" => &["hillshade", "shadowmap", "max_darken", "rescale_original"],
@@ -859,7 +865,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "render_snapshot" => &["filename", "clear", "title_text", "title_offset", "title_color", "title_size", "title_font", "title_bar_color", "title_bar_alpha", "title_just", "image_overlay", "vignette", "vignette_color", "vignette_radius", "instant_capture", "bring_to_front", "webshot", "width", "height", "software_render"],
         "save_png" => &["hillshade", "filename"],
         "save_obj" => &["filename"],
-        "save_html" => &["filename", "title", "detail", "texture_size", "turn"],
+        "save_html" => &["filename", "title", "detail", "texture_size", "turn", "panel"],
         "render_base_picture" => &["filename", "saturation", "contrast", "brightness", "tint", "tint_strength", "darken", "repeats", "remove", "keep_shape", "size", "fade"],
         "render_scalebar" => &[
             "limits", "position", "y", "segments", "scale_length", "label_unit", "offset", "radius", "color_first", "color_second", "color_text",
@@ -1487,8 +1493,10 @@ impl<'a> Interp<'a> {
                 self.tagged(g, Made::Lamb { alt, angle })
             }
             "ambient_shade" => {
-                let g = shade::ambient_shade(&*a.matrix("heightmap")?, a.num("sunbreaks", 24.0)? as usize, a.f("maxsearch", 30.0)?, a.f("zscale", 1.0)?);
-                self.tagged(g, Made::Ambient)
+                // strength: a SODcomplex addition (1 = rayshader's values)
+                let strength = a.f("strength", 1.0)?.clamp(0.1, 10.0);
+                let g = shade::ao_strength(shade::ambient_shade(&*a.matrix("heightmap")?, a.num("sunbreaks", 24.0)? as usize, a.f("maxsearch", 30.0)?, a.f("zscale", 1.0)?), strength);
+                self.tagged(g, Made::Ambient { strength })
             }
             "detect_water" => {
                 let min_area = a.opt_f("min_area")?;
@@ -1518,7 +1526,7 @@ impl<'a> Interp<'a> {
                         self.look.lamb = Some(dark);
                         self.look.sun.get_or_insert((angle, alt));
                     }
-                    Some(Made::Ambient) => self.look.ambient = Some(dark),
+                    Some(Made::Ambient { strength }) => self.look.ambient = Some((dark, strength)),
                     Some(Made::Cloud(p, sun)) => self.look.cloud_shadow = Some((dark, p, sun)),
                     _ => {}
                 }
@@ -2236,6 +2244,7 @@ impl<'a> Interp<'a> {
                     texture: (a.f("texture_size", 2048.0)?.round() as usize).clamp(256, 8192),
                     title: a.text("title", "")?,
                     auto_turn: a.boolean("turn", false)?,
+                    panel: a.boolean("panel", true)?,
                     folder: !(low.ends_with(".html") || low.ends_with(".htm")),
                 };
                 self.out.effects.push(Effect::SaveHtml(f, set));
@@ -2375,6 +2384,38 @@ mod tests {
             let out = Interp::new(Arc::new(g), View3D::default(), Camera::default(), &stage).run(code);
             assert!(!out.log.iter().any(|(_, e)| *e), "{key}: {:?}", out.log);
         }
+    }
+
+    /// The presets look as they did before Terrain Details Beta and the ambient occlusion strength:
+    /// their terrain detail gives bit-for-bit the heights of the older terrain detail alone, and
+    /// none of them uses beta filters or a stronger ambient occlusion.
+    #[test]
+    fn presets_look_as_before() {
+        for (key, _, code) in crate::terrain::PRESETS {
+            assert!(!code.contains("beta"), "{key} uses beta filters");
+            assert!(!code.contains("strength ="), "{key} sets an ambient occlusion strength");
+            let data = if *key == "kayira_start" { "kayira" } else { *key };
+            let (g, cell) = crate::terrain::sample(data, 400, 1);
+            let stage = |_: &str| {};
+            let out = Interp::new(Arc::new(g.clone()), View3D::default(), Camera::default(), &stage).run(code);
+            let terrain = out
+                .effects
+                .iter()
+                .find_map(|e| if let Effect::UseData { terrain, .. } = e { Some((**terrain).clone()) } else { None })
+                .expect("use_heightmap");
+            assert!(!terrain.beta_active(), "{key}");
+            if terrain.is_off() {
+                continue;
+            }
+            let now = crate::detail::apply_cell(&g, &terrain, cell);
+            let before = crate::detail::apply_classic(&g, &terrain, cell);
+            assert_eq!((now.w, now.h), (before.w, before.h), "{key}");
+            assert!(now.data.iter().zip(&before.data).all(|(a, b)| a.to_bits() == b.to_bits()), "{key}: heights differ");
+        }
+        // ambient occlusion at strength 1 (what code gets by default) is rayshader's, unchanged
+        let (g, _) = crate::terrain::sample("kayira", 400, 1);
+        let ao = shade::ambient_shade(&g, 8, 20.0, 30.0);
+        assert_eq!(shade::ao_strength(ao.clone(), 1.0).data, ao.data);
     }
 
     #[test]
