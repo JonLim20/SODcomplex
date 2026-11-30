@@ -184,8 +184,10 @@ Export as HTML writes either **one `.html` file** or a **website folder**:
   - `points`: x, y, z, radius, r, g, b, opacity; `labels`: position, line, text and style;
   - `legend`: the picture, size, position and margin;
   - `logo`: the SODcomplex logo as a 64 px PNG data URL (panel header and tab icon);
-  - `cam`: theta, phi, zoom, fov and pan; `center` and `radius`; `bg`; `sun`; `auto`;
-    `title`.
+  - `cam`: theta, phi, zoom, fov and pan; `center` and `radius`; `bg`; `sun`; `auto`
+    (start turning); `panel` (show the settings panel when it opens); `title`;
+  - `water`: the reflection settings (water level, strength, ripples, wind, grid, whether
+    clouds reflect, and the roughness picture's index in `tex`).
 - `<script id="bin" type="application/octet-stream">`: base64 of a gzip stream. Unzipped, it
   is one little-endian buffer of 4-byte-aligned sections:
   - the terrain heights as `u16` (65535 = missing, otherwise `ylo + q/65534 · span` in scene

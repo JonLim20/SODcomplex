@@ -483,6 +483,10 @@ impl JApp {
             }
         });
         ui.checkbox(&mut s.auto_turn, "Start turning slowly").on_hover_text("The model turns by itself when the page opens (visitors can stop it)");
+        ui.checkbox(&mut s.panel, "Show the settings panel").on_hover_text(
+            "Off: the page opens with only the 3D scene and a small ☰ button in the corner that brings the settings back (good for embedding). \
+             Either way, visitors can hide the panel with its ✕ or the H key. Adding #nopanel to the page's address also hides it",
+        );
         ui.horizontal(|ui| {
             ui.label("Save as");
             ui.radio_value(&mut s.folder, true, "Website folder (index.html)").on_hover_text(

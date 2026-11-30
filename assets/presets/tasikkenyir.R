@@ -31,7 +31,10 @@ map = hm |>
     displacement = 20, displacement_roughness = 0.83, displacement_size = 1.15) |>
   add_water(water_below(hm, level = 200, min_area = 100), color = "#fff4dd") |>
   add_shadow(ray_shade(hm, sunaltitude = 45, sunangle = 315, zscale = 7.5, lambert = TRUE), 0.5) |>
-  add_shadow(lamb_shade(hm, sunaltitude = 45, sunangle = 315, zscale = 7.5), 0.7)
+  add_shadow(lamb_shade(hm, sunaltitude = 45, sunangle = 315, zscale = 7.5), 0.7) |>
+  add_shadow(cloud_shade(hm, zscale = 7.5, sun_altitude = 60, sun_angle = 315,
+    start_altitude = 1000, end_altitude = 1100, cloud_cover = 0.39, layers = 15, frequency = 0.005, fractal_levels = 32, attenuation_coef = 1, seed = 1, time = 0,
+    taper = 0.05), 0.3)
 
 plot_map(map)
 

@@ -201,6 +201,8 @@ pub struct JApp {
     bold_font: bool,
     /// the logo beside the program's name in the menu bar
     logo: Option<egui::TextureHandle>,
+    /// how long the last Terrain Details Beta update took (ms)
+    beta_ms: u128,
     /// picture for the base sides: (file path, original pixels)
     base_src: Option<(String, Arc<Img>)>,
     base_look: crate::grid::PictureLook,
@@ -422,6 +424,7 @@ impl JApp {
             export_rx: None,
             pending_wait: 0,
             bold_font,
+            beta_ms: 0,
             logo: {
                 let (w, h, rgba) = logo_rgba();
                 let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
@@ -574,7 +577,7 @@ impl JApp {
     fn rederive(&mut self) {
         let mut g = if (self.resolution - 1.0).abs() > 1e-3 { self.original.scale(self.resolution) } else { (*self.original).clone() };
         // terrain detail (erosion, rock texture...), on the data before turning it
-        self.refine_eff = if self.terrain.detail_active() { self.terrain.refine_for(g.w, g.h) } else { 1 };
+        self.refine_eff = self.terrain.total_refine(g.w, g.h);
         if !self.terrain.is_off() {
             g = crate::detail::apply_cell(&g, &self.terrain, self.base_cell / self.resolution.max(0.01));
         }
@@ -698,7 +701,8 @@ impl JApp {
         );
     }
 
-    /// Terrain detail: a tick box and sliders for erosion and natural texture on coarse data.
+    /// Clean up stripes (the old Terrain detail section was replaced by Terrain Details Beta;
+    /// projects that use it still get it, with a switch to turn it off in that section).
     fn terrain_detail_controls(&mut self, ui: &mut egui::Ui) {
         let r = ui
             .add(egui::Slider::new(&mut self.terrain.clean, 0.0..=1.0).text("Clean up stripes"))
@@ -709,108 +713,213 @@ impl JApp {
         if (r.changed() && !r.dragged()) || r.drag_stopped() {
             self.rederive();
         }
-        egui::CollapsingHeader::new(RichText::new("Terrain detail (erosion and natural texture)").strong()).id_salt("terrain_detail").default_open(false).show(ui, |ui| {
-            reset_button(ui, &mut self.reset_ask, "Terrain detail");
-            ui.small("Makes coarse elevation data look natural up close. Changes the 3D model and shading, not your file.");
+    }
+
+    /// Terrain Details Beta: a stack of quick filters (erosion, talus, sediment, terraces, ridges,
+    /// distort, noise, dunes, smooth, sharpen, height curve, plateaus), each with a strength and
+    /// where it works, applied top to bottom after the classic terrain detail.
+    fn terrain_beta_controls(&mut self, ui: &mut egui::Ui) {
+        use crate::beta::{self, Filter, KINDS};
+        let n = self.terrain.beta.len();
+        // the height range, for the altitude limits
+        let (alo, ahi) = self.hm_base.min_max();
+        let span = (ahi - alo).abs().max(1.0);
+        let fz_speed = (span / 300.0).max(0.1);
+        let title = if n == 0 { "Terrain Details Beta".to_string() } else { format!("Terrain Details Beta ({n})") };
+        // (open when a project uses it; JT_OPEN=beta opens it for automatic checks)
+        let mut header = egui::CollapsingHeader::new(self.hdr(&title)).id_salt("terrain_beta").default_open(n > 0);
+        if self.shot.is_some() && std::env::var("JT_OPEN").as_deref() == Ok("beta") {
+            header = header.open(Some(true));
+        }
+        header.show(ui, |ui| {
+            reset_button(ui, &mut self.reset_ask, "Terrain Details Beta");
+            ui.small(
+                "A stack of quick terrain filters, run top to bottom. Each has a strength, and can be limited to an altitude band, a range of \
+                 slopes and the way the ground faces, each fading in over a fuzzy zone (as colour layers are).",
+            );
             let mut redo = false;
-            // the data's grid before refining, for the refine slider's range
-            let (dw, dh) = (((self.original.w as f32 * self.resolution).round() as usize).max(2), ((self.original.h as f32 * self.resolution).round() as usize).max(2));
-            let d = &mut self.terrain;
-            if ui
-                .checkbox(&mut d.enabled, RichText::new("Add terrain detail").strong())
-                .on_hover_text("Turn the sliders below on: refining, rock texture, sharp crests, river channels, erosion, rock strata and debris")
-                .changed()
-            {
-                redo = true;
+            // projects made before this section may still use the older terrain detail
+            if self.terrain.detail_active() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(RichText::new("This project also uses the older terrain detail (from its code), run before these filters.").color(Color32::from_rgb(200, 120, 0)));
+                    if ui.small_button("Turn it off").on_hover_text("Stop using the older terrain detail (its settings stay in the code until you save)").clicked() {
+                        self.terrain.enabled = false;
+                        redo = true;
+                    }
+                });
             }
-            let on = d.enabled;
-            let mut slider = |ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, text: &str, tip: &str| -> bool {
-                let r = ui.add(egui::Slider::new(v, range).text(text)).on_hover_text(tip);
-                (r.changed() && !r.dragged()) || r.drag_stopped()
-            };
-            let mut changed = false;
-            ui.add_enabled_ui(on, |ui| {
-                // refine runs from off to the most this grid allows (about 1600 cells a side), so
-                // every step of the slider does something whatever the size of the data
-                let kmax = crate::detail::TerrainDetail::max_refine(dw, dh);
-                let mut refine = d.refine.clamp(1, kmax);
-                let r = ui
-                    .horizontal(|ui| {
-                        ui.small("min");
-                        let r = ui.add_enabled(kmax > 1, egui::Slider::new(&mut refine, 1..=kmax).show_value(false));
-                        ui.small("max");
-                        let k = refine;
-                        ui.label(if k <= 1 { "Refine: off".to_string() } else { format!("Refine: ×{k} ({} × {} cells)", (dw - 1) * k + 1, (dh - 1) * k + 1) });
-                        r
-                    })
-                    .inner
-                    .on_hover_text(
-                        "Make the grid finer, filling in natural detail between the data's cells (as rough as the data is at its finest: craggy ground gets crags, \
-                         plains stay smooth). The other detail sliders then work at that finer size. Min = the data as it is; max = as fine as this data can go \
-                         while staying quick (about 1600 cells a side).",
-                    )
-                    .on_disabled_hover_text("This data is already about as large as the program refines to");
-                if refine != d.refine.clamp(1, kmax) {
-                    d.refine = refine;
+            // ready-made stacks
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Start from:");
+                for (name, about) in beta::PRESETS {
+                    if ui.small_button(name).on_hover_text(format!("{about}. Replaces the filters below.")).clicked() {
+                        self.terrain.beta = beta::preset(name);
+                        redo = true;
+                    }
                 }
-                changed |= (r.changed() && !r.dragged()) || r.drag_stopped();
-                changed |= slider(ui, &mut d.roughness, 0.0..=2.0, "Rock texture", "Fractal roughness, strongest on steep ground (cliffs and crags) and gentle on flats");
-                changed |= slider(ui, &mut d.roughness_size, 1.0..=40.0, "Texture size", "Size of the rock texture, in cells");
-                changed |= slider(ui, &mut d.ridged, 0.0..=4.0, "Sharp crests", "0 = rounded bumps, 1 = sharp ridged crests and arêtes; above 1 the mountains themselves are reshaped into pointed alpine horns and knife-edge ridges over broad valleys (4 = strongest)");
-                changed |= slider(ui, &mut d.gullies, 0.0..=2.0, "River channels", "Carve valleys and gullies along the paths water would take downhill");
-                changed |= slider(
-                    ui,
-                    &mut d.erosion,
-                    0.0..=1.0,
-                    "Erosion simulation",
-                    "Let water run over the land: it gathers into streams that cut valleys, carries the rock away and lays it down as \
-                     sediment where it slows, while slopes too steep to stand slump. Higher runs the simulation longer (slower to \
-                     update). 0 = off.",
-                );
-                if d.erosion > 0.0 {
-                    ui.indent("erosion", |ui| {
-                        changed |= slider(ui, &mut d.fluvial, 0.0..=3.0, "Water erosion", "How hard running water cuts into the ground");
-                        changed |= slider(ui, &mut d.softness, 0.0..=1.0, "Rock softness", "Soft rock (1) is cut by many fine gullies right up the slopes; hard rock (0) only by the big rivers, keeping smooth, solid slopes between them");
-                        changed |= slider(ui, &mut d.downcutting, 0.0..=1.0, "Downcutting", "1 = rivers cut straight down into narrow V-shaped valleys and gorges; 0 = they wear their banks back into broad, open, rounded valleys");
-                        changed |= slider(ui, &mut d.base_level, 0.0..=1.0, "Base level", "No cutting below this share of the height range (like sea or lake level): rivers reaching it slow and spread their sediment into flat plains and deltas");
-                        changed |= slider(ui, &mut d.thermal, 0.0..=1.0, "Slope collapse", "Ground too steep to stand crumbles and slides down into straight scree slopes. Higher collapses more, and gentler slopes too (from about 42° at 0 down to 25° at 1); 0 = off");
-                    });
-                }
-                changed |= slider(ui, &mut d.terraces, 0.0..=1.0, "Rock strata", "Stepped ledges in the slopes, like layered canyon walls");
-                if d.terraces > 0.0 {
-                    ui.indent("strata", |ui| {
-                        changed |= slider(ui, &mut d.terrace_count, 2.0..=60.0, "Strata layers", "How many ledges across the height range");
-                        changed |= slider(ui, &mut d.strata_irregular, 0.0..=1.0, "Irregular strata", "0 = even, level layers. Higher bends the layers into folds and kinks, tilts them across the map, and gives each layer its own thickness and hardness, like real sedimentary rock (the pattern follows the texture seed)");
-                    });
-                }
-                changed |= slider(ui, &mut d.debris, 0.0..=1.0, "Debris", "Rock fall and scree heaped at the foot of slopes, with only a scattering on flat ground");
-                if d.debris > 0.0 {
-                    ui.indent("debris", |ui| {
-                        changed |= slider(ui, &mut d.debris_size, 0.5..=12.0, "Debris size", "Size of the fallen blocks, in cells of the working grid");
-                        let mut s = d.debris_seed;
-                        let r = ui.add(egui::Slider::new(&mut s, 0..=1000).text("Debris seed")).on_hover_text("Each number scatters the blocks differently");
-                        d.debris_seed = s;
-                        changed |= (r.changed() && !r.dragged()) || r.drag_stopped();
-                    });
-                }
-                let mut s = d.seed;
-                let r = ui.add(egui::Slider::new(&mut s, 0..=1000).text("Texture seed")).on_hover_text("Each number gives a different pattern of rock texture and strata");
-                d.seed = s;
-                changed |= (r.changed() && !r.dragged()) || r.drag_stopped();
             });
-            if changed {
+            // add a filter
+            ui.horizontal(|ui| {
+                let mut pick: Option<beta::Kind> = None;
+                egui::ComboBox::from_id_salt("beta_add").selected_text("Add a filter…").width(170.0).show_ui(ui, |ui| {
+                    for k in KINDS {
+                        if ui.selectable_label(false, k.label()).on_hover_text(k.about()).clicked() {
+                            pick = Some(k);
+                        }
+                    }
+                });
+                if let Some(k) = pick {
+                    self.terrain.beta.push(Filter::new(k));
+                    redo = true;
+                }
+                if !self.terrain.beta.is_empty() && ui.small_button("Clear").on_hover_text("Take every filter out").clicked() {
+                    self.terrain.beta.clear();
+                    redo = true;
+                }
+            });
+            // its own refining, when the classic section isn't refining
+            if !self.terrain.detail_active() || self.terrain.refine <= 1 {
+                let (dw, dh) = (((self.original.w as f32 * self.resolution).round() as usize).max(2), ((self.original.h as f32 * self.resolution).round() as usize).max(2));
+                let kmax = crate::detail::TerrainDetail::max_refine(dw, dh);
+                let mut k = self.terrain.beta_refine.clamp(1, kmax);
+                let text = if k <= 1 { "Finer grid: off".to_string() } else { format!("Finer grid ×{k}") };
+                let r = ui
+                    .add_enabled(kmax > 1, egui::Slider::new(&mut k, 1..=kmax).text(text))
+                    .on_hover_text("Work on a finer grid so the filters can draw finer channels and dunes (smoothly in-between the data's cells). Used when Terrain detail isn't refining; up to about 1600 cells a side.");
+                if k != self.terrain.beta_refine.clamp(1, kmax) {
+                    self.terrain.beta_refine = k;
+                }
+                redo |= (r.changed() && !r.dragged()) || r.drag_stopped();
+            } else {
+                ui.small("Works on Terrain detail's refined grid.");
+            }
+            // the stack
+            let mut action: Option<(usize, i32)> = None;
+            let count = self.terrain.beta.len();
+            for i in 0..count {
+                let f = &mut self.terrain.beta[i];
+                let [pa, pb] = f.kind.params();
+                egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(6.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        redo |= ui.checkbox(&mut f.on, RichText::new(format!("{}. {}", i + 1, f.kind.label())).strong()).on_hover_text(f.kind.about()).changed();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Remove").on_hover_text("Remove this filter").clicked() {
+                                action = Some((i, 0));
+                            }
+                            if i + 1 < count && ui.small_button("Down").on_hover_text("Move down: run it later").clicked() {
+                                action = Some((i, 1));
+                            }
+                            if i > 0 && ui.small_button("Up").on_hover_text("Move up: run it earlier").clicked() {
+                                action = Some((i, -1));
+                            }
+                        });
+                    });
+                    ui.add_enabled_ui(f.on, |ui| {
+                        let mut sl = |ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, text: &str, tip: &str| {
+                            let r = ui.add(egui::Slider::new(v, lo..=hi).text(text)).on_hover_text(tip);
+                            (r.changed() && !r.dragged()) || r.drag_stopped()
+                        };
+                        redo |= sl(ui, &mut f.strength, 0.0, 1.5, "Strength", "How much of the filter's change is used: 0 = none, 1 = all of it");
+                        redo |= sl(ui, &mut f.a, pa.min, pa.max, pa.label, pa.tip);
+                        redo |= sl(ui, &mut f.b, pb.min, pb.max, pb.label, pb.tip);
+                        if f.kind.seeded() {
+                            ui.horizontal(|ui| {
+                                ui.label("Seed");
+                                let r = ui.add(egui::DragValue::new(&mut f.seed).range(0..=1000)).on_hover_text("Each number gives a different pattern");
+                                redo |= (r.changed() && !r.dragged()) || r.drag_stopped();
+                            });
+                        }
+                        // where it works: altitude, slope and facing limits with fuzzy zones
+                        let done = |r: egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
+                        egui::CollapsingHeader::new(format!("Where: {}", f.limits.describe()))
+                            .id_salt(("beta_where", i))
+                            .default_open(f.limits.any())
+                            .show(ui, |ui| {
+                                let l = &mut f.limits;
+                                // one limit: a tick box, its value and its fuzzy zone
+                                let mut row = |ui: &mut egui::Ui, slot: &mut Option<[f32; 2]>, label: &str, start: [f32; 2], speed: f32, suffix: &str, tip: &str, fz_tip: &str| -> bool {
+                                    let mut changed = false;
+                                    ui.horizontal(|ui| {
+                                        let mut on = slot.is_some();
+                                        if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
+                                            *slot = if on { Some(start) } else { None };
+                                            changed = true;
+                                        }
+                                        let mut v = slot.unwrap_or(start);
+                                        let r = ui.add_enabled(on, egui::DragValue::new(&mut v[0]).speed(speed).suffix(suffix));
+                                        changed |= done(r);
+                                        ui.label("fuzzy");
+                                        let r = ui.add_enabled(on, egui::DragValue::new(&mut v[1]).range(0.0..=1.0e6).speed(speed).suffix(suffix)).on_hover_text(fz_tip);
+                                        changed |= done(r);
+                                        if on {
+                                            *slot = Some(v);
+                                        }
+                                    });
+                                    changed
+                                };
+                                ui.label(RichText::new("Altitude").strong());
+                                redo |= row(ui, &mut l.min_alt, "Minimum", [alo + span * 0.5, span * 0.08], fz_speed, "", "Only above this height", "Height over which the filter fades in above its lowest altitude (elevation units)");
+                                redo |= row(ui, &mut l.max_alt, "Maximum", [alo + span * 0.75, span * 0.08], fz_speed, "", "Only below this height", "Height over which the filter fades out below its highest altitude (elevation units)");
+                                ui.small(format!("This data runs from {alo:.0} to {ahi:.0}."));
+                                ui.label(RichText::new("Slope").strong());
+                                redo |= row(ui, &mut l.min_slope, "Minimum", [20.0, 10.0], 0.2, "°", "Only on slopes at least this steep (degrees), e.g. scree below cliffs", "Degrees over which the filter fades in");
+                                redo |= row(ui, &mut l.max_slope, "Maximum", [30.0, 10.0], 0.2, "°", "Only on slopes gentler than this (degrees), e.g. dunes or sediment on flats", "Degrees over which the filter fades out");
+                                ui.label(RichText::new("Direction the ground faces").strong());
+                                ui.horizontal(|ui| {
+                                    let mut on = l.facing.is_some();
+                                    if ui.checkbox(&mut on, "Facing").on_hover_text("Only on slopes facing one way (flat ground has no facing and is left in)").changed() {
+                                        l.facing = if on { Some([180.0, 45.0, 30.0]) } else { None };
+                                        redo = true;
+                                    }
+                                    let mut v = l.facing.unwrap_or([180.0, 45.0, 30.0]);
+                                    let r = ui.add_enabled(on, egui::DragValue::new(&mut v[0]).range(0.0..=359.0).speed(1.0).suffix("°")).on_hover_text("Compass direction: 0 north, 90 east, 180 south, 270 west");
+                                    redo |= done(r);
+                                    for (lab, deg) in [("N", 0.0), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
+                                        if ui.add_enabled(on, egui::Button::new(lab).small()).clicked() {
+                                            v[0] = deg;
+                                            redo = true;
+                                        }
+                                    }
+                                    if on {
+                                        l.facing = Some(v);
+                                    }
+                                });
+                                if let Some(mut v) = l.facing {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(18.0);
+                                        ui.label("within ±");
+                                        let r = ui.add(egui::DragValue::new(&mut v[1]).range(0.0..=180.0).speed(0.5).suffix("°")).on_hover_text("How far either side of that direction still counts fully");
+                                        redo |= done(r);
+                                        ui.label("fuzzy");
+                                        let r = ui.add(egui::DragValue::new(&mut v[2]).range(0.0..=180.0).speed(0.5).suffix("°")).on_hover_text("Degrees beyond that over which the filter fades out");
+                                        redo |= done(r);
+                                    });
+                                    l.facing = Some(v);
+                                }
+                            });
+                    });
+                });
+            }
+            if let Some((i, d)) = action {
+                match d {
+                    0 => {
+                        self.terrain.beta.remove(i);
+                    }
+                    1 => self.terrain.beta.swap(i, i + 1),
+                    _ => self.terrain.beta.swap(i, i - 1),
+                }
                 redo = true;
             }
-            if !d.is_off() {
-                ui.small(format!(
-                    "Working grid: {} x {} cells{}",
-                    self.hm.w,
-                    self.hm.h,
-                    if self.refine_eff > 1 { format!(" ({}× finer than the data)", self.refine_eff) } else { String::new() }
-                ));
+            if self.terrain.beta_active() {
+                ui.small(format!("Working grid: {} x {} cells", self.hm.w, self.hm.h));
             }
             if redo {
+                let t = Instant::now();
                 self.rederive();
+                self.beta_ms = t.elapsed().as_millis();
+            }
+            if self.terrain.beta_active() && self.beta_ms > 0 {
+                ui.small(format!("Last update: {} ms", self.beta_ms));
             }
         });
     }
@@ -1360,8 +1469,9 @@ impl JApp {
                     m.lamb_darken = d;
                 }
                 m.ambient = look.ambient.is_some();
-                if let Some(d) = look.ambient {
+                if let Some((d, strength)) = look.ambient {
                     m.ambient_darken = d;
+                    m.ambient_strength = strength;
                 }
                 m.water2d = look.water.is_some();
                 if let Some((by_level, level, min_area, color)) = look.water {
@@ -2041,6 +2151,8 @@ impl JApp {
             self.terrain_detail_controls(ui);
         });
 
+        self.terrain_beta_controls(ui);
+
         egui::CollapsingHeader::new(self.hdr("Surface colour")).default_open(false).show(ui, |ui| {
             reset_button(ui, &mut self.reset_ask, "Surface colour");
             ui.horizontal(|ui| {
@@ -2284,6 +2396,10 @@ impl JApp {
             ui.checkbox(&mut self.map.ambient, "Ambient occlusion (sky shading)").on_hover_text("Darkens valleys and creases. Slow on big maps.");
             if self.map.ambient {
                 ui.indent("amb", |ui| {
+                    ui.add(egui::Slider::new(&mut self.map.ambient_strength, 1.0..=4.0).text("Strength")).on_hover_text(
+                        "How strongly valleys, gullies and hollows darken. 1 = rayshader's own, faint occlusion; 2.5 (the default) takes the most \
+                         enclosed ground to about a third of its light; higher is deeper still. Open ground stays lit.",
+                    );
                     ui.add(egui::Slider::new(&mut self.map.ambient_darken, 0.0..=1.0).text("Darkest")).on_hover_text(tip("Darkest"));
                     ui.add(egui::Slider::new(&mut self.map.ambient_sunbreaks, 3..=48).text("Directions")).on_hover_text(tip("Directions"));
                     ui.add(egui::Slider::new(&mut self.map.ambient_maxsearch, 5.0..=200.0).text("Search distance")).on_hover_text(tip("Search distance"));
@@ -4588,7 +4704,14 @@ impl JApp {
             "Terrain detail" => {
                 // the sliders only: the tick box and the stripe clean-up stay as they are
                 let (on, clean) = (self.terrain.enabled, self.terrain.clean);
-                self.terrain = crate::detail::TerrainDetail { enabled: on, clean, ..crate::detail::TerrainDetail::default() };
+                // (the beta section keeps its own stack)
+                let (beta, beta_refine) = (self.terrain.beta.clone(), self.terrain.beta_refine);
+                self.terrain = crate::detail::TerrainDetail { enabled: on, clean, beta, beta_refine, ..crate::detail::TerrainDetail::default() };
+                self.rederive();
+            }
+            "Terrain Details Beta" => {
+                self.terrain.beta.clear();
+                self.terrain.beta_refine = 1;
                 self.rederive();
             }
             "Elevation data" => {
@@ -4629,6 +4752,7 @@ impl JApp {
                 self.map.ambient_darken = d.ambient_darken;
                 self.map.ambient_sunbreaks = d.ambient_sunbreaks;
                 self.map.ambient_maxsearch = d.ambient_maxsearch;
+                self.map.ambient_strength = d.ambient_strength;
             }
             "Water" => {
                 let (lo, hi) = self.hm.min_max();

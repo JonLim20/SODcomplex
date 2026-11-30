@@ -45,6 +45,10 @@ pub struct TerrainDetail {
     pub downcutting: f32,
     pub base_level: f32,
     pub thermal: f32,
+    /// Terrain Details Beta: the filter stack, applied top to bottom after the classic detail
+    pub beta: Vec<crate::beta::Filter>,
+    /// the beta section's own refining (used when the classic section isn't refining)
+    pub beta_refine: usize,
 }
 
 impl Default for TerrainDetail {
@@ -71,6 +75,8 @@ impl Default for TerrainDetail {
             downcutting: 0.6,
             base_level: 0.0,
             thermal: 0.3,
+            beta: Vec::new(),
+            beta_refine: 1,
         }
     }
 }
@@ -99,9 +105,25 @@ impl TerrainDetail {
         }
     }
 
-    /// Nothing at all to do (no clean-up and no detail).
+    /// Nothing at all to do (no clean-up, no detail and no beta filters).
     pub fn is_off(&self) -> bool {
-        self.clean <= 0.0 && !self.detail_active()
+        self.clean <= 0.0 && !self.detail_active() && !self.beta_active()
+    }
+
+    /// The Terrain Details Beta stack has a filter that does something.
+    pub fn beta_active(&self) -> bool {
+        crate::beta::active(&self.beta)
+    }
+
+    /// How many times finer the working grid ends up (classic refining, or the beta section's).
+    pub fn total_refine(&self, w: usize, h: usize) -> usize {
+        if self.detail_active() {
+            self.refine_for(w, h)
+        } else if self.beta_active() && self.beta_refine > 1 {
+            self.beta_refine.clamp(1, Self::max_refine(w, h))
+        } else {
+            1
+        }
     }
 
     /// The detail sliders are ticked on and do something.
@@ -165,6 +187,12 @@ impl TerrainDetail {
         } else {
             String::new()
         };
+        let beta = if self.beta.is_empty() {
+            String::new()
+        } else {
+            let r = if self.beta_refine > 1 { format!(", beta_refine = {}", self.beta_refine) } else { String::new() };
+            format!(",\n  beta = \"{}\"{r}", crate::beta::to_spec(&self.beta))
+        };
         format!(
             "terrain = {}, clean = {}, refine = {}, roughness = {}, roughness_size = {}, ridged = {}, gullies = {}, terraces = {}, terrace_count = {}, strata_irregular = {}, detail_seed = {},\n  debris = {}, debris_size = {}, debris_seed = {}",
             if self.enabled { "TRUE" } else { "FALSE" },
@@ -182,6 +210,7 @@ impl TerrainDetail {
             n(self.debris_size),
             self.debris_seed
         ) + &erosion
+            + &beta
     }
 }
 
@@ -425,9 +454,32 @@ pub fn apply(g: &Grid, d: &TerrainDetail) -> Grid {
 }
 
 /// As apply, knowing the data's cell size (in height units; 0 = guess it), which the erosion
-/// simulation's talus angle needs.
+/// simulation's talus angle needs. The classic terrain detail first, then the Terrain Details
+/// Beta filter stack on what it made.
 pub fn apply_cell(g: &Grid, d: &TerrainDetail, cell: f32) -> Grid {
-    if d.is_off() || g.w < 3 || g.h < 3 {
+    let out = apply_classic(g, d, cell);
+    if !d.beta_active() || out.w < 3 || out.h < 3 {
+        return out;
+    }
+    // the cell size of the grid the beta filters get: after the classic refining, or the beta
+    // section's own refining when the classic one isn't refining
+    let k_classic = if d.detail_active() { d.refine_for(g.w, g.h) } else { 1 };
+    let mut cell_now = if cell > 0.0 { cell / k_classic as f32 } else { 0.0 };
+    let mut g2 = out;
+    if k_classic == 1 && d.beta_refine > 1 {
+        let k = d.beta_refine.clamp(1, TerrainDetail::max_refine(g2.w, g2.h));
+        if k > 1 {
+            g2 = refine(&g2, k);
+            cell_now /= k as f32;
+        }
+    }
+    crate::beta::apply(&g2, &d.beta, cell_now)
+}
+
+/// The classic terrain detail (the former "Terrain detail" section, still run for projects and
+/// presets that use it).
+pub(crate) fn apply_classic(g: &Grid, d: &TerrainDetail, cell: f32) -> Grid {
+    if d.clean <= 0.0 && !d.detail_active() || g.w < 3 || g.h < 3 {
         return g.clone();
     }
     // clean-up first, on the data's own cells (where its stripes are one cell wide)
