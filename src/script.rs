@@ -88,6 +88,8 @@ pub enum Effect {
     /// add_colour_layer() without a map: a layer for the panel's Colour layers list (clear = start
     /// the list afresh)
     ColourLayer(Box<crate::layers::ColourLayer>, bool),
+    /// add_object(): a 3D object for the panel's "3D objects" list (clear = start the list afresh)
+    AddObject(Box<crate::objects::Object3D>, bool),
     /// render_legend(): the panel's legend settings
     Legend(Box<crate::vector::LegendSettings>),
     /// use_heightmap(): the elevation data this project uses (a file path, or a sample's kind, size
@@ -848,6 +850,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "render_snapshot" => &["filename", "clear", "title_text", "title_offset", "title_color", "title_size", "title_font", "title_bar_color", "title_bar_alpha", "title_just", "image_overlay", "vignette", "vignette_color", "vignette_radius", "instant_capture", "bring_to_front", "webshot", "width", "height", "software_render"],
         "save_png" => &["hillshade", "filename"],
         "save_obj" => &["filename"],
+        "add_object" => &["kind", "x", "y", "size", "rotation", "offset", "color", "file", "name", "clear"],
         "save_html" => &["filename", "title", "detail", "texture_size", "turn", "panel"],
         "render_base_picture" => &["filename", "saturation", "contrast", "brightness", "tint", "tint_strength", "darken", "repeats", "remove", "keep_shape", "size", "fade"],
         "render_scalebar" => &[
@@ -2214,6 +2217,32 @@ impl<'a> Interp<'a> {
                 let f = a.text("filename", "elevation.csv")?;
                 crate::export::save_csv(&*a.matrix("heightmap")?, std::path::Path::new(&f))?;
                 self.out.log.push((format!("Saved {f}"), false));
+                Ok(Value::Null)
+            }
+            "add_object" => {
+                let kind = a.text("kind", "tree")?;
+                let file = a.text("file", "")?;
+                let kind = if !file.is_empty() { "file".to_string() } else { kind };
+                if kind != "file" && !crate::objects::SAMPLES.iter().any(|s| s.0 == kind) {
+                    return Err(format!(
+                        "add_object(): unknown kind \"{kind}\" (samples: {}; or file = \"model.obj\")",
+                        crate::objects::SAMPLES.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                if kind == "file" {
+                    crate::objects::load_obj(&file)?;
+                }
+                let usual = crate::objects::SAMPLES.iter().find(|s| s.0 == kind).map(|s| s.3).unwrap_or(20.0);
+                let mut o = crate::objects::Object3D::new(&kind, a.f("x", 0.5)?.clamp(0.0, 1.0), a.f("y", 0.5)?.clamp(0.0, 1.0), a.f("size", usual)?.max(0.01));
+                o.file = file;
+                o.rotation = a.f("rotation", 0.0)?.rem_euclid(360.0);
+                o.offset = a.f("offset", 0.0)?;
+                o.color = a.text("color", "")?;
+                let name = a.text("name", "")?;
+                if !name.is_empty() {
+                    o.name = name;
+                }
+                self.out.effects.push(Effect::AddObject(Box::new(o), a.boolean("clear", false)?));
                 Ok(Value::Null)
             }
             "save_obj" => {
