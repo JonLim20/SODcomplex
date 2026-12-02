@@ -16,6 +16,8 @@ mod export_ui;
 use export_ui::ExportKind;
 #[path = "points.rs"]
 mod points;
+#[path = "objects_ui.rs"]
+mod objects_ui;
 #[path = "fetch_ui.rs"]
 mod fetch_ui;
 
@@ -161,6 +163,15 @@ pub struct JApp {
     preset_kind: String,
     /// a point layer being added to by clicking (Vector layers → New point layer)
     point_edit: Option<points::PointEdit>,
+    /// 3D objects on the terrain, the one chosen in the list, what clicks in the 3D view do
+    /// (0 = turn the view, 1 = place obj_kind, 2 = move objects), and the one being dragged
+    objects: Vec<crate::objects::Object3D>,
+    obj_selected: Option<usize>,
+    obj_mode: u8,
+    obj_kind: String,
+    obj_drag: Option<usize>,
+    /// the quick scene's key, while an object is dragged (only that scene is rebuilt then)
+    coarse_key: Option<SceneKey>,
     /// a sample preset waiting for the "this resets the project" answer
     preset_ask: Option<String>,
     /// JT_POINT_TEST: a point layer to make once the start-up project has run (checks only)
@@ -402,6 +413,12 @@ impl JApp {
             sample_kind: "kayira".into(),
             preset_kind: "kayira_start".into(),
             point_edit: None,
+            objects: Vec::new(),
+            obj_selected: None,
+            obj_mode: 0,
+            obj_kind: "tree".into(),
+            obj_drag: None,
+            coarse_key: None,
             preset_ask: None,
             point_test: std::env::var("JT_POINT_TEST").ok().map(PathBuf::from),
             fetch: fetch_ui::FetchUi::default(),
@@ -1047,6 +1064,14 @@ impl JApp {
             }
             o += "\n";
         }
+        if !self.objects.is_empty() {
+            o += "# 3D objects on the terrain (x, y: 0-1 across the map from the west and north edges; size: height in metres)\n";
+            for (i, ob) in self.objects.iter().enumerate() {
+                o += &ob.to_code(i == 0);
+                o += "\n";
+            }
+            o += "\n";
+        }
         if !self.map.colour_layers.is_empty() {
             o += "# Colour layers in the panel (Surface colour), bottom first
 ";
@@ -1101,6 +1126,11 @@ impl JApp {
         let want = if self.custom_hm.is_some() { Arc::new(Vec::new()) } else { self.markers_arc.clone() };
         if *self.view.markers != *want {
             self.view.markers = want;
+        }
+        // the 3D objects of the panel's list (not on a code-made elevation matrix)
+        let objs: &[crate::objects::Object3D] = if self.custom_hm.is_some() { &[] } else { &self.objects };
+        if self.view.objects.as_slice() != objs {
+            self.view.objects = Arc::new(objs.to_vec());
         }
         // the water's ripples are lit from the sun in Sun and shadows
         let sun = [self.map.sun_angle, self.map.sun_altitude];
@@ -1399,6 +1429,13 @@ impl JApp {
                     self.map.colour_layers.clear();
                 }
                 self.map.colour_layers.push(*l);
+            }
+            Effect::AddObject(o, clear) => {
+                if clear {
+                    self.objects.clear();
+                    self.obj_selected = None;
+                }
+                self.objects.push(*o);
             }
             Effect::UseData { path, sample, detail, swap, flip, upside_down, terrain } => {
                 let want = crate::script::data_key(path.as_deref(), sample.as_ref().map(|(k, s, d)| (k.as_str(), *s, *d)), detail, swap, flip, upside_down, &terrain);
@@ -1816,6 +1853,16 @@ impl JApp {
         if self.scene_key.as_ref() == Some(&key) {
             return;
         }
+        // while an object is dragged only the quick scene is rebuilt (the view shows it while
+        // dragging); the full scene follows when the object is let go
+        if self.obj_drag.is_some() {
+            if self.coarse_key.as_ref() != Some(&key) {
+                self.scene_coarse = Some(render3d::build_scene(&hm, tex, &self.view, &self.cloud_layers, bp.as_ref(), None, 180));
+                self.coarse_key = Some(key);
+                self.scene_gen += 1;
+            }
+            return;
+        }
         // paused: keep showing the scene as it was until Run (turning the view still works)
         if self.live_paused && !self.update_once && self.scene_key.is_some() {
             return;
@@ -1823,6 +1870,7 @@ impl JApp {
         let clouds = &self.cloud_layers;
         self.scene_fine = Some(render3d::build_scene(&hm, tex.clone(), &self.view, clouds, bp.as_ref(), None, 700));
         self.scene_coarse = Some(render3d::build_scene(&hm, tex, &self.view, clouds, bp.as_ref(), None, 180));
+        self.coarse_key = Some(key.clone());
         self.scene_key = Some(key);
         self.scene_gen += 1;
     }
@@ -1964,6 +2012,10 @@ impl JApp {
         self.point_edit = None;
         self.paint_layer = None;
         self.notes.clear();
+        self.objects.clear();
+        self.obj_selected = None;
+        self.obj_mode = 0;
+        self.obj_drag = None;
         self.project_path = None;
         self.custom_tex = None;
         self.custom_hm = None;
@@ -2691,6 +2743,7 @@ impl JApp {
         });
 
         self.vector_section(ui);
+        self.objects_section(ui);
 
         egui::CollapsingHeader::new(self.hdr("Scale bar, north arrow, and key")).default_open(false).show(ui, |ui| {
             reset_button(ui, &mut self.reset_ask, "Scale bar, north arrow, and key");
@@ -3269,7 +3322,11 @@ impl JApp {
         self.ensure_scene();
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
-        if resp.dragged() {
+        // 3D objects: a click places the chosen kind, a drag moves the object under the mouse
+        if self.obj_mode > 0 && self.custom_hm.is_none() {
+            self.object_mouse(ui, rect, &resp);
+        }
+        if resp.dragged() && self.obj_drag.is_none() {
             let d = resp.drag_delta();
             let (secondary, ctrl) = ui.input(|i| (i.pointer.secondary_down(), i.modifiers.ctrl || i.modifiers.command));
             if secondary && ctrl {
@@ -3337,6 +3394,9 @@ impl JApp {
         let bg = parse_color(&self.view.background).unwrap_or([1.0; 3]);
         let dark = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 > 0.5;
         let hint_col = if dark { Color32::from_black_alpha(150) } else { Color32::from_white_alpha(170) };
+        if self.custom_hm.is_none() {
+            self.object_overlay(&painter, rect, hint_col);
+        }
         // the elevation under the mouse (not while turning or zooming the view), shown in the
         // bottom-right line beside the camera settings
         let mut hover = String::new();
@@ -4716,6 +4776,12 @@ impl JApp {
         let d = MapSettings::default();
         let v = default_view();
         match section {
+            "3D objects" => {
+                self.objects.clear();
+                self.obj_selected = None;
+                self.obj_mode = 0;
+                self.obj_drag = None;
+            }
             "Terrain details" => {
                 self.terrain.beta.clear();
                 self.terrain.beta_refine = 1;

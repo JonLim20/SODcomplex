@@ -236,6 +236,12 @@ Quick start
       Small balls on the model; offset in elevation units (may be negative).
   render_vector_3d("towns.gpx", heightmap = hm, points = TRUE, label_field = "name", ...)
       A vector file's points and labels as 3D points and floating labels.
+  add_object(kind = "tree", x = 0.5, y = 0.5, size, rotation = 0, offset = 0, color = "", name, clear = FALSE)
+      A 3D object standing on the terrain (the panel's 3D objects). x, y: 0-1 across the map from
+      its west and north edges; size: its height in metres; rotation: turned clockwise in degrees;
+      offset: metres above the ground; color: its main part's colour ("" = its own colours).
+      kinds: "tree", "pine", "house", "barn", "turbine", "lighthouse", "mast", "rock",
+      or file = "model.obj" for a model of your own. clear = TRUE starts the list afresh.
 
 
 8. SAVING

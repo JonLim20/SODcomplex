@@ -54,6 +54,13 @@ sizes, unlock up to 200 km), the source choices (30 m or GMRT elevation; Basemap
 topographic or satellite), the readout of cells and resolution, and the download buttons.
 It runs jobs from `fetch.rs` on a thread and shows their progress.
 
+### `objects_ui.rs`: the 3D objects section
+The "3D objects" panel section (add sample models or OBJ files, the list with each object's
+position, height, turn, height above the ground and colour, "Add sample objects"), and the
+3D view's object tools: `object_mouse` (click to place, drag to move, using
+`render3d::pick_ground`) and `object_overlay` (rings on the objects, the chosen one in
+orange, using `render3d::screen_point`).
+
 ### `points.rs`: new point layers
 Vector layers → New point layer: clicks on the map or model add named, classed points to a
 GeoJSON file.
@@ -126,6 +133,21 @@ The terrain filters ("Terrain details" in the panel). It holds:
 
 The panel section is `JApp::terrain_beta_controls` in `app.rs`. The stack is stored in
 `TerrainDetail.beta`, so it travels with `use_heightmap` and projects.
+
+### `objects.rs`
+3D objects on the terrain:
+
+- `Object3D`: kind or OBJ file, name, position as a share of the map, height in metres, turn,
+  offset, colour; `to_code` writes `add_object(...)`.
+- `Mesh` and the built-in sample models (`SAMPLES`, `sample_mesh`): tree, pine, house, barn,
+  wind turbine, lighthouse, radio mast and boulder, built from tubes, boxes, balls and
+  triangles. They're normalised to stand on y = 0, 1 tall.
+- `load_obj`: Wavefront OBJ files. `mesh_for`: the model of an object, with files cached.
+- `visible_size`: a starting height that shows on a whole-landscape view.
+- `sample_scene`: a test scene placed by height and slope.
+
+`render3d::build_scene` sets each object on the lowest ground under its footprint, scaled
+across by the cell size and up by zscale, as lit flat-coloured triangles.
 
 ### `clouds.rs`
 Perlin and fractal noise (`Perlin`, also used by layers and the terrain filters), `CloudParams`,
