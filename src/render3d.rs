@@ -67,6 +67,8 @@ pub struct View3D {
     pub markers: Arc<Vec<Marker3D>>,
     /// 3D points and floating labels added by code (render_label, render_points...)
     pub code_markers: Arc<Vec<Marker3D>>,
+    /// 3D objects standing on the terrain (the panel's "3D objects")
+    pub objects: Arc<Vec<crate::objects::Object3D>>,
     /// the vector layers' legend, drawn on every picture of the model
     pub legend: Option<Arc<crate::vector::LegendSpec>>,
     /// basic water shader: colour and clearness by depth, shore foam, sunlit ripples and glints,
@@ -189,6 +191,7 @@ impl Default for View3D {
             edge_through_clouds: 0.0,
             markers: Arc::new(Vec::new()),
             code_markers: Arc::new(Vec::new()),
+            objects: Arc::new(Vec::new()),
             legend: None,
             water_shader: false,
             water_deep_color: "#0e4a66".into(),
@@ -465,6 +468,12 @@ impl Label3D {
 
 fn col(s: &str) -> [f32; 3] {
     lin3(parse_color(s).unwrap_or([0.5, 0.5, 0.5]))
+}
+
+/// Where a point of the scene appears in a view `w` x `h` pixels (None when behind the camera).
+pub fn screen_point(scene: &Scene, cam: &Camera, w: usize, h: usize, p: [f32; 3]) -> Option<(f32, f32)> {
+    let q = Proj::new(scene, cam, w, h).project(p);
+    q.ok.then_some((q.x, q.y))
 }
 
 /// The grid position (column, row) of the ground under a point of the 3D view, found by
@@ -1492,6 +1501,59 @@ pub fn build_scene(
                 });
                 marker_top = marker_top.max(top);
             }
+        }
+    }
+
+    // --- 3D objects standing on the terrain: each model scaled to its height in metres (across
+    // in cells of the map, up in height units like the terrain), turned, and set down so its
+    // base meets the lowest ground under its footprint (so it never floats on a slope)
+    {
+        let cell = v.cell_size.abs().max(1e-6);
+        let mut obj_mats: std::collections::HashMap<u32, u16> = std::collections::HashMap::new();
+        for o in v.objects.iter() {
+            if !(o.u.is_finite() && o.v.is_finite()) || o.size <= 0.0 {
+                continue;
+            }
+            let (gx, gy) = (o.u.clamp(0.0, 1.0) * (w - 1) as f32, o.v.clamp(0.0, 1.0) * (h - 1) as f32);
+            let mesh = crate::objects::mesh_for(o);
+            if mesh.pos.is_empty() {
+                continue;
+            }
+            let across = o.size / cell; // cells per unit of the model across
+            let up = o.size / zs; // height units per unit of the model up
+            // the lowest ground under the footprint
+            let r = (mesh.reach() * across).max(0.5);
+            let mut ground = hm.sample(gx, gy);
+            for k in 0..8 {
+                let a = std::f32::consts::TAU * k as f32 / 8.0;
+                let z = hm.sample((gx + r * a.cos()).clamp(0.0, (w - 1) as f32), (gy + r * a.sin()).clamp(0.0, (h - 1) as f32));
+                if z.is_finite() {
+                    ground = if ground.is_finite() { ground.min(z) } else { z };
+                }
+            }
+            if !ground.is_finite() {
+                continue;
+            }
+            let base = (ground + o.offset) / zs;
+            let (s, c) = o.rotation.to_radians().sin_cos();
+            let (px, pz) = (gx - ox, gy - oy);
+            let main = if o.color.trim().is_empty() { None } else { parse_color(&o.color) };
+            let first = verts.len() as u32;
+            for p in &mesh.pos {
+                // turned clockwise seen from above (x east, z south)
+                let (x, z) = (p[0] * c - p[2] * s, p[0] * s + p[2] * c);
+                verts.push(V { p: [px + x * across, base + p[1] * up, pz + z * across], uv: [0.0, 0.0] });
+            }
+            for (t, part) in mesh.tris.iter().zip(&mesh.part) {
+                let srgb = if *part == 0 { main.unwrap_or(mesh.colors[0]) } else { mesh.colors[*part as usize] };
+                let key = (((srgb[0] * 255.0) as u32) << 16) | (((srgb[1] * 255.0) as u32) << 8) | ((srgb[2] * 255.0) as u32);
+                let mi = *obj_mats.entry(key).or_insert_with(|| {
+                    mats.push(Material { kind: MatKind::Flat(lin3(srgb)), alpha: 1.0, lit: true, cloud: false, oriented: false, water: false });
+                    (mats.len() - 1) as u16
+                });
+                opaque.push(Tri { i: [first + t[0], first + t[1], first + t[2]], m: mi });
+            }
+            marker_top = marker_top.max(base + up);
         }
     }
 

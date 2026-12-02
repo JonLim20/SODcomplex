@@ -65,6 +65,7 @@ Environment variables used by the automatic checks:
 | `JT_POINT_TEST=<file.geojson>` | Make a point layer in that file and add points to it without clicking (checks the "New point layer" tool) |
 | `JT_EXPORT_WINDOW=<kind>` | Open that Export options window at start-up: `Map`, `Snapshot`, `HighQuality`, `Turntable`, `Html`, `Obj` or `Stl` |
 | `JT_OPEN=beta` | With `--screenshot`: open the Terrain details section |
+| `JT_OPEN=objects` | With `--screenshot`: open the 3D objects section, with the first object chosen |
 | `JT_PREVIEW=1` | Open the Export preview window at start-up |
 | `JT_TRACE=1` | Print start-up progress to the console |
 
@@ -89,6 +90,8 @@ What the tests cover:
 - **beta.rs**: the filter stack's text form round-trips; every filter changes the land and
   keeps it finite; limits keep a filter where they say; erosion only cuts down and keeps
   missing cells (`timing` and `ao_stats` are ignored reports).
+- **objects.rs**: every sample model stands on the ground exactly 1 tall; OBJ files load and
+  objects round-trip to code; the sample scene places every kind.
 - **raster.rs**: the blend-mode formulas. **clouds.rs**: cloud noise is continuous across
   cells. **detail.rs**: terrain details give the same result each time.
 - **render3d.rs**: a click on the 3D view finds the right ground even with a narrow field of

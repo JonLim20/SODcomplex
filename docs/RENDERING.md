@@ -203,8 +203,14 @@ The parts of the scene:
 - **Points**: UV spheres (fewer facets when there are thousands). **Floating labels**: a
   leader line from the ground or point up to the label's height, then the text as a
   billboard (with halo, background panel and border).
-- **Framing**: the bounding box of the terrain, base, shadow and markers gives a centre and a
-  radius. The camera always fits this sphere.
+- **3D objects** (`objects.rs`): each model, 1 tall, is turned about the vertical axis and
+  scaled to its height in metres. Across it is scaled by the cell size (metres per cell), and
+  up by zscale like the terrain. It is set down at the lowest ground found at its centre and at
+  eight points round its reach, so its base never floats on a slope. Its triangles are flat
+  colours (the main part optionally recoloured), lit by the headlight in the 3D view and by
+  the traced sun in high-quality renders.
+- **Framing**: the bounding box of the terrain, base, shadow, markers and objects gives a
+  centre and a radius. The camera always fits this sphere.
 
 ### Camera and projection
 

@@ -13,6 +13,7 @@ mod pipeline;
 mod raster;
 mod hq;
 mod layers;
+mod objects;
 mod render3d;
 mod scalebar;
 mod text;
