@@ -463,8 +463,8 @@ pub fn apply_extras(img: &mut Img, ex: &SnapshotExtras) {
 /// Write frames as an animated GIF (loops forever).
 pub fn save_gif(frames: &[Img], path: &Path, fps: f32) -> Result<(), String> {
     use image::codecs::gif::{GifEncoder, Repeat};
-    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut enc = GifEncoder::new_with_speed(std::io::BufWriter::new(f), 10);
+    let mut out = Vec::new();
+    let mut enc = GifEncoder::new_with_speed(&mut out, 10);
     enc.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
     let ms = (1000.0 / fps.max(1.0)).round() as u32;
     for fr in frames {
@@ -473,7 +473,8 @@ pub fn save_gif(frames: &[Img], path: &Path, fps: f32) -> Result<(), String> {
         let frame = image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(ms, 1));
         enc.encode_frame(frame).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    drop(enc);
+    crate::platform::write(path, &out)
 }
 
 /// Find R's Rscript (on the PATH or in the usual install folder).

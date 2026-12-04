@@ -125,6 +125,18 @@ impl JApp {
 
     /// The Get data view.
     pub(super) fn fetch_view(&mut self, ui: &mut egui::Ui) {
+        if crate::platform::WEB {
+            // the downloader fetches thousands of map tiles through the computer's own tools,
+            // which a web page can't use (and most tile servers refuse pages from other sites)
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.3);
+                ui.heading("Get data works in the Windows program");
+                ui.add_space(6.0);
+                ui.label("In the web app, open elevation data you already have: File → Open, or drop the files on this page.");
+                ui.label("GeoTIFF (.tif), ASCII grids (.asc), PNG height maps and vector layers all work.");
+            });
+            return;
+        }
         let ctx = ui.ctx().clone();
         self.fetch.loaders(&ctx);
         // first visit: the map opens over the current elevation data, if it has a map position
@@ -377,7 +389,7 @@ impl JApp {
                 };
                 (format!("{}_{tag}_{:.0}m_rgb.tif", sq.slug(), sq.img_res), "Imagery GeoTIFF")
             };
-            if let Some(mut path) = rfd::FileDialog::new().add_filter(filter, &["tif", "tiff"]).set_file_name(&name).save_file() {
+            if let Some(mut path) = crate::platform::FileDialog::new().add_filter(filter, &["tif", "tiff"]).set_file_name(&name).save_file() {
                 if path.extension().is_none() {
                     path.set_extension("tif");
                 }
