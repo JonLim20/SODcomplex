@@ -2005,7 +2005,7 @@ impl<'a> Interp<'a> {
                 }
                 let d = crate::grid::PictureLook::default();
                 let f = a.text("filename", "")?;
-                if !std::path::Path::new(&f).exists() {
+                if !crate::platform::exists(&f) {
                     return Err(format!("render_base_picture(): cannot find the picture \"{f}\""));
                 }
                 let look = crate::grid::PictureLook {
