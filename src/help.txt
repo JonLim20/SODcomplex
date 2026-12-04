@@ -18,6 +18,13 @@ Quick start
   plot_3d(map, hm, zscale = 30, water = TRUE)      # build the 3D model
   render_snapshot("view.png")                      # save a picture of it
 
+In the web app (the browser version)
+  Files you open are read in the page; nothing is uploaded. Every file a command saves
+  (render_snapshot, save_png, save_html, save_obj...) is downloaded under its file name, so a
+  folder in the path is ignored. Commands that read files (use_heightmap(file = ...),
+  add_raster, add_vector...) find files opened in this visit by their name. Get data, MP4
+  turntables and PNG frame folders are in the Windows program.
+
 
 1. ELEVATION DATA
 -----------------

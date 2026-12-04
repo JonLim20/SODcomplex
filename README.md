@@ -1,8 +1,9 @@
 # SODcomplex
 
 Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
-for making compelling graphics and animations. It's a standalone desktop program, a single
-executable with nothing to install. It turns an elevation grid into:
+for making compelling graphics and animations. It runs two ways from the same code: as a
+Windows program (a single executable with nothing to install) and as a web app in the browser,
+published from this repository on GitHub Pages. It turns an elevation grid into:
 
 - a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour
   layers, contours, rasters, vector layers, a scale bar, a north arrow and a key;
@@ -20,9 +21,33 @@ written.
 The program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF
 georeferencing and writing, the vector readers (GeoJSON, shapefile, KML, GPX), the script interpreter and the WebGL viewer are all its own code.
 Its only libraries are the window toolkit (egui/eframe), image and TIFF codecs, compression,
-a thread pool and the native file dialogs.
+a thread pool and the native file dialogs (and, for the web app, the browser bindings).
 
-## Quick start
+## Use it
+
+- **In the browser:** the web app is published from this repository at
+  `https://<user>.github.io/<repository>/` (see "Putting the web app online" below). Open files
+  with File → Open or by dropping them on the page; they stay in your browser and nothing is
+  uploaded. Saved files arrive as downloads. Add `#preset=tasikkenyir` (or any preset key) to the
+  address to open with that scene.
+- **On Windows:** download `SODcomplex-windows-x64.zip` from the repository's Releases (or from
+  the latest "Windows program" run under Actions), unzip it and run `SODcomplex.exe`.
+
+The Windows program can also download data (Get data), make MP4 turntables (with R) and save
+website folders; the web app does everything else.
+
+## Putting the web app online (GitHub Pages)
+
+1. Push this repository to GitHub.
+2. On GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions** (once).
+3. Every push to `main` runs `.github/workflows/pages.yml`: it builds the web app
+   (WebAssembly) and publishes it. The address appears on the run's page and under
+   Settings → Pages.
+
+`.github/workflows/windows.yml` builds `SODcomplex.exe` on every push (kept as a download on
+the run's page). Pushing a tag such as `v0.14.0` also publishes a GitHub Release with the zip.
+
+## Quick start (building it yourself)
 
 ```text
 1. Install Rust:      https://rustup.rs  (on Windows, the default MSVC toolchain)
@@ -31,7 +56,8 @@ a thread pool and the native file dialogs.
 4. Run:               target\release\sodcomplex.exe
 ```
 
-Rename the executable `SODcomplex.exe` to share it. The first build downloads the dependencies listed in
+The web app: `rustup target add wasm32-unknown-unknown`, then see [docs/BUILDING.md](docs/BUILDING.md)
+("The web app"). Rename the executable `SODcomplex.exe` to share it. The first build downloads the dependencies listed in
 `Cargo.lock` from crates.io and takes a few minutes. [docs/BUILDING.md](docs/BUILDING.md)
 covers toolchains, tests, command-line options and packaging.
 
@@ -58,6 +84,9 @@ assets/*.sodem.gz         the built-in sample elevation data in a compact format
 assets/presets/*.R        the sample presets: a whole project for each sample
 assets/sodsymbol.png      the SODcomplex logo (256 px), compiled in as the window icon
                           and menu-bar mark
+web/index.html            the web app's page (a full-page canvas the program draws into)
+.github/workflows/        pages.yml publishes the web app on GitHub Pages; windows.yml
+                          builds the Windows program
 docs/                     the documentation
 ```
 

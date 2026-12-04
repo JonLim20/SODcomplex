@@ -143,7 +143,7 @@ fn georef_from(scale: Option<Vec<f64>>, tie: Option<Vec<f64>>, keys: &[u32], crs
 /// predictor, interleaved or separate bands, whole or floating-point samples.
 fn raw_tiff(path: &Path) -> Result<Raster, String> {
     use std::collections::HashMap;
-    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    let b = crate::platform::read(path).map_err(|e| e.to_string())?;
     if b.len() < 8 {
         return Err("not a TIFF file".into());
     }
@@ -380,11 +380,11 @@ fn world_file(path: &Path, w: usize, h: usize) -> Option<GeoRef> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let short: String = if ext.len() >= 3 { format!("{}{}w", &ext[..1], &ext[ext.len() - 1..]) } else { "wld".into() };
     for e in [short.clone(), short.to_ascii_uppercase(), format!("{ext}w"), "wld".into(), "WLD".into()] {
-        if let Ok(t) = std::fs::read_to_string(path.with_extension(&e)) {
+        if let Ok(t) = crate::platform::read_to_string(path.with_extension(&e)) {
             let v: Vec<f64> = t.split_whitespace().filter_map(|s| s.parse().ok()).collect();
             if v.len() >= 6 && v[0] > 0.0 && v[3] != 0.0 {
                 let (dx, dy) = (v[0], v[3].abs());
-                let crs = ["prj", "PRJ"].iter().find_map(|p| std::fs::read_to_string(path.with_extension(p)).ok()).map(|w| Crs::from_wkt(&w)).unwrap_or(Crs::Unknown);
+                let crs = ["prj", "PRJ"].iter().find_map(|p| crate::platform::read_to_string(path.with_extension(p)).ok()).map(|w| Crs::from_wkt(&w)).unwrap_or(Crs::Unknown);
                 return Some(GeoRef { x0: v[4] - dx / 2.0, y0: v[5] + dy / 2.0, dx, dy, w, h, crs });
             }
         }
@@ -403,8 +403,8 @@ fn tiff_raster(path: &Path) -> Result<Raster, String> {
 fn tiff_raster_decoder(path: &Path) -> Result<Raster, String> {
     use tiff::decoder::{Decoder, DecodingResult};
     use tiff::tags::Tag;
-    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut dec = Decoder::new(std::io::BufReader::new(f)).map_err(|e| e.to_string())?.with_limits(tiff::decoder::Limits::unlimited());
+    let f = crate::platform::read(path).map_err(|e| e.to_string())?;
+    let mut dec = Decoder::new(std::io::Cursor::new(f)).map_err(|e| e.to_string())?.with_limits(tiff::decoder::Limits::unlimited());
     let (w, h) = dec.dimensions().map_err(|e| e.to_string())?;
     let (w, h) = (w as usize, h as usize);
     let ct = dec.colortype().map_err(|e| e.to_string())?;
@@ -472,7 +472,7 @@ fn tiff_raster_decoder(path: &Path) -> Result<Raster, String> {
 }
 
 fn picture_raster(path: &Path) -> Result<Raster, String> {
-    let img = image::open(path).map_err(|e| e.to_string())?;
+    let img = crate::platform::open_image(path).map_err(|e| e.to_string())?;
     let (w, h) = (img.width() as usize, img.height() as usize);
     let deep = matches!(img.color(), image::ColorType::L16 | image::ColorType::La16 | image::ColorType::Rgb16 | image::ColorType::Rgba16);
     let grey = matches!(img.color(), image::ColorType::L8 | image::ColorType::L16 | image::ColorType::La8 | image::ColorType::La16);

@@ -43,6 +43,61 @@ this in any of three ways:
 - point the linker at a folder holding a `libshlwapi.a`:
   `set RUSTFLAGS=-L native=C:\path\to\folder`.
 
+## The web app
+
+The same code builds for the browser as WebAssembly. Everything that differs between the
+Windows program and the web app is in `src/platform.rs` (files, file dialogs, background work,
+the clock); `main.rs` has a desktop `main` and a web `main` that starts eframe's `WebRunner` on
+the canvas `#sodcomplex` in `web/index.html`.
+
+What you need besides Rust: the WebAssembly target and the `wasm-bindgen` tool **of the same
+version as the `wasm-bindgen` crate in `Cargo.lock`** (0.2.130 at the time of writing):
+
+```text
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
+
+(Or download the prebuilt tool from the wasm-bindgen project's GitHub releases.) Then:
+
+```text
+set CARGO_PROFILE_RELEASE_STRIP=false
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section ^
+    --out-dir site target\wasm32-unknown-unknown\release\sodcomplex.wasm
+copy web\index.html site\
+copy assets\sodsymbol.png site\
+```
+
+`CARGO_PROFILE_RELEASE_STRIP=false` keeps the section wasm-bindgen reads to see which
+WebAssembly features are used; `--remove-name-section` then makes the file small again. Serve
+the `site` folder with any static web server (a page opened as `file://` can't load the
+WebAssembly) and open it, for example `python -m http.server -d site`.
+
+The result is `sodcomplex_bg.wasm` (about 10 MB, with every sample) and a small
+`sodcomplex.js` that loads it. In the browser:
+
+- files the person opens (File → Open, or dropped on the page) are kept in memory under
+  `/web/<name>`; paths in projects and scripts find them by file name;
+- every save is a download under its file name; the autosave goes to the browser's local
+  storage;
+- the background workers run at the start of the next frame (a web page has one thread), so
+  heavy settings pause the page briefly; rayon runs on the one thread;
+- Get data, MP4 turntables, PNG frame folders and website folders are Windows-only (the web
+  app says so where they would be);
+- `…/#preset=<key>` opens that preset (keys as in `terrain::PRESETS`).
+
+### Publishing on GitHub Pages
+
+`.github/workflows/pages.yml` does the steps above on GitHub's Linux runners on every push to
+`main` (it reads the wasm-bindgen version from `Cargo.lock`) and deploys the `site` folder. Turn
+it on once in the repository's **Settings → Pages → Source: GitHub Actions**. The workflow can
+also be started by hand (Actions → Web app on GitHub Pages → Run workflow).
+
+`.github/workflows/windows.yml` builds the Windows program on `windows-latest` with the MSVC
+toolchain and keeps `SODcomplex-windows-x64.zip` as the run's artifact; for a tag `v*` it also
+makes a GitHub Release with the zip attached.
+
 ## Run
 
 Double-click `sodcomplex.exe`, or start it from a terminal. It opens on the "Kayira (Starting

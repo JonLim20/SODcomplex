@@ -1,0 +1,67 @@
+# Builds the web app (WebAssembly) on every push to main and publishes it on GitHub Pages.
+# One-time set-up on GitHub: Settings → Pages → Build and deployment → Source: "GitHub Actions".
+# The site then appears at https://<user>.github.io/<repository>/
+name: Web app on GitHub Pages
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust with the WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Which wasm-bindgen Cargo.lock uses
+        id: wbg
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
+
+      - name: The wasm-bindgen tool of that version
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wbg.outputs.version }}
+
+      - name: Build the web app
+        run: cargo build --release --target wasm32-unknown-unknown
+
+      - name: Make the site folder
+        run: |
+          wasm-bindgen --target web --no-typescript --out-dir site target/wasm32-unknown-unknown/release/sodcomplex.wasm
+          cp web/index.html site/index.html
+          cp assets/sodsymbol.png site/sodsymbol.png
+          touch site/.nojekyll
+          ls -la site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

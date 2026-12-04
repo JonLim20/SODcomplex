@@ -281,7 +281,7 @@ pub fn sample_mesh(kind: &str) -> Mesh {
 /// Read a Wavefront OBJ file: its vertices and faces (polygons become fans of triangles), in one
 /// colour. Models are usually made with y up; it is scaled to stand 1 tall like the samples.
 pub fn load_obj(path: &str) -> Result<Mesh, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let text = crate::platform::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
     let mut verts: Vec<[f32; 3]> = Vec::new();
     let mut m = Mesh::default();
     let part = m.color([0.7, 0.68, 0.64]);

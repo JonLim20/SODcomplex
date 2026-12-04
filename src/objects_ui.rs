@@ -152,20 +152,8 @@ impl JApp {
                     self.obj_selected = Some(self.objects.len() - 1);
                 }
                 if ui.button("Load OBJ model…").on_hover_text("A 3D model of your own (Wavefront .obj), shown in one colour; it is set standing upright, the size you choose").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("OBJ model", &["obj"]).pick_file() {
-                        let f = crate::vector::full_path(&p);
-                        match objects::load_obj(&f) {
-                            Ok(m) => {
-                                let mut o = Object3D::new("file", 0.5, 0.5, objects::visible_size("file", self.map_width_m()));
-                                o.file = f;
-                                o.name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Model".into());
-                                self.output.push((format!("Loaded the 3D model {} ({} triangles).", p.display(), m.tris.len()), false));
-                                self.objects.push(o);
-                                self.obj_selected = Some(self.objects.len() - 1);
-                                self.obj_kind = "file".into();
-                            }
-                            Err(e) => self.output.push((format!("Could not load the model: {e}"), true)),
-                        }
+                    if let Some(p) = crate::platform::FileDialog::new().add_filter("OBJ model", &["obj"]).pick_file() {
+                        self.load_obj_file(&p);
                     }
                 }
             });
@@ -261,5 +249,22 @@ impl JApp {
                 }
             }
         });
+    }
+
+    /// Add an object from a Wavefront OBJ file, in the middle of the map.
+    pub(super) fn load_obj_file(&mut self, p: &std::path::Path) {
+        let f = crate::vector::full_path(p);
+        match objects::load_obj(&f) {
+            Ok(m) => {
+                let mut o = Object3D::new("file", 0.5, 0.5, objects::visible_size("file", self.map_width_m()));
+                o.file = f;
+                o.name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Model".into());
+                self.output.push((format!("Loaded the 3D model {} ({} triangles).", crate::platform::describe(p), m.tris.len()), false));
+                self.objects.push(o);
+                self.obj_selected = Some(self.objects.len() - 1);
+                self.obj_kind = "file".into();
+            }
+            Err(e) => self.output.push((format!("Could not load the model: {e}"), true)),
+        }
     }
 }
