@@ -43,6 +43,69 @@ this in any of three ways:
 - point the linker at a folder holding a `libshlwapi.a`:
   `set RUSTFLAGS=-L native=C:\path\to\folder`.
 
+## The web app
+
+The same source builds for the browser as WebAssembly. Everything that differs between the
+Windows program and the web app is in `src/platform.rs` (files, file dialogs, background work,
+the clock, ZIP downloads); on Windows each of its functions is the plain std or rfd call. The
+browser-only work is in `src/web.rs` (network downloads with `fetch`, MP4 encoding with the
+browser's WebCodecs encoder, pauses that keep the page responsive) and `src/mp4.rs` (the MP4
+file writer). `main.rs` has a Windows `main` and a web `main`, which starts eframe's
+`WebRunner` on the canvas `#sodcomplex` in `web/index.html`.
+
+What you need besides Rust: the WebAssembly target and the `wasm-bindgen` tool **of the same
+version as the `wasm-bindgen` crate in `Cargo.lock`** (0.2.130 at the time of writing):
+
+```text
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
+
+(Or download the prebuilt tool from the wasm-bindgen project's GitHub releases; building it
+needs a C compiler.) Then:
+
+```text
+set CARGO_PROFILE_RELEASE_STRIP=false
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section ^
+    --out-dir site target\wasm32-unknown-unknown\release\sodcomplex.wasm
+copy web\index.html site\
+copy assets\sodsymbol.png site\
+```
+
+`CARGO_PROFILE_RELEASE_STRIP=false` keeps the section wasm-bindgen reads to see which
+WebAssembly features are used; `--remove-name-section` then makes the file small again.
+wasm-bindgen also writes `site/snippets/` (the small JavaScript helper for the video encoder);
+publish it with the rest. Serve the `site` folder with any static web server (a page opened as
+`file://` can't load WebAssembly), for example `python -m http.server -d site`.
+
+The result is `sodcomplex_bg.wasm` (about 10 MB, with every sample) and a small
+`sodcomplex.js` that loads it. How the browser differs:
+
+- files the person opens (picked or dropped) are kept in memory under `/web/<name>` and found
+  by file name from any path in a project or script; every save is a download under its file
+  name; several files saved together come as one ZIP; the autosave goes to the browser's
+  local storage;
+- the background workers run at the start of the next frame (a web page has one thread);
+  rayon runs on that thread; films render a frame at a time with a pause between;
+- Get data fetches tiles, GMRT and the place search with `fetch` (each source allows reads
+  from other sites), stores them where the tile cache would be, and lays them out with the
+  same code;
+- labels use egui's built-in font (a page can't read the computer's fonts);
+- the address takes `#preset=<key>`, `#code=<URL-encoded code>` (run once the start-up scene
+  is ready) and `#test=getdata` (a 15 km elevation download, as `JT_FETCH_TEST`).
+
+### Publishing on GitHub Pages
+
+`.github/workflows/pages.yml` (on the `web` branch) does the steps above on GitHub's Linux
+runners on every push to `web` (it reads the wasm-bindgen version from `Cargo.lock`) and
+deploys the `site` folder. Turn it on once:
+
+1. Settings → Pages → Source: **GitHub Actions**;
+2. Settings → Environments → github-pages → Deployment branches and tags: add `web`.
+
+It can also be started by hand (Actions → Web app on GitHub Pages → Run workflow).
+
 ## Run
 
 Double-click `sodcomplex.exe`, or start it from a terminal. It opens on the "Kayira (Starting

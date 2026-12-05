@@ -404,7 +404,7 @@ impl Default for PictureLook {
 
 /// Read a PNG or JPEG as a linear-light image, shrunk to at most `max_side` pixels.
 pub fn load_picture(path: &std::path::Path, max_side: u32) -> Result<Img, String> {
-    let mut im = image::open(path).map_err(|e| e.to_string())?;
+    let mut im = crate::platform::open_image(path).map_err(|e| e.to_string())?;
     if im.width().max(im.height()) > max_side {
         im = im.resize(max_side, max_side, image::imageops::FilterType::Triangle);
     }

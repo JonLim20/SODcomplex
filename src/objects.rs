@@ -100,6 +100,9 @@ pub struct Scatter {
     pub size_var: f32,
     /// 0 = spread evenly, 1 = in tight groves with clearings between
     pub clumping: f32,
+    /// how fuzzy the groves are: 0 = clean edges and empty clearings; higher = softer edges
+    /// and more lone ones (outliers) out in the clearings, as seeds carried away from a wood
+    pub clump_fuzz: f32,
     /// where they grow
     pub limits: crate::beta::Limits,
     pub seed: u32,
@@ -117,7 +120,7 @@ impl Scatter {
             "rock" => "Boulder field".to_string(),
             _ => SAMPLES.iter().find(|s| s.0 == kind).map(|s| format!("{}s", s.1)).unwrap_or_else(|| "Scattered objects".into()),
         };
-        Scatter { on: true, kind: kind.into(), file: String::new(), name, density, size, size_var: 0.3, clumping: 0.5, limits: crate::beta::Limits::default(), seed: 1, color: String::new(), color2: String::new() }
+        Scatter { on: true, kind: kind.into(), file: String::new(), name, density, size, size_var: 0.3, clumping: 0.5, clump_fuzz: 0.0, limits: crate::beta::Limits::default(), seed: 1, color: String::new(), color2: String::new() }
     }
 
     /// A density that gives about `n` objects on a map of this many square kilometres (rounded
@@ -149,6 +152,9 @@ impl Scatter {
             n(self.clumping),
             self.seed
         );
+        if self.clump_fuzz > 0.0 {
+            o += &format!(", clumping_fuzzy = {}", n(self.clump_fuzz));
+        }
         let l = &self.limits;
         for (k, v) in [("min_altitude", l.min_alt), ("max_altitude", l.max_alt), ("min_slope", l.min_slope), ("max_slope", l.max_slope)] {
             if let Some([x, fz]) = v {
@@ -220,8 +226,11 @@ impl Scatter {
                     let (mx, my) = (gx * cell * freq, gy * cell * freq);
                     let n = 0.5 + 0.5 * (noise.noise(mx, my, 0.5) * 0.7 + noise.noise(mx * 2.3, my * 2.3, 3.1) * 0.3) * 1.6;
                     let edge = 0.15 + 0.6 * clump;
-                    let soft = 0.25 * (1.0 - clump) + 0.04;
-                    p *= ramp01((n - (edge - soft)) / (2.0 * soft));
+                    let fuzz = self.clump_fuzz.clamp(0.0, 1.0);
+                    // fuzziness widens the grove edges and leaves a few outliers in the clearings
+                    let soft = 0.25 * (1.0 - clump) + 0.04 + 0.3 * fuzz;
+                    let outliers = 0.25 * fuzz * fuzz + 0.05 * fuzz;
+                    p *= outliers + (1.0 - outliers) * ramp01((n - (edge - soft)) / (2.0 * soft));
                 }
                 if !(r(2) < p) {
                     continue;
@@ -484,7 +493,7 @@ pub fn sample_mesh_detail(kind: &str, low: bool) -> Mesh {
 /// Read a Wavefront OBJ file: its vertices and faces (polygons become fans of triangles), in one
 /// colour. Models are usually made with y up; it is scaled to stand 1 tall like the samples.
 pub fn load_obj(path: &str) -> Result<Mesh, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let text = crate::platform::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
     let mut verts: Vec<[f32; 3]> = Vec::new();
     let mut m = Mesh::default();
     let part = m.color([0.7, 0.68, 0.64]);
@@ -640,7 +649,7 @@ mod tests {
 
     #[test]
     fn obj_files_load_and_code_round_trips() {
-        let dir = std::env::temp_dir().join(format!("sod_obj_{}", std::process::id()));
+        let dir = crate::platform::temp_dir().join(format!("sod_obj_{}", crate::platform::pid()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("cube.obj");
         std::fs::write(&p, "v 0 0 0\nv 2 0 0\nv 2 0 2\nv 0 0 2\nv 0 4 0\nv 2 4 0\nv 2 4 2\nv 0 4 2\nf 1 2 3 4\nf 5/1 6/1 7/1 8/1\nf 1 2 6 5\n").unwrap();
@@ -683,6 +692,11 @@ mod tests {
         s.clumping = 0.8;
         let clumped = s.place(&g, cell);
         assert!(clumped.len() < all.len() && !clumped.is_empty());
+        // fuzzy groves: softer edges and outliers in the clearings, so more of them
+        s.clump_fuzz = 0.8;
+        let fuzzy = s.place(&g, cell);
+        assert!(fuzzy.len() > clumped.len() && fuzzy.len() < all.len(), "{} fuzzy, {} clumped, {} even", fuzzy.len(), clumped.len(), all.len());
+        s.clump_fuzz = 0.0;
         s.seed = 2;
         assert_ne!(clumped, s.place(&g, cell));
     }
