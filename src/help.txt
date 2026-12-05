@@ -18,13 +18,6 @@ Quick start
   plot_3d(map, hm, zscale = 30, water = TRUE)      # build the 3D model
   render_snapshot("view.png")                      # save a picture of it
 
-In the web app (the browser version)
-  Files you open are read in the page; nothing is uploaded. Every file a command saves
-  (render_snapshot, save_png, save_html, save_obj...) is downloaded under its file name, so a
-  folder in the path is ignored. Commands that read files (use_heightmap(file = ...),
-  add_raster, add_vector...) find files opened in this visit by their name. Get data, MP4
-  turntables and PNG frame folders are in the Windows program.
-
 
 1. ELEVATION DATA
 -----------------
@@ -246,9 +239,22 @@ In the web app (the browser version)
   add_object(kind = "tree", x = 0.5, y = 0.5, size, rotation = 0, offset = 0, color = "", name, clear = FALSE)
       A 3D object standing on the terrain (the panel's 3D objects). x, y: 0-1 across the map from
       its west and north edges; size: its height in metres; rotation: turned clockwise in degrees;
-      offset: metres above the ground; color: its main part's colour ("" = its own colours).
+      offset: metres above the ground; color: its main part's colour ("" = its own colours);
+      color2: a second colour, so it takes a shade between the two (picked by where it stands).
       kinds: "tree", "pine", "house", "barn", "turbine", "lighthouse", "mast", "rock",
       or file = "model.obj" for a model of your own. clear = TRUE starts the list afresh.
+  scatter_objects(kind = "tree", density = 20, size, size_variance = 0.3, clumping = 0.5, seed = 1,
+                  min_altitude, max_altitude, min_slope, max_slope, facing, ..., clear = FALSE)
+      A forest: many of one model spread over the land by itself (the panel's Forests and
+      scattered objects). density: how many per square kilometre where the ground fully suits
+      them (at most 20000 placed); size: their average height in metres; size_variance: how much
+      heights differ (0 = all the same, 0.5 = half to one and a half times); clumping: 0 = even,
+      1 = tight groves with clearings. Where they grow: min_altitude / max_altitude (elevation
+      units), min_slope / max_slope (degrees), each with a _fuzzy zone they fade in over (e.g.
+      max_slope = 30, max_slope_fuzzy = 8), and facing = 180, facing_spread = 45, facing_fuzzy = 30
+      (compass degrees). Nothing grows under the 3D view's water. color, name, file = "model.obj"
+      and on = FALSE as for add_object; with color2 each one takes one of 8 shades between color and
+      color2. The same settings and seed always place the same objects.
 
 
 8. SAVING
@@ -260,9 +266,14 @@ In the web app (the browser version)
       vignette = FALSE, vignette_color, vignette_radius = 1.3
   render_depth("file.png", focus, fstop = 4, focallength = 100, bokehintensity = 1)
       A picture with depth of field (focus 0-1, or automatic).
-  render_highquality("file.png", lightdirection = 315, lightaltitude = 45, samples = 128, ...)
-      A slower picture with soft sunlight and sky light.
-      lightsize = 5, lightintensity = 500, ground = TRUE, ground_color, sky_color, ambient_light = TRUE
+  render_highquality("file.png", width, height, lightdirection = 315, lightaltitude = 45, samples = 128, ...)
+      A slower picture with soft traced sunlight and sky light, framed exactly as the 3D view
+      (width and height, or plot_3d's windowsize, as render_snapshot).
+      look = "view" (the default): it keeps the 3D view's colours, light, water and ground shadow,
+      and relight = 0-1 says how much the traced light reshapes them (left out: 0.25 when the map
+      has its own sun shading, else 0.6). look = "relit": the surface is lit again from scratch,
+      with exposure = 1.6, water_absorption = 1 and ground = TRUE.
+      lightsize = 5, lightintensity = 500, ground_color, sky_color, ambient_light = TRUE
   render_movie("turntable.mp4", type = "orbit", frames = 360, fps = 30)
       A turning film: .mp4, .gif, or a folder of pictures; type = "oscillate" swings back and forth.
   render_base_picture("rock.jpg", saturation = 1, contrast = 1, brightness = 0, repeats = 1)

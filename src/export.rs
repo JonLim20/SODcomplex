@@ -1,7 +1,6 @@
 //! Saving pictures and 3D models (save_png, render_snapshot, save_obj, save_3dprint).
 
 use crate::grid::{Grid, Img};
-use image::ImageEncoder;
 use std::io::Write;
 use std::path::Path;
 
@@ -12,11 +11,7 @@ pub fn save_png(img: &Img, path: &Path) -> Result<(), String> {
     for (i, p) in img.data.iter().enumerate() {
         b[i * 4 + 3] = crate::grid::to_u8(p[3]);
     }
-    let mut out = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(&b, img.w as u32, img.h as u32, image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())?;
-    crate::platform::write(path, &out)
+    image::save_buffer(path, &b, img.w as u32, img.h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string())
 }
 
 /// Save a PNG that records its print resolution (dots per inch) in the file, so print and
@@ -26,24 +21,19 @@ pub fn save_png_dpi(img: &Img, path: &Path, dpi: f32) -> Result<(), String> {
     for (i, p) in img.data.iter().enumerate() {
         b[i * 4 + 3] = crate::grid::to_u8(p[3]);
     }
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, img.w as u32, img.h as u32);
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.w as u32, img.h as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let ppm = (dpi.max(1.0) / 0.0254).round() as u32;
     enc.set_pixel_dims(Some(png::PixelDimensions { xppu: ppm, yppu: ppm, unit: png::Unit::Meter }));
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
     w.write_image_data(&b).map_err(|e| e.to_string())?;
-    w.finish().map_err(|e| e.to_string())?;
-    crate::platform::write(path, &out)
+    Ok(())
 }
 
 /// Show a saved picture or video in the computer's default viewer.
-/// (In the browser the file was a download, which the browser shows itself.)
 pub fn open_in_viewer(path: &Path) {
-    if crate::platform::WEB {
-        return;
-    }
     let p = path.as_os_str().to_owned();
     #[cfg(target_os = "windows")]
     let r = std::process::Command::new("cmd").arg("/C").arg("start").arg("").arg(&p).spawn();
@@ -51,14 +41,13 @@ pub fn open_in_viewer(path: &Path) {
     let r = std::process::Command::new("open").arg(&p).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(&p).spawn();
-    #[cfg(any(target_os = "windows", unix))]
     let _ = r;
-    let _ = p;
 }
 
 /// The elevation matrix as comma-separated numbers (missing cells written as NA, like R).
 pub fn save_csv(hm: &Grid, path: &Path) -> Result<(), String> {
-    let mut o = Vec::new();
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut o = std::io::BufWriter::new(f);
     for y in 0..hm.h {
         let row: Vec<String> = (0..hm.w)
             .map(|x| {
@@ -72,7 +61,7 @@ pub fn save_csv(hm: &Grid, path: &Path) -> Result<(), String> {
             .collect();
         writeln!(o, "{}", row.join(",")).map_err(|e| e.to_string())?;
     }
-    crate::platform::write(path, &o)
+    Ok(())
 }
 
 fn step_for(hm: &Grid, max_cells: usize) -> usize {
@@ -94,14 +83,15 @@ pub fn save_obj(hm: &Grid, tex: &Img, zscale: f32, base_depth: f32, path: &Path)
     let png = dir.join(format!("{stem}.png"));
     let mtl = dir.join(format!("{stem}.mtl"));
     save_png(tex, &png)?;
-    crate::platform::write(&mtl, format!("newmtl terrain\nKa 1 1 1\nKd 1 1 1\nillum 1\nmap_Kd {stem}.png\n\nnewmtl base\nKd 0.2 0.2 0.2\n").as_bytes())?;
+    std::fs::write(&mtl, format!("newmtl terrain\nKa 1 1 1\nKd 1 1 1\nillum 1\nmap_Kd {stem}.png\n\nnewmtl base\nKd 0.2 0.2 0.2\n")).map_err(|e| e.to_string())?;
     let st = step_for(hm, 1024);
     let xs = axis(hm.w, st);
     let ys = axis(hm.h, st);
     let nx = xs.len();
     let ox = (hm.w - 1) as f32 / 2.0;
     let oy = (hm.h - 1) as f32 / 2.0;
-    let mut o = Vec::new();
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut o = std::io::BufWriter::new(f);
     let e = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
     e(writeln!(o, "# SODcomplex terrain\nmtllib {stem}.mtl\no terrain"))?;
     for &y in &ys {
@@ -132,7 +122,7 @@ pub fn save_obj(hm: &Grid, tex: &Img, zscale: f32, base_depth: f32, path: &Path)
             }
         }
     }
-    crate::platform::write(path, &o)
+    Ok(())
 }
 
 /// Binary STL of a closed solid (surface + walls + bottom), heights in mm-style units
@@ -175,7 +165,8 @@ pub fn save_stl(hm: &Grid, zscale: f32, base_depth: f32, width_mm: f32, path: &P
         wall(p(xs[0], ys[j]), p(xs[0], ys[j + 1]));
         wall(p(xs[nx - 1], ys[j + 1]), p(xs[nx - 1], ys[j]));
     }
-    let mut o = Vec::with_capacity(84 + tris.len() * 50);
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut o = std::io::BufWriter::new(f);
     let mut header = [0u8; 80];
     let name = b"SODcomplex model STL";
     header[..name.len()].copy_from_slice(name);
@@ -197,5 +188,5 @@ pub fn save_stl(hm: &Grid, zscale: f32, base_depth: f32, width_mm: f32, path: &P
         }
         e(o.write_all(&[0u8, 0u8]))?;
     }
-    crate::platform::write(path, &o)
+    Ok(())
 }

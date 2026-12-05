@@ -26,12 +26,25 @@ pub struct Object3D {
     pub offset: f32,
     /// the colour of its main part ("" = the model's own colours)
     pub color: String,
+    /// with a colour of its own: a second colour; the main part then takes a shade somewhere
+    /// between the two, chosen by where it stands ("" = just the one colour)
+    pub color2: String,
 }
 
 impl Object3D {
     pub fn new(kind: &str, u: f32, v: f32, size: f32) -> Object3D {
         let name = SAMPLES.iter().find(|s| s.0 == kind).map(|s| s.1.to_string()).unwrap_or_else(|| "Object".into());
-        Object3D { kind: kind.into(), file: String::new(), name, u, v, size, rotation: 0.0, offset: 0.0, color: String::new() }
+        Object3D { kind: kind.into(), file: String::new(), name, u, v, size, rotation: 0.0, offset: 0.0, color: String::new(), color2: String::new() }
+    }
+
+    /// The colour of its main part (sRGB), None for the model's own: its colour, or with a second
+    /// colour a shade between the two (one of 8 steps, the same every time for this spot).
+    pub fn main_color(&self) -> Option<[f32; 3]> {
+        let a = crate::grid::parse_color(self.color.trim())?;
+        let Some(b) = crate::grid::parse_color(self.color2.trim()) else { return Some(a) };
+        let spot = ((self.u.to_bits() as u64) << 32) | self.v.to_bits() as u64;
+        let t = (unit_random(7, spot, 11) * 8.0).floor().min(7.0) / 7.0;
+        Some([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
     }
 
     /// The object as an add_object() line for projects.
@@ -51,6 +64,9 @@ impl Object3D {
         }
         if !self.color.is_empty() {
             o += &format!(", color = {}", q(&self.color));
+            if !self.color2.is_empty() {
+                o += &format!(", color2 = {}", q(&self.color2));
+            }
         }
         if self.kind == "file" {
             o += &format!(", file = {}", q(&self.file));
@@ -60,6 +76,184 @@ impl Object3D {
         }
         o + ")"
     }
+}
+
+/// Most objects one forest may place (they are all drawn, so very many slow the 3D view).
+pub const MAX_SCATTER: usize = 20_000;
+
+/// A forest (or any spread of one model) placed procedurally: so many per square kilometre
+/// where the ground suits it (altitude, slope and facing limits with fuzzy zones, as terrain
+/// filters have), in clumps or evenly, each one a little taller or shorter and turned at random.
+/// The same settings and seed always give the same objects.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scatter {
+    pub on: bool,
+    /// a sample's key ("tree", "pine"...) or "file" for an OBJ file
+    pub kind: String,
+    pub file: String,
+    pub name: String,
+    /// objects per square kilometre where the ground fully suits them
+    pub density: f32,
+    /// the average height in metres
+    pub size: f32,
+    /// how much heights vary: 0 = all the same, 0.5 = from half to one and a half times
+    pub size_var: f32,
+    /// 0 = spread evenly, 1 = in tight groves with clearings between
+    pub clumping: f32,
+    /// where they grow
+    pub limits: crate::beta::Limits,
+    pub seed: u32,
+    /// the colour of the main part ("" = the model's own colours), and a second colour each one
+    /// takes a shade towards ("" = none)
+    pub color: String,
+    pub color2: String,
+}
+
+impl Scatter {
+    pub fn new(kind: &str, density: f32, size: f32) -> Scatter {
+        let name = match kind {
+            "tree" => "Woodland".to_string(),
+            "pine" => "Pine forest".to_string(),
+            "rock" => "Boulder field".to_string(),
+            _ => SAMPLES.iter().find(|s| s.0 == kind).map(|s| format!("{}s", s.1)).unwrap_or_else(|| "Scattered objects".into()),
+        };
+        Scatter { on: true, kind: kind.into(), file: String::new(), name, density, size, size_var: 0.3, clumping: 0.5, limits: crate::beta::Limits::default(), seed: 1, color: String::new(), color2: String::new() }
+    }
+
+    /// A density that gives about `n` objects on a map of this many square kilometres (rounded
+    /// to a tidy number).
+    pub fn density_for(n: f32, area_km2: f32) -> f32 {
+        let d = n / area_km2.max(1e-6);
+        let mag = 10f32.powf(d.log10().floor());
+        ((d / mag * 2.0).round() / 2.0 * mag).max(0.001)
+    }
+
+    /// The forest as a scatter_objects() line for projects.
+    pub fn to_code(&self, first: bool) -> String {
+        let n = |v: f32| {
+            let r = (v * 1000.0).round() / 1000.0;
+            if r == r.trunc() {
+                format!("{}", r as i64)
+            } else {
+                format!("{r}")
+            }
+        };
+        let q = |s: &str| format!("\"{}\"", s.replace('\\', "/").replace('"', "'"));
+        let mut o = format!(
+            "scatter_objects(kind = {}, name = {}, density = {}, size = {}, size_variance = {}, clumping = {}, seed = {}",
+            q(&self.kind),
+            q(&self.name),
+            n(self.density),
+            n(self.size),
+            n(self.size_var),
+            n(self.clumping),
+            self.seed
+        );
+        let l = &self.limits;
+        for (k, v) in [("min_altitude", l.min_alt), ("max_altitude", l.max_alt), ("min_slope", l.min_slope), ("max_slope", l.max_slope)] {
+            if let Some([x, fz]) = v {
+                o += &format!(",\n  {k} = {}, {k}_fuzzy = {}", n(x), n(fz));
+            }
+        }
+        if let Some([d, spread, fz]) = l.facing {
+            o += &format!(",\n  facing = {}, facing_spread = {}, facing_fuzzy = {}", n(d), n(spread), n(fz));
+        }
+        if !self.color.is_empty() {
+            o += &format!(", color = {}", q(&self.color));
+            if !self.color2.is_empty() {
+                o += &format!(", color2 = {}", q(&self.color2));
+            }
+        }
+        if self.kind == "file" {
+            o += &format!(", file = {}", q(&self.file));
+        }
+        if !self.on {
+            o += ", on = FALSE";
+        }
+        if first {
+            o += ", clear = TRUE";
+        }
+        o + ")"
+    }
+
+    /// The objects: a jittered lattice over the map with one candidate spot per 1/density km²,
+    /// each kept with the chance the ground gives it (limits × clumping). `hm`: heights (the
+    /// ground before colour layers raise it), `cell`: the cell size in the same units as heights
+    /// are measured across (metres).
+    pub fn place(&self, hm: &crate::grid::Grid, cell: f32) -> Vec<Object3D> {
+        let (w, h) = (hm.w, hm.h);
+        if !self.on || w < 2 || h < 2 || self.density <= 0.0 || self.size <= 0.0 {
+            return Vec::new();
+        }
+        let cell = cell.abs().max(1e-6);
+        let (wm, hm_m) = ((w - 1) as f32 * cell, (h - 1) as f32 * cell);
+        let want = (self.density as f64 * wm as f64 * hm_m as f64 / 1.0e6).min(MAX_SCATTER as f64 * 4.0);
+        if want < 0.5 {
+            return Vec::new();
+        }
+        let cols = ((want * (wm / hm_m) as f64).sqrt().ceil() as usize).max(1);
+        let rows = ((want / cols as f64).ceil() as usize).max(1);
+        let mask = crate::beta::limits_mask(&self.limits, &hm.data, w, h, cell);
+        let clump = self.clumping.clamp(0.0, 1.0);
+        let noise = crate::clouds::Perlin::new(self.seed.wrapping_mul(7919).wrapping_add(17));
+        // groves a few hundred metres to a couple of kilometres across, whatever the map's size
+        let freq = 1.0 / (wm.max(hm_m) / 9.0).clamp(150.0, 2500.0);
+        let usual = self.size;
+        let mut out = Vec::new();
+        for j in 0..rows {
+            for i in 0..cols {
+                let r = |k: u64| unit_random(self.seed as u64, (j * cols + i) as u64, k);
+                let (u, v) = ((i as f32 + r(0)) / cols as f32, (j as f32 + r(1)) / rows as f32);
+                let (gx, gy) = (u * (w - 1) as f32, v * (h - 1) as f32);
+                if !hm.sample(gx, gy).is_finite() {
+                    continue;
+                }
+                let mut p = match &mask {
+                    Some(m) => {
+                        let (x, y) = ((gx.round() as usize).min(w - 1), (gy.round() as usize).min(h - 1));
+                        m[y * w + x]
+                    }
+                    None => 1.0,
+                };
+                if clump > 0.0 && p > 0.0 {
+                    // two octaves of noise, 0..1; the higher the clumping the more of it is clearing
+                    let (mx, my) = (gx * cell * freq, gy * cell * freq);
+                    let n = 0.5 + 0.5 * (noise.noise(mx, my, 0.5) * 0.7 + noise.noise(mx * 2.3, my * 2.3, 3.1) * 0.3) * 1.6;
+                    let edge = 0.15 + 0.6 * clump;
+                    let soft = 0.25 * (1.0 - clump) + 0.04;
+                    p *= ramp01((n - (edge - soft)) / (2.0 * soft));
+                }
+                if !(r(2) < p) {
+                    continue;
+                }
+                let mut o = Object3D::new(&self.kind, u, v, (usual * (1.0 + self.size_var.clamp(0.0, 0.95) * (2.0 * r(3) - 1.0))).max(0.01));
+                o.rotation = (r(4) * 360.0).floor();
+                o.file = self.file.clone();
+                o.color = self.color.clone();
+                o.color2 = self.color2.clone();
+                o.name = self.name.clone();
+                out.push(o);
+                if out.len() >= MAX_SCATTER {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+}
+
+fn ramp01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A repeatable random number in 0..1 for a seed, a spot and a draw (splitmix64).
+fn unit_random(seed: u64, spot: u64, k: u64) -> f32 {
+    let mut z = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ spot.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ k.wrapping_mul(0x94D0_49BB_1331_11EB).wrapping_add(0x2545_F491_4F6C_DD1D);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 40) as f32 / (1u64 << 24) as f32
 }
 
 /// The built-in sample models: key, name, what it is, and a usual height in metres.
@@ -172,21 +366,30 @@ const BARK: [f32; 3] = [0.40, 0.28, 0.17];
 
 /// A built-in model by its key.
 pub fn sample_mesh(kind: &str) -> Mesh {
+    sample_mesh_detail(kind, false)
+}
+
+/// A built-in model; `low` = a lighter version (about a quarter of the triangles) of the
+/// models usually placed by the hundred (trees, pines, boulders), for forests.
+pub fn sample_mesh_detail(kind: &str, low: bool) -> Mesh {
     let mut m = Mesh::default();
+    let seg = |full: usize, light: usize| if low { light } else { full };
     match kind {
         "tree" => {
             let leaves = m.color([0.30, 0.50, 0.20]);
             let bark = m.color(BARK);
-            m.tube(0.0, 0.0, 0.0, 0.45, 0.06, 0.045, 8, bark);
-            m.ball(0.0, 0.66, 0.0, 0.33, 0.12, 7, 10, leaves);
-            m.ball(0.12, 0.55, 0.08, 0.2, 0.15, 5, 8, leaves);
+            m.tube(0.0, 0.0, 0.0, 0.45, 0.06, 0.045, seg(8, 4), bark);
+            m.ball(0.0, 0.66, 0.0, 0.33, 0.12, seg(7, 4), seg(10, 6), leaves);
+            if !low {
+                m.ball(0.12, 0.55, 0.08, 0.2, 0.15, 5, 8, leaves);
+            }
         }
         "pine" => {
             let needles = m.color([0.16, 0.36, 0.20]);
             let bark = m.color(BARK);
-            m.tube(0.0, 0.0, 0.0, 0.22, 0.045, 0.04, 8, bark);
+            m.tube(0.0, 0.0, 0.0, 0.22, 0.045, 0.04, seg(8, 4), bark);
             for (y0, y1, r) in [(0.15, 0.55, 0.28), (0.38, 0.8, 0.21), (0.6, 1.0, 0.14)] {
-                m.tube(0.0, 0.0, y0, y1, r, 0.0, 10, needles);
+                m.tube(0.0, 0.0, y0, y1, r, 0.0, seg(10, 6), needles);
             }
         }
         "house" | "barn" => {
@@ -272,7 +475,7 @@ pub fn sample_mesh(kind: &str) -> Mesh {
         _ => {
             // "rock" (and anything unknown): a lumpy boulder
             let grey = m.color([0.52, 0.50, 0.47]);
-            m.ball(0.0, 0.45, 0.0, 0.55, 0.22, 7, 11, grey);
+            m.ball(0.0, 0.45, 0.0, 0.55, 0.22, seg(7, 4), seg(11, 6), grey);
         }
     }
     m.normalise()
@@ -281,7 +484,7 @@ pub fn sample_mesh(kind: &str) -> Mesh {
 /// Read a Wavefront OBJ file: its vertices and faces (polygons become fans of triangles), in one
 /// colour. Models are usually made with y up; it is scaled to stand 1 tall like the samples.
 pub fn load_obj(path: &str) -> Result<Mesh, String> {
-    let text = crate::platform::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
     let mut verts: Vec<[f32; 3]> = Vec::new();
     let mut m = Mesh::default();
     let part = m.color([0.7, 0.68, 0.64]);
@@ -337,13 +540,18 @@ pub fn visible_size(kind: &str, map_width_m: f32) -> f32 {
 
 /// The model of a placed object (OBJ files are read once and kept).
 pub fn mesh_for(o: &Object3D) -> Arc<Mesh> {
+    mesh_for_detail(o, false)
+}
+
+/// The model of a placed object, the lighter version when `low` (forests of many objects).
+pub fn mesh_for_detail(o: &Object3D, low: bool) -> Arc<Mesh> {
     static CACHE: OnceLock<Mutex<HashMap<String, Arc<Mesh>>>> = OnceLock::new();
-    let key = if o.kind == "file" { format!("file:{}", o.file) } else { o.kind.clone() };
+    let key = if o.kind == "file" { format!("file:{}", o.file) } else if low { format!("{}:low", o.kind) } else { o.kind.clone() };
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(m) = cache.lock().unwrap().get(&key) {
         return m.clone();
     }
-    let mesh = if o.kind == "file" { load_obj(&o.file).unwrap_or_else(|_| sample_mesh("rock")) } else { sample_mesh(&o.kind) };
+    let mesh = if o.kind == "file" { load_obj(&o.file).unwrap_or_else(|_| sample_mesh("rock")) } else { sample_mesh_detail(&o.kind, low) };
     let mesh = Arc::new(mesh);
     cache.lock().unwrap().insert(key, mesh.clone());
     mesh
@@ -442,6 +650,61 @@ mod tests {
         let o = Object3D { kind: "file".into(), file: p.display().to_string(), color: "#ff0000".into(), offset: 2.0, ..Object3D::new("rock", 0.25, 0.75, 40.0) };
         let code = o.to_code(true);
         assert!(code.contains("x = 0.25") && code.contains("clear = TRUE") && code.contains("color = \"#ff0000\""));
+    }
+
+    #[test]
+    fn forests_follow_their_limits_density_and_sizes() {
+        let (g, _) = crate::terrain::sample("kayira", 300, 1);
+        let cell = 30.0;
+        let area = (g.w - 1) as f32 * cell * (g.h - 1) as f32 * cell / 1.0e6;
+        // evenly over the whole map: about density × area, all inside the size range
+        let mut s = Scatter::new("tree", 20.0, 100.0);
+        s.clumping = 0.0;
+        s.size_var = 0.4;
+        let all = s.place(&g, cell);
+        let want = 20.0 * area;
+        assert!((all.len() as f32 - want).abs() < want * 0.1, "{} placed, about {want} wanted", all.len());
+        assert!(all.iter().all(|o| o.size >= 60.0 - 1e-3 && o.size <= 140.0 + 1e-3 && o.kind == "tree"));
+        assert_eq!(all, s.place(&g, cell), "the same settings place the same trees");
+        // limits: only on the upper half of the heights, gentle slopes; with no fuzzy zone none outside
+        let (lo, hi) = g.min_max();
+        let mid = lo + (hi - lo) * 0.5;
+        s.limits = crate::beta::Limits { min_alt: Some([mid, 0.0]), max_slope: Some([20.0, 0.0]), ..Default::default() };
+        let high = s.place(&g, cell);
+        assert!(!high.is_empty() && high.len() < all.len());
+        let slopes = crate::layers::Ground::of(&g, cell).slope;
+        for o in &high {
+            let (x, y) = ((o.u * (g.w - 1) as f32).round() as usize, (o.v * (g.h - 1) as f32).round() as usize);
+            assert!(g.get(x, y) >= mid - 1e-3, "a tree below the minimum altitude");
+            assert!(slopes[y * g.w + x] <= 21.0, "a tree on a {}° slope", slopes[y * g.w + x]);
+        }
+        // clumping keeps the count down where it makes clearings, and another seed moves them
+        s.limits = Default::default();
+        s.clumping = 0.8;
+        let clumped = s.place(&g, cell);
+        assert!(clumped.len() < all.len() && !clumped.is_empty());
+        s.seed = 2;
+        assert_ne!(clumped, s.place(&g, cell));
+    }
+
+    #[test]
+    fn second_colour_gives_shades_between_the_two() {
+        let mut o = Object3D::new("tree", 0.3, 0.6, 20.0);
+        assert_eq!(o.main_color(), None, "the model's own colours");
+        o.color = "#000000".into();
+        assert_eq!(o.main_color(), Some([0.0, 0.0, 0.0]));
+        o.color2 = "#ff0000".into();
+        // many objects: every shade lies between the two, several different ones, the same each time
+        let mut seen = std::collections::BTreeSet::new();
+        for k in 0..200 {
+            let p = Object3D { u: k as f32 / 200.0, v: 0.5, ..o.clone() };
+            let c = p.main_color().unwrap();
+            assert!(c[1] == 0.0 && c[2] == 0.0 && (0.0..=1.0).contains(&c[0]));
+            assert_eq!(p.main_color(), Some(c));
+            seen.insert((c[0] * 7.0).round() as i32);
+        }
+        assert!(seen.len() >= 6, "only {} shades", seen.len());
+        assert!(o.to_code(false).contains("color2 = \"#ff0000\""));
     }
 
     #[test]
