@@ -274,6 +274,29 @@ headlight shading: `0.45 + 0.55·max(|n_z|, 0.6·|n_y|)` of the normal in view s
 
 The lit texture then goes through the normal rasterizer.
 
+There are two looks (`HqSettings::match_view`):
+
+- **Like the 3D view** (the default; `look = "view"` in code). The first render should look
+  like the scene the person is working on, so the traced light only reshapes the map's own
+  colours and light. Each cell is `map colour × (1 + relight × (ratio − 1))`. Here `ratio` is
+  the traced sun and sky light divided by that of open, sunlit flat ground, per channel, clamped
+  to 0-1.6. Open flat ground therefore keeps exactly its colour, and the sun and sky colours
+  only tint the shade. Neither the exposure curve nor the cloud shadows are applied again
+  (both are already in the map). The rest also follows the 3D view:
+  - the water is the 3D view's water layer;
+  - the ground shadow is on or off with the 3D view's, and runs from the background to the
+    3D view's shadow colour;
+  - the base, objects and points are lit from the camera (`HqScene::headlight`).
+
+  `relight` is chosen when the render starts unless set: 0.25 when the map has its own sun
+  shading, else 0.6. The test `like_the_3d_view_keeps_the_views_look` measures the mean colour
+  difference from the 3D view's picture: 0.009 with no traced light, against 0.043 fully re-lit.
+- **Fully re-lit** (`look = "relit"`): the steps listed above, unchanged.
+
+In both looks the scene's framing (`Scene::center`, `radius`) is taken from the 3D view's own
+scene. The render's ground lies at the foot of the base rather than at the 3D view's shadow
+depth, and that used to shift the model in the picture.
+
 Picture extras:
 
 - `apply_dof`: depth of field from the depth buffer. The blur grows with distance from the

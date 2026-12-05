@@ -586,7 +586,7 @@ fn html_escape(s: &str) -> String {
 /// Write the page; returns its size in bytes.
 pub fn save_html(inp: &HtmlInput, set: &HtmlSettings, path: &Path) -> Result<u64, String> {
     let page = build_html(inp, set)?;
-    crate::platform::write(path, page.as_bytes())?;
+    std::fs::write(path, page.as_bytes()).map_err(|e| e.to_string())?;
     Ok(page.len() as u64)
 }
 

@@ -56,31 +56,25 @@ impl ExportKind {
 impl JApp {
     /// File → Open project: load a saved project into the code box and run it.
     pub(super) fn open_project_dialog(&mut self) {
-        if let Some(p) = crate::platform::FileDialog::new().add_filter("SODcomplex project", &["R", "r", "txt"]).pick_file() {
-            self.open_project_file(&p);
-        }
-    }
-
-    /// Load a project file into the code box and run it.
-    pub(super) fn open_project_file(&mut self, p: &Path) {
-        match crate::platform::read_to_string(p) {
-            Ok(code) => {
-                self.output.push((format!("Opened project {}", crate::platform::describe(p)), false));
-                // (in the web app the file was only opened: saving it again is a download)
-                self.project_path = if crate::platform::WEB { None } else { Some(p.to_path_buf()) };
-                self.last_saved_code = String::new();
-                self.code = code;
-                self.run_code();
+        if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex project", &["R", "r", "txt"]).pick_file() {
+            match std::fs::read_to_string(&p) {
+                Ok(code) => {
+                    self.output.push((format!("Opened project {}", p.display()), false));
+                    self.project_path = Some(p.clone());
+                    self.last_saved_code = String::new();
+                    self.code = code;
+                    self.run_code();
+                }
+                Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
             }
-            Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
         }
     }
 
     pub(super) fn open_last_autosave(&mut self) {
         let p = Self::autosave_file();
-        match crate::platform::read_to_string(&p) {
+        match std::fs::read_to_string(&p) {
             Ok(code) => {
-                self.output.push((format!("Opened the autosave {}", crate::platform::describe(&p)), false));
+                self.output.push((format!("Opened the autosave {}", p.display()), false));
                 self.code = code;
                 self.run_code();
             }
@@ -361,7 +355,7 @@ impl JApp {
             }
             ui.horizontal(|ui| {
                 if ui.button("Picture on top…").on_hover_text("Lay a picture (e.g. a PNG logo or frame with transparency) over the whole picture").clicked() {
-                    if let Some(p) = crate::platform::FileDialog::new().add_filter("Overlay picture", &["png", "jpg", "jpeg"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
                         x.overlay_path = Some(p.display().to_string());
                     }
                 }
@@ -407,18 +401,47 @@ impl JApp {
     fn hq_ui(&mut self, ui: &mut egui::Ui) {
         {
             let s = &mut self.hq_settings;
-            ui.label(RichText::new("Light").strong());
+            ui.label(RichText::new("Look").strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut s.match_view, true, "Like the 3D view").on_hover_text(
+                    "The render keeps the colours, light, water and ground shadow you see in the 3D view, and adds soft traced sun shadows and sky shading on top \
+                     (as much as Traced light says). Best for a first render that looks like your scene",
+                );
+                ui.radio_value(&mut s.match_view, false, "Fully re-lit").on_hover_text(
+                    "The surface is lit again from scratch by the traced sun and sky, with the exposure curve, water that darkens with depth and its own ground shadow: \
+                     a different, more photographic look than the 3D view",
+                );
+            });
             ui.small("The sun's direction, height and size come from Sun and shadows, cloud shadows from Clouds, and the water from Water.");
+            if s.match_view {
+                let mut auto = !s.relight.is_finite();
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut auto, "Traced light: automatic").on_hover_text("Chosen when the render starts: a touch (0.25) when the map already has its own sun shading, more (0.6) when it is flat-coloured").changed() {
+                        s.relight = if auto { f32::NAN } else { 0.35 };
+                    }
+                });
+                if s.relight.is_finite() {
+                    ui.add(egui::Slider::new(&mut s.relight, 0.0..=1.0).text("Traced light")).on_hover_text(
+                        "How much the traced sun and sky reshape the map's own light: 0 = exactly the 3D view's colours (only the extras and smoother edges), 1 = the full traced shading",
+                    );
+                }
+            }
+            ui.label(RichText::new("Light").strong());
             ui.add(egui::Slider::new(&mut s.sun_strength, 0.0..=4.0).text("Sun strength")).on_hover_text("Brightness of direct sunlight");
             ui.add(egui::Slider::new(&mut s.sky_strength, 0.0..=2.0).text("Sky light")).on_hover_text("Soft light from the whole sky that fills in shadows");
-            ui.add(egui::Slider::new(&mut s.exposure, 0.2..=4.0).text("Exposure")).on_hover_text("Overall brightness of the picture");
+            ui.add_enabled(!s.match_view, egui::Slider::new(&mut s.exposure, 0.2..=4.0).text("Exposure"))
+                .on_hover_text("Overall brightness of the picture (Fully re-lit; Like the 3D view keeps the 3D view's brightness)");
             color_row(ui, "Sunlight colour", &mut s.sun_color);
             color_row(ui, "Sky colour", &mut s.sky_color);
-            ui.add(egui::Slider::new(&mut s.water_absorption, 0.0..=5.0).text("Water depth darkening"))
-                .on_hover_text("How quickly deeper water hides the bottom and takes on the water colour");
-            ui.checkbox(&mut s.ground, "Shadow on the ground").on_hover_text(
-                "The model casts its shadow onto the ground around it. The ground itself takes the background colour, so only the shadow shows",
-            );
+            ui.add_enabled(!s.match_view, egui::Slider::new(&mut s.water_absorption, 0.0..=5.0).text("Water depth darkening"))
+                .on_hover_text("How quickly deeper water hides the bottom and takes on the water colour (Fully re-lit; Like the 3D view uses the 3D view's water)");
+            if s.match_view {
+                ui.small("Shadow on the ground: as the 3D view's (Change 3D scene and camera), in its colour and darkness.");
+            } else {
+                ui.checkbox(&mut s.ground, "Shadow on the ground").on_hover_text(
+                    "The model casts its shadow onto the ground around it. The ground itself takes the background colour, so only the shadow shows",
+                );
+            }
             ui.label(RichText::new("Quality").strong());
             ui.add(egui::Slider::new(&mut s.samples, 4..=96).text("Sky samples")).on_hover_text("More sky directions = smoother shading but slower");
             ui.label(RichText::new("Size").strong());
@@ -527,19 +550,13 @@ impl JApp {
                                     .selected_text(self.movie_kind.clone())
                                     .width(140.0)
                                     .show_ui(ui, |ui| {
-                                        // (the web app has no R to make MP4s, and no folders for frames)
-                                        let kinds: &[&str] = if crate::platform::WEB { &["Animated GIF"] } else { &["MP4 video", "Animated GIF", "PNG frames"] };
-                                        for k in kinds {
-                                            ui.selectable_value(&mut self.movie_kind, k.to_string(), *k);
+                                        for k in ["MP4 video", "Animated GIF", "PNG frames"] {
+                                            ui.selectable_value(&mut self.movie_kind, k.to_string(), k);
                                         }
                                     })
                                     .response
                                     .on_hover_text("MP4 is made with R's av package; GIF and PNG frames need nothing extra");
                             });
-                            if crate::platform::WEB {
-                                self.movie_kind = "Animated GIF".into();
-                                ui.small("The web app makes GIFs; MP4 videos and PNG frames are in the Windows program.");
-                            }
                             ui.add(egui::Slider::new(&mut self.movie_frames, 4..=3600).logarithmic(true).text("Frames"))
                                 .on_hover_text("Number of pictures for the whole animation (360 = 12 s at 30 fps)");
                             ui.add(egui::Slider::new(&mut self.movie_fps, 1.0..=120.0).text("Frames per second")).on_hover_text("Frames per second of the video");
@@ -605,10 +622,10 @@ impl JApp {
             ExportKind::Map => {
                 let img = self.map_override.clone().or_else(|| self.map_img.clone());
                 if let Some(img) = img {
-                    if let Some(p) = crate::platform::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_map.png").save_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_map.png").save_file() {
                         match crate::export::save_png_dpi(&img, &p, self.map_dpi) {
                             Ok(()) => {
-                                self.output.push((format!("Saved map {}", crate::platform::describe(&p)), false));
+                                self.output.push((format!("Saved map {}", p.display()), false));
                                 self.show_saved(&p);
                             }
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
@@ -620,27 +637,27 @@ impl JApp {
             }
             ExportKind::Snapshot => self.snapshot_dialog(),
             ExportKind::HighQuality => {
-                if let Some(p) = crate::platform::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_highquality.png").save_file() {
-                    self.start_highquality(p, None, None, self.hq_settings.clone());
+                if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_highquality.png").save_file() {
+                    self.start_highquality(p, None, None, self.hq_settings.clone(), None);
                 }
             }
             ExportKind::Turntable => {
                 let target = match self.movie_kind.as_str() {
-                    "MP4 video" => crate::platform::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("sodcomplex_turntable.mp4").save_file(),
-                    "Animated GIF" => crate::platform::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("sodcomplex_turntable.gif").save_file(),
-                    _ => crate::platform::FileDialog::new().set_title("Folder for the animation frames").pick_folder(),
+                    "MP4 video" => rfd::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("sodcomplex_turntable.mp4").save_file(),
+                    "Animated GIF" => rfd::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("sodcomplex_turntable.gif").save_file(),
+                    _ => rfd::FileDialog::new().set_title("Folder for the animation frames").pick_folder(),
                 };
                 if let Some(t) = target {
                     self.start_movie(t, self.movie_frames, self.movie_fps, self.movie_oscillate);
                 }
             }
             ExportKind::Obj => {
-                if let Some(p) = crate::platform::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("sodcomplex_model.obj").save_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("sodcomplex_model.obj").save_file() {
                     self.save_obj(&p);
                 }
             }
             ExportKind::Stl => {
-                if let Some(p) = crate::platform::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("sodcomplex_print.stl").save_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("sodcomplex_print.stl").save_file() {
                     self.save_stl(&p, self.stl_width_mm);
                 }
             }
@@ -649,7 +666,7 @@ impl JApp {
                 let name = crate::export_html::slug(&title);
                 if self.html_settings.folder {
                     // a new folder named after the scene, inside the folder chosen
-                    if let Some(parent) = crate::platform::FileDialog::new().set_title("Choose where to make the website folder").pick_folder() {
+                    if let Some(parent) = rfd::FileDialog::new().set_title("Choose where to make the website folder").pick_folder() {
                         let mut dir = parent.join(format!("{name}_3d"));
                         let mut k = 2;
                         while dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
@@ -658,11 +675,7 @@ impl JApp {
                         }
                         self.save_html(&dir);
                     }
-                } else if let Some(p) = crate::platform::FileDialog::new()
-                    .add_filter("Web page", &["html", "htm"])
-                    .set_file_name(if crate::platform::WEB { "index.html".to_string() } else { format!("{name}_3d.html") })
-                    .save_file()
-                {
+                } else if let Some(p) = rfd::FileDialog::new().add_filter("Web page", &["html", "htm"]).set_file_name(format!("{name}_3d.html")).save_file() {
                     self.save_html(&p);
                 }
             }
@@ -692,11 +705,7 @@ impl JApp {
             "Off: the page opens with only the 3D scene and a small ☰ button in the corner that brings the settings back (good for embedding). \
              Either way, visitors can hide the panel with its ✕ or the H key. Adding #nopanel to the page's address also hides it",
         );
-        if crate::platform::WEB {
-            // a browser saves single files: the page is downloaded as index.html, ready to upload
-            s.folder = false;
-        }
-        ui.add_visible_ui(!crate::platform::WEB, |ui| ui.horizontal(|ui| {
+        ui.horizontal(|ui| {
             ui.label("Save as");
             ui.radio_value(&mut s.folder, true, "Website folder (index.html)").on_hover_text(
                 "A new folder named after the scene, holding index.html (the whole scene), .nojekyll and HOW_TO_PUT_ONLINE.txt. \
@@ -705,10 +714,7 @@ impl JApp {
             ui.radio_value(&mut s.folder, false, "One .html file").on_hover_text(
                 "Just the page, under a name you choose. Online, its name must be added to the end of the site's address (or rename it index.html)",
             );
-        }));
-        if crate::platform::WEB {
-            ui.small("The page downloads as index.html: upload it as it is and GitHub Pages opens it at the site's address.");
-        }
+        });
         let (w, h) = (self.hm.w, self.hm.h);
         ui.small(format!("About {:.0} MB, all in the one file: no internet connection or other files needed.", self.html_settings.estimate_mb(w, h).max(1.0)));
         ui.add_space(4.0);

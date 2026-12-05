@@ -19,15 +19,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # already used by tiff and png; read directly for TIFFs the tiff decoder refuses
 weezl = "=0.1.12"
 flate2 = "=1.1.11"
-# a clock that works in the browser too (std's panics there)
-web-time = "1.1"
-
-# the web app (wasm32, run in a browser page and published on GitHub Pages)
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlElement", "Blob", "Url", "Location", "Storage"] }
 
 [profile.dev]
 opt-level = 2

@@ -416,8 +416,8 @@ pub struct Scene {
     transparent: Vec<Tri>,
     lines: Vec<Line>,
     mats: Vec<Material>,
-    center: [f32; 3],
-    radius: f32,
+    pub(crate) center: [f32; 3],
+    pub(crate) radius: f32,
     pub background: [f32; 3],
     linewidth: f32,
     pub triangles: usize,
@@ -847,6 +847,9 @@ pub struct HqScene {
     pub sun: [f32; 3],
     pub ambient: f32,
     pub strength: f32,
+    /// light the base, objects and points as the 3D view does (from the camera) instead of
+    /// from the sun ("Like the 3D view")
+    pub headlight: bool,
 }
 
 pub fn build_scene(
@@ -1510,12 +1513,14 @@ pub fn build_scene(
     {
         let cell = v.cell_size.abs().max(1e-6);
         let mut obj_mats: std::collections::HashMap<u32, u16> = std::collections::HashMap::new();
+        // forests of many objects use the lighter models
+        let low = v.objects.len() > 300;
         for o in v.objects.iter() {
             if !(o.u.is_finite() && o.v.is_finite()) || o.size <= 0.0 {
                 continue;
             }
             let (gx, gy) = (o.u.clamp(0.0, 1.0) * (w - 1) as f32, o.v.clamp(0.0, 1.0) * (h - 1) as f32);
-            let mesh = crate::objects::mesh_for(o);
+            let mesh = crate::objects::mesh_for_detail(o, low);
             if mesh.pos.is_empty() {
                 continue;
             }
@@ -1537,7 +1542,7 @@ pub fn build_scene(
             let base = (ground + o.offset) / zs;
             let (s, c) = o.rotation.to_radians().sin_cos();
             let (px, pz) = (gx - ox, gy - oy);
-            let main = if o.color.trim().is_empty() { None } else { parse_color(&o.color) };
+            let main = o.main_color();
             let first = verts.len() as u32;
             for p in &mesh.pos {
                 // turned clockwise seen from above (x east, z south)
@@ -1577,7 +1582,7 @@ pub fn build_scene(
         center,
         radius,
         background: lin3(bg),
-        sun: hq.map(|h| (h.sun, h.ambient, h.strength)),
+        sun: hq.filter(|h| !h.headlight).map(|h| (h.sun, h.ambient, h.strength)),
         shadow_mask,
         mirror_y,
         linewidth: v.linewidth,

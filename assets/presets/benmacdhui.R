@@ -2,7 +2,7 @@
 # Edit anything, then press Run (Ctrl+Enter). Type help() for every command.
 # Elevation data (loaded only if the window shows something else)
 use_heightmap(sample = "benmacdhui", detail = 1, swap = FALSE, flip = FALSE,
-  beta = "erosion strength=0.73 depth=1 width=2 min_slope=20 min_slope_fuzzy=10; warp strength=1 size=60 amount=0.5; sharpen strength=1 radius=4 amount=1; noise strength=0.66 size=6 roughness=0.5", beta_refine = 3)
+  beta = "erosion strength=0.73 depth=1 width=2 min_slope=20 min_slope_fuzzy=10; warp strength=1 size=60 amount=0.5; sharpen strength=1 radius=4 amount=1; noise strength=0.66 size=6 roughness=0.5; noise strength=1.41 size=6 roughness=0.5 min_slope=20 min_slope_fuzzy=10", beta_refine = 3)
 hm = heightmap
 
 # Colour layers in the panel (Surface colour), bottom first
@@ -52,8 +52,8 @@ map = hm |>
     breakup = 0.6, feature_scale = 280, roughness = 0.62, contrast = 0.8, seed = 40, variation = 0.43, warp = 0.64,
     displacement = 70, displacement_roughness = 1, displacement_size = 2) |>
   add_water(water_below(hm, level = 409.142, min_area = 100), color = "#fff4dd") |>
-  add_shadow(ray_shade(hm, sunaltitude = 41.978, sunangle = 27.408, zscale = 6.667, lambert = TRUE), 0.5) |>
-  add_shadow(lamb_shade(hm, sunaltitude = 41.978, sunangle = 27.408, zscale = 6.667), 0.7) |>
+  add_shadow(ray_shade(hm, sunaltitude = 48.917, sunangle = 357.797, zscale = 6.667, lambert = TRUE), 0.5) |>
+  add_shadow(lamb_shade(hm, sunaltitude = 48.917, sunangle = 357.797, zscale = 6.667), 0.7) |>
   add_shadow(cloud_shade(hm, zscale = 6.667, sun_altitude = 90, sun_angle = 315, start_altitude = 1000, end_altitude = 1100, cloud_cover = 0.5, layers = 15, frequency = 0.005, fractal_levels = 16, attenuation_coef = 1, seed = 1, time = 0), 0)
 
 plot_map(map)
@@ -63,6 +63,6 @@ map |> plot_3d(hm, zscale = 6.667, solid = TRUE, solidcolor = "#362712", solidli
         water = TRUE, waterdepth = 409.142, watercolor = "imhof1", wateralpha = 0.5, waterlinecolor = "#bfe6e3", waterlinealpha = 0.5,
         water_shader = TRUE, water_deep_color = "#0e4a66", water_depth_scale = 0, water_foam = 0.5, water_waves = 0.5, water_wave_size = 6, water_glint = 0.6, water_sky = 0.82,
         water_wind = 0.5, water_caustics = 0.4,
-        theta = 306.932, phi = 21.2, zoom = 0.255, fov = 33.6, background = "#c8e2e0")
+        theta = 235.732, phi = 23.4, zoom = 0.351, fov = 33.6, background = "#c8e2e0")
 
 # render_snapshot("my_map.png")

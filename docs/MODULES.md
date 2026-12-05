@@ -5,29 +5,10 @@ gives the purpose of each file and where to look first. Sizes are approximate.
 
 ## The program and its window
 
-### `main.rs` (≈110 lines)
-Declares the modules. The Windows `main` reads the command line (`--screenshot`, `--script`,
-files to open), sets up the window (title "SODcomplex", 1440 × 900) and starts eframe with
-`app::JApp`; in release builds it hides the console window. The web `main` (wasm32) finds the
-canvas `#sodcomplex` in `web/index.html`, starts eframe's `WebRunner` on it and removes the
-page's "Loading" note (or shows why it couldn't start).
-
-### `platform.rs`: Windows program or web app
-Everything that differs between the two builds, so the rest of the code doesn't need to know:
-
-- `read`, `read_to_string`, `open_image`, `exists`, `write`: files. On the desktop, the disk. In
-  the browser, files given to the page (`remember`, called for picked and dropped files) are kept
-  in memory under `/web/<name>` and found by file name from any path; saves become downloads
-  (`download`: a Blob and a link click), except the page's own files (`/web/`, `/tmp/`) and
-  `/keep/` paths, which also go to local storage (the autosave).
-- `FileDialog`: rfd's builder. On the desktop, rfd's native dialog. In the browser `pick_file`
-  and `pick_files` open the browser's picker and return `None`; the files arrive later through
-  `take_picked_grouped`, labelled with the dialog's first filter name, and `JApp::open_picked`
-  hands them to the same function the desktop calls. `save_file` returns a download path.
-- `spawn` and `run_queued`: a thread on the desktop; in the browser the work is queued and run
-  at the start of the next frame. `pipeline::Worker` does the same for its jobs.
-- `Instant` (web-time), `now_millis`, `pid`, `temp_dir`, `describe` (a path in words: "x.png (in
-  your Downloads)"), `start_preset` (`#preset=` in the address), `WEB`.
+### `main.rs` (≈80 lines)
+Declares the modules, reads the command line (`--screenshot`, `--script`, files to open),
+sets up the window (title "SODcomplex", 1440 × 900) and starts eframe with `app::JApp`.
+In release builds it hides the console window.
 
 ### `app.rs` (≈4800 lines): the window
 `JApp` holds all state:
@@ -75,7 +56,11 @@ It runs jobs from `fetch.rs` on a thread and shows their progress.
 
 ### `objects_ui.rs`: the 3D objects section
 The "3D objects" panel section (add sample models or OBJ files, the list with each object's
-position, height, turn, height above the ground and colour, "Add sample objects"), and the
+position, height, turn, height above the ground and colour, "Add sample objects"), the
+forests (`forests_ui`: each `Scatter`'s model, density, height and its variation, clumping,
+seed, colour and "Where" limits through `app::limits_editor`; `scattered_objects` places them
+on `hm_base`, leaves out ground under the 3D water and keeps the result until something
+changes; `refresh_markers` hands the view the list plus the forests), and the
 3D view's object tools: `object_mouse` (click to place, drag to move, using
 `render3d::pick_ground`) and `object_overlay` (rings on the objects, the chosen one in
 orange, using `render3d::screen_point`).
@@ -164,6 +149,12 @@ The panel section is `JApp::terrain_beta_controls` in `app.rs`. The stack is sto
 - `load_obj`: Wavefront OBJ files. `mesh_for`: the model of an object, with files cached.
 - `visible_size`: a starting height that shows on a whole-landscape view.
 - `sample_scene`: a test scene placed by height and slope.
+- `Scatter` (forests, `scatter_objects()` in code): one model spread over a jittered lattice at a
+  density per km², each spot kept with the chance its altitude, slope and facing limits
+  (`beta::Limits` and `beta::limits_mask`) and a Perlin-noise clumping give it, heights varied
+  and turns random from a repeatable hash of the seed and spot; `to_code`; at most `MAX_SCATTER`.
+- `sample_mesh_detail` / `mesh_for_detail`: lighter trees, pines and boulders, which
+  `render3d::build_scene` uses when there are more than 300 objects.
 
 `render3d::build_scene` sets each object on the lowest ground under its footprint, scaled
 across by the cell size and up by zscale, as lit flat-coloured triangles.

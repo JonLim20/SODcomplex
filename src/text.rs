@@ -130,7 +130,7 @@ pub fn font(name: &str) -> Option<ab_glyph::FontArc> {
     let paths: &[&str] = FONT_CHOICES.iter().find(|(n, _)| *n == name).map(|(_, p)| *p).unwrap_or(&[]);
     let mut found = None;
     for p in paths {
-        if let Ok(bytes) = crate::platform::read(p) {
+        if let Ok(bytes) = std::fs::read(p) {
             if let Ok(f) = ab_glyph::FontArc::try_from_vec(bytes) {
                 found = Some(f);
                 break;

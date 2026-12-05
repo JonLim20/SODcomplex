@@ -803,7 +803,7 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
 
 /// How much of a filter each cell gets from its limits (None when it has none): each limit fades
 /// in over its fuzzy zone (smoothstep), as colour layers do.
-fn limits_mask(l: &Limits, v: &[f32], w: usize, h: usize, cell: f32) -> Option<Vec<f32>> {
+pub fn limits_mask(l: &Limits, v: &[f32], w: usize, h: usize, cell: f32) -> Option<Vec<f32>> {
     if !l.any() {
         return None;
     }
