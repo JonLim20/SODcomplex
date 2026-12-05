@@ -56,25 +56,35 @@ impl ExportKind {
 impl JApp {
     /// File → Open project: load a saved project into the code box and run it.
     pub(super) fn open_project_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex project", &["R", "r", "txt"]).pick_file() {
-            match std::fs::read_to_string(&p) {
-                Ok(code) => {
-                    self.output.push((format!("Opened project {}", p.display()), false));
-                    self.project_path = Some(p.clone());
-                    self.last_saved_code = String::new();
-                    self.code = code;
-                    self.run_code();
-                }
-                Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
+        // (in the web app pick the project together with any files it uses: its paintings, data)
+        let d = crate::platform::FileDialog::new();
+        if crate::platform::WEB {
+            d.add_filter("SODcomplex project", &["R", "r", "txt", "png", "tif", "tiff", "asc", "csv", "jpg", "jpeg", "geojson", "json", "shp", "dbf", "prj", "shx", "kml", "gpx", "obj"]).pick_files();
+        } else if let Some(p) = d.add_filter("SODcomplex project", &["R", "r", "txt"]).pick_file() {
+            self.open_project_file(&p);
+        }
+    }
+
+    /// Load a project file into the code box and run it.
+    pub(super) fn open_project_file(&mut self, p: &Path) {
+        match crate::platform::read_to_string(p) {
+            Ok(code) => {
+                self.output.push((format!("Opened project {}", crate::platform::describe(p)), false));
+                // (in the web app the file was only opened: saving it again is a download)
+                self.project_path = if crate::platform::WEB { None } else { Some(p.to_path_buf()) };
+                self.last_saved_code = String::new();
+                self.code = code;
+                self.run_code();
             }
+            Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
         }
     }
 
     pub(super) fn open_last_autosave(&mut self) {
         let p = Self::autosave_file();
-        match std::fs::read_to_string(&p) {
+        match crate::platform::read_to_string(&p) {
             Ok(code) => {
-                self.output.push((format!("Opened the autosave {}", p.display()), false));
+                self.output.push((format!("Opened the autosave {}", crate::platform::describe(&p)), false));
                 self.code = code;
                 self.run_code();
             }
@@ -85,10 +95,13 @@ impl JApp {
     /// The autosave line at the top of the panel.
     pub(super) fn autosave_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.autosave, "Autosave every").on_hover_text(
+            ui.checkbox(&mut self.autosave, "Autosave every").on_hover_text(if crate::platform::WEB {
+                "Save the project by itself every few minutes when something has changed, in this browser's own storage for this site \
+                 (kept between visits; File → Open the last autosave brings it back)"
+            } else {
                 "Save the project by itself every few minutes when something has changed: to the project's file once it has one, \
-                 otherwise to Documents\\SODcomplex\\autosave_sodcomplex.R (File → Open the last autosave brings it back)",
-            );
+                 otherwise to Documents\\SODcomplex\\autosave_sodcomplex.R (File → Open the last autosave brings it back)"
+            });
             ui.add_enabled(self.autosave, egui::DragValue::new(&mut self.autosave_minutes).range(0.5..=60.0).speed(0.1).suffix(" min"));
             if !self.save_note.is_empty() {
                 let mins = (self.last_autosave.elapsed().as_secs() / 60) as u64;
@@ -355,7 +368,7 @@ impl JApp {
             }
             ui.horizontal(|ui| {
                 if ui.button("Picture on top…").on_hover_text("Lay a picture (e.g. a PNG logo or frame with transparency) over the whole picture").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
+                    if let Some(p) = crate::platform::FileDialog::new().add_filter("Overlay picture", &["png", "jpg", "jpeg"]).pick_file() {
                         x.overlay_path = Some(p.display().to_string());
                     }
                 }
@@ -555,7 +568,11 @@ impl JApp {
                                         }
                                     })
                                     .response
-                                    .on_hover_text("MP4 is made with R's av package; GIF and PNG frames need nothing extra");
+                                    .on_hover_text(if crate::platform::WEB {
+                                        "MP4 is made by the browser's own video encoder; PNG frames come as one ZIP download"
+                                    } else {
+                                        "MP4 is made with R's av package; GIF and PNG frames need nothing extra"
+                                    });
                             });
                             ui.add(egui::Slider::new(&mut self.movie_frames, 4..=3600).logarithmic(true).text("Frames"))
                                 .on_hover_text("Number of pictures for the whole animation (360 = 12 s at 30 fps)");
@@ -622,10 +639,10 @@ impl JApp {
             ExportKind::Map => {
                 let img = self.map_override.clone().or_else(|| self.map_img.clone());
                 if let Some(img) = img {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_map.png").save_file() {
+                    if let Some(p) = crate::platform::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_map.png").save_file() {
                         match crate::export::save_png_dpi(&img, &p, self.map_dpi) {
                             Ok(()) => {
-                                self.output.push((format!("Saved map {}", p.display()), false));
+                                self.output.push((format!("Saved map {}", crate::platform::describe(&p)), false));
                                 self.show_saved(&p);
                             }
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
@@ -637,27 +654,27 @@ impl JApp {
             }
             ExportKind::Snapshot => self.snapshot_dialog(),
             ExportKind::HighQuality => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_highquality.png").save_file() {
+                if let Some(p) = crate::platform::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_highquality.png").save_file() {
                     self.start_highquality(p, None, None, self.hq_settings.clone(), None);
                 }
             }
             ExportKind::Turntable => {
                 let target = match self.movie_kind.as_str() {
-                    "MP4 video" => rfd::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("sodcomplex_turntable.mp4").save_file(),
-                    "Animated GIF" => rfd::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("sodcomplex_turntable.gif").save_file(),
-                    _ => rfd::FileDialog::new().set_title("Folder for the animation frames").pick_folder(),
+                    "MP4 video" => crate::platform::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("sodcomplex_turntable.mp4").save_file(),
+                    "Animated GIF" => crate::platform::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("sodcomplex_turntable.gif").save_file(),
+                    _ => crate::platform::FileDialog::new().set_title("Folder for the animation frames").pick_folder(),
                 };
                 if let Some(t) = target {
                     self.start_movie(t, self.movie_frames, self.movie_fps, self.movie_oscillate);
                 }
             }
             ExportKind::Obj => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("sodcomplex_model.obj").save_file() {
+                if let Some(p) = crate::platform::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("sodcomplex_model.obj").save_file() {
                     self.save_obj(&p);
                 }
             }
             ExportKind::Stl => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("sodcomplex_print.stl").save_file() {
+                if let Some(p) = crate::platform::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("sodcomplex_print.stl").save_file() {
                     self.save_stl(&p, self.stl_width_mm);
                 }
             }
@@ -666,16 +683,16 @@ impl JApp {
                 let name = crate::export_html::slug(&title);
                 if self.html_settings.folder {
                     // a new folder named after the scene, inside the folder chosen
-                    if let Some(parent) = rfd::FileDialog::new().set_title("Choose where to make the website folder").pick_folder() {
+                    if let Some(parent) = crate::platform::FileDialog::new().set_title("Choose where to make the website folder").pick_folder() {
                         let mut dir = parent.join(format!("{name}_3d"));
                         let mut k = 2;
-                        while dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
+                        while !crate::platform::dir_is_free(&dir) {
                             dir = parent.join(format!("{name}_3d_{k}"));
                             k += 1;
                         }
                         self.save_html(&dir);
                     }
-                } else if let Some(p) = rfd::FileDialog::new().add_filter("Web page", &["html", "htm"]).set_file_name(format!("{name}_3d.html")).save_file() {
+                } else if let Some(p) = crate::platform::FileDialog::new().add_filter("Web page", &["html", "htm"]).set_file_name(format!("{name}_3d.html")).save_file() {
                     self.save_html(&p);
                 }
             }
@@ -707,10 +724,13 @@ impl JApp {
         );
         ui.horizontal(|ui| {
             ui.label("Save as");
-            ui.radio_value(&mut s.folder, true, "Website folder (index.html)").on_hover_text(
+            ui.radio_value(&mut s.folder, true, "Website folder (index.html)").on_hover_text(if crate::platform::WEB {
+                "A ZIP download of a folder named after the scene, holding index.html (the whole scene), .nojekyll and HOW_TO_PUT_ONLINE.txt. \
+                 Unzip it and upload its files as they are: GitHub Pages and most web hosts open index.html at the site's address, so there's no 404"
+            } else {
                 "A new folder named after the scene, holding index.html (the whole scene), .nojekyll and HOW_TO_PUT_ONLINE.txt. \
-                 Upload the folder's files as they are: GitHub Pages and most web hosts open index.html at the site's address, so there's no 404",
-            );
+                 Upload the folder's files as they are: GitHub Pages and most web hosts open index.html at the site's address, so there's no 404"
+            });
             ui.radio_value(&mut s.folder, false, "One .html file").on_hover_text(
                 "Just the page, under a name you choose. Online, its name must be added to the end of the site's address (or rename it index.html)",
             );

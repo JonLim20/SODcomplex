@@ -9,7 +9,7 @@ use crate::shade;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use crate::platform::Instant;
 
 #[path = "export_ui.rs"]
 mod export_ui;
@@ -163,6 +163,10 @@ pub struct JApp {
     preset_kind: String,
     /// a point layer being added to by clicking (Vector layers → New point layer)
     point_edit: Option<points::PointEdit>,
+    /// the web app: the point file being edited, downloaded when editing stops
+    web_points: Option<PathBuf>,
+    /// the web app: code from the address (#code=…) to run once the start-up scene is ready
+    web_code: Option<String>,
     /// 3D objects on the terrain, the one chosen in the list, what clicks in the 3D view do
     /// (0 = turn the view, 1 = place obj_kind, 2 = move objects), and the one being dragged
     objects: Vec<crate::objects::Object3D>,
@@ -299,7 +303,7 @@ impl JApp {
                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             ] {
-                if let Ok(bytes) = std::fs::read(p) {
+                if let Ok(bytes) = crate::platform::read(p) {
                     fonts.font_data.insert("bold".into(), egui::FontData::from_owned(bytes));
                     fonts.families.insert(egui::FontFamily::Name("bold".into()), vec!["bold".into(), "Ubuntu-Light".into()]);
                     bold_font = true;
@@ -418,6 +422,8 @@ impl JApp {
             sample_kind: "kayira".into(),
             preset_kind: "kayira_start".into(),
             point_edit: None,
+            web_points: None,
+            web_code: None,
             objects: Vec::new(),
             scatters: Vec::new(),
             scatter_cache: None,
@@ -490,17 +496,27 @@ impl JApp {
         if !open.is_empty() {
             app.open_many(&open);
         } else if script.is_none() {
-            // the default view: the Kayira (Starting Scene) template
-            app.open_preset("kayira_start");
+            // the default view: the Kayira (Starting Scene) template, or the preset the web app's
+            // address names (…/#preset=tasikkenyir)
+            match crate::platform::start_preset().filter(|k| crate::terrain::PRESETS.iter().any(|(p, ..)| p == k)) {
+                Some(k) => app.open_preset(&k),
+                None => app.open_preset("kayira_start"),
+            }
         }
         if let Some(s) = script {
-            match std::fs::read_to_string(&s) {
+            match crate::platform::read_to_string(&s) {
                 Ok(code) => {
                     app.code = code;
                     app.run_code();
                 }
                 Err(e) => app.output.push((format!("Could not read script: {e}"), true)),
             }
+        }
+        // the web app's address: code to run once the start-up scene is ready (…/#code=…), and
+        // a Get data check (…/#test=getdata), as the Windows program's --script and JT_FETCH_TEST
+        app.web_code = crate::platform::address_param("code");
+        if crate::platform::address_param("test").as_deref() == Some("getdata") {
+            app.fetch_test = Some(PathBuf::from(crate::platform::DOWNLOAD.trim_end_matches('/')));
         }
         app
     }
@@ -886,7 +902,7 @@ impl JApp {
     /// Export graphics and save project → Save project as: choose a file, then save there.
     fn save_project_dialog(&mut self) {
         let name = Path::new(&self.data_name).file_stem().map(|s| s.to_string_lossy().replace(':', "").replace(' ', "_")).unwrap_or_else(|| "project".into());
-        if let Some(p) = rfd::FileDialog::new()
+        if let Some(p) = crate::platform::FileDialog::new()
             .add_filter("SODcomplex project (R-style code)", &["R"])
             .add_filter("Text", &["txt"])
             .set_file_name(format!("{name}_sodcomplex.R"))
@@ -905,32 +921,59 @@ impl JApp {
         }
     }
 
-    /// Where unsaved work is autosaved: Documents\SODcomplex\autosave_sodcomplex.R.
+    /// Where unsaved work is autosaved: Documents\SODcomplex\autosave_sodcomplex.R (in the web
+    /// app: the browser's own storage for this site, kept between visits).
     fn autosave_file() -> PathBuf {
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        if crate::platform::WEB {
+            return PathBuf::from(format!("{}autosave_sodcomplex.R", crate::platform::KEEP));
+        }
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(crate::platform::temp_dir);
         home.join("Documents").join("SODcomplex").join("autosave_sodcomplex.R")
     }
 
     /// Where a painted area is kept: beside the project when it has a file, else in SODcomplex's
-    /// own folder.
+    /// own folder. (In the web app: beside the project being saved, so it goes into the same ZIP
+    /// download; an autosave keeps it in the page.)
     fn paint_file(&self, layer: usize) -> PathBuf {
+        if crate::platform::WEB {
+            return PathBuf::from(format!("/web/paint_{}.png", layer + 1));
+        }
         match &self.project_path {
             Some(p) => {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
                 p.with_file_name(format!("{stem}_paint_{}.png", layer + 1))
             }
-            None => Self::autosave_file().with_file_name(format!("paint_{}_{}.png", std::process::id(), layer + 1)),
+            None => Self::autosave_file().with_file_name(format!("paint_{}_{}.png", crate::platform::pid(), layer + 1)),
         }
     }
 
     /// Write the paintings and the project's code to a file (`auto` = an autosave).
     fn save_project_to(&mut self, p: &Path, auto: bool) {
+        // (in the web app a project with paintings comes as one ZIP download: the project and
+        // its paintings, to open together again)
+        let painted = self.map.colour_layers.iter().any(|l| l.paint.is_some());
+        if crate::platform::WEB && painted && !p.to_string_lossy().starts_with(crate::platform::KEEP) {
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+            let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+            crate::platform::bundle(&format!("{stem}.zip"), &dir, || self.save_project_files(p, auto));
+        } else {
+            self.save_project_files(p, auto);
+        }
+    }
+
+    fn save_project_files(&mut self, p: &Path, auto: bool) {
         // paintings go beside the project, so the project file finds them
         for i in 0..self.map.colour_layers.len() {
             if self.map.colour_layers[i].paint.is_none() {
                 continue;
             }
-            let file = self.paint_file(i);
+            // (in the web app: beside the project being downloaded, in its ZIP)
+            let file = if crate::platform::WEB && !p.to_string_lossy().starts_with(crate::platform::KEEP) {
+                let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+                p.with_file_name(format!("{stem}_paint_{}.png", i + 1))
+            } else {
+                self.paint_file(i)
+            };
             if let Some(pm) = &mut self.map.colour_layers[i].paint {
                 match pm.save_png(&file) {
                     Ok(()) => pm.path = file.display().to_string(),
@@ -939,16 +982,13 @@ impl JApp {
             }
         }
         let code = self.make_code();
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match std::fs::write(p, &code) {
+        match crate::platform::write(p, &code) {
             Ok(()) => {
                 self.last_saved_code = code;
                 self.last_autosave = Instant::now();
-                self.save_note = format!("{} {}", if auto { "Autosaved to" } else { "Saved to" }, p.display());
+                self.save_note = format!("{} {}", if auto { "Autosaved to" } else { "Saved to" }, crate::platform::describe(p));
                 if !auto {
-                    self.output.push((format!("Saved the project: {} (open it with Open project, or paste it into the code box)", p.display()), false));
+                    self.output.push((format!("Saved the project: {} (open it with Open project, or paste it into the code box)", crate::platform::describe(p)), false));
                     self.toast = Some(("Project saved".into(), Instant::now()));
                 }
             }
@@ -969,7 +1009,8 @@ impl JApp {
         if code == self.last_saved_code {
             return;
         }
-        let p = self.project_path.clone().unwrap_or_else(Self::autosave_file);
+        // (in the web app a project's file is a download, so autosaves go to the browser's storage)
+        let p = if crate::platform::WEB { Self::autosave_file() } else { self.project_path.clone().unwrap_or_else(Self::autosave_file) };
         self.save_project_to(&p, true);
     }
 
@@ -1596,7 +1637,7 @@ impl JApp {
         let status = self.export_status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
-        std::thread::spawn(move || {
+        crate::platform::spawn(move || {
             let st = |s: &str| *status.lock().unwrap() = s.to_string();
             if let Some((cp, sun_alt, darken, zs)) = cloud_job {
                 st("High quality: cloud shadows");
@@ -1616,7 +1657,7 @@ impl JApp {
                 crate::export::open_in_viewer(&path);
             }
             let _ = tx.send(match r {
-                Ok(()) => (format!("Saved high-quality render {} ({} x {} px at {} dpi)", path.display(), w, h, dpi), false),
+                Ok(()) => (format!("Saved high-quality render {} ({} x {} px at {} dpi)", crate::platform::describe(&path), w, h, dpi), false),
                 Err(e) => (format!("High-quality render failed: {e}"), true),
             });
         });
@@ -1680,7 +1721,11 @@ impl JApp {
         let Some(tex) = self.scene_tex() else { return };
         let d = render3d::depths(&hm, &self.view);
         match crate::export::save_obj(&hm, &tex, self.view.zscale, d.solid, p) {
-            Ok(()) => self.output.push((format!("Saved 3D model {}", p.display()), false)),
+            Ok(()) if crate::platform::WEB => self.output.push((
+                format!("Saved 3D model {}.zip (in your Downloads): the .obj with its .mtl and .png picture", p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()),
+                false,
+            )),
+            Ok(()) => self.output.push((format!("Saved 3D model {}", crate::platform::describe(&p)), false)),
             Err(e) => self.output.push((format!("Could not save the model: {e}"), true)),
         }
     }
@@ -1734,14 +1779,20 @@ impl JApp {
         let saved = if set.folder { crate::export_html::save_site(&inp, &set, p).map(|b| (b, p.join("index.html"))) } else { crate::export_html::save_html(&inp, &set, p).map(|b| (b, p.to_path_buf())) };
         match saved {
             Ok((bytes, page)) => {
-                let what = if set.folder {
+                let what = if set.folder && crate::platform::WEB {
+                    format!(
+                        "Saved the website folder as {}.zip in your Downloads ({:.1} MB): unzip it and upload its files as they are (see HOW_TO_PUT_ONLINE.txt).",
+                        p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                        bytes as f64 / 1.0e6
+                    )
+                } else if set.folder {
                     format!(
                         "Saved website folder {} ({:.1} MB): index.html is the page; upload the folder's files as they are (see HOW_TO_PUT_ONLINE.txt).",
                         p.display(),
                         bytes as f64 / 1.0e6
                     )
                 } else {
-                    format!("Saved web page {} ({:.1} MB). Double-click it to open it in a browser.", p.display(), bytes as f64 / 1.0e6)
+                    format!("Saved web page {} ({:.1} MB). Double-click it to open it in a browser.", crate::platform::describe(&p), bytes as f64 / 1.0e6)
                 };
                 self.output.push((what, false));
                 if self.open_after_save && self.shot.is_none() {
@@ -1756,7 +1807,7 @@ impl JApp {
         let hm = self.scene_hm();
         let d = render3d::depths(&hm, &self.view);
         match crate::export::save_stl(&hm, self.view.zscale, d.solid, width_mm, p) {
-            Ok(()) => self.output.push((format!("Saved 3D print file {}", p.display()), false)),
+            Ok(()) => self.output.push((format!("Saved 3D print file {}", crate::platform::describe(&p)), false)),
             Err(e) => self.output.push((format!("Could not save the print file: {e}"), true)),
         }
     }
@@ -1890,9 +1941,7 @@ impl JApp {
                 ui.separator();
                 if ui.button("Open elevation file…").on_hover_text(tip("Open elevation file…")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
-                        .pick_file()
+                    if let Some(p) = pick_with_sidecars("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
                     {
                         self.open_new_data(&p);
                     }
@@ -1907,9 +1956,9 @@ impl JApp {
                 });
                 if ui.button("Save elevation data (CSV)…").on_hover_text("The working elevation matrix as numbers").clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("sodcomplex_elevation.csv").save_file() {
+                    if let Some(p) = crate::platform::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("sodcomplex_elevation.csv").save_file() {
                         match crate::export::save_csv(&self.hm, &p) {
-                            Ok(()) => self.output.push((format!("Saved elevation {}", p.display()), false)),
+                            Ok(()) => self.output.push((format!("Saved elevation {}", crate::platform::describe(&p)), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
                         }
                     }
@@ -1917,17 +1966,17 @@ impl JApp {
                 ui.separator();
                 if ui.button("Open code file…").on_hover_text(tip("Open code file…")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex / R script", &["r", "R", "txt"]).pick_file() {
-                        if let Ok(s) = std::fs::read_to_string(&p) {
+                    if let Some(p) = crate::platform::FileDialog::new().add_filter("SODcomplex / R script", &["r", "R", "txt"]).pick_file() {
+                        if let Ok(s) = crate::platform::read_to_string(&p) {
                             self.code = s;
                         }
                     }
                 }
                 if ui.button("Save code file…").on_hover_text("The code box, to keep or to run again later").clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("R script", &["R"]).set_file_name("sodcomplex_script.R").save_file() {
-                        match std::fs::write(&p, &self.code) {
-                            Ok(()) => self.output.push((format!("Saved code {}", p.display()), false)),
+                    if let Some(p) = crate::platform::FileDialog::new().add_filter("R script", &["R"]).set_file_name("sodcomplex_script.R").save_file() {
+                        match crate::platform::write(&p, &self.code) {
+                            Ok(()) => self.output.push((format!("Saved code {}", crate::platform::describe(&p)), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
                         }
                     }
@@ -2069,10 +2118,10 @@ impl JApp {
     }
 
     fn snapshot_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
+        if let Some(p) = crate::platform::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
             match self.snapshot(&p, None, None, None) {
                 Ok(()) => {
-                    self.output.push((format!("Saved snapshot {}", p.display()), false));
+                    self.output.push((format!("Saved snapshot {}", crate::platform::describe(&p)), false));
                     self.show_saved(&p);
                 }
                 Err(e) => self.output.push((format!("Snapshot failed: {e}"), true)),
@@ -2094,9 +2143,7 @@ impl JApp {
                 .on_hover_text("Open your own elevation data: GeoTIFF, ESRI ASCII (.asc), CSV/TXT grid, or greyscale PNG. You can also drag files onto the window.")
                 .clicked()
             {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
-                    .pick_file()
+                if let Some(p) = pick_with_sidecars("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
                 {
                     self.open_new_data(&p);
                 }
@@ -2233,7 +2280,7 @@ impl JApp {
                     .on_hover_text("A GeoTIFF or picture that colours the terrain: a satellite image, land cover, vegetation index... Single-band rasters are coloured with a palette.")
                     .clicked()
                 {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Raster", crate::raster::RASTER_EXTENSIONS).pick_file() {
+                    if let Some(p) = pick_with_sidecars("Raster", crate::raster::RASTER_EXTENSIONS) {
                         self.load_raster(&p);
                     }
                 }
@@ -2641,7 +2688,7 @@ impl JApp {
                     color_row(ui, "Base colour", &mut self.view.solidcolor);
                     ui.horizontal(|ui| {
                         if ui.button("Picture on the sides…").on_hover_text("Cover the sides of the base with a PNG or JPEG picture").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
+                            if let Some(p) = crate::platform::FileDialog::new().add_filter("Base picture", &["png", "jpg", "jpeg"]).pick_file() {
                                 self.load_base_picture(&p);
                             }
                         }
@@ -2902,21 +2949,15 @@ impl JApp {
 
     /// render_movie-style turntable: one full turn rendered on a background thread.
     /// render_movie: an orbit (or a back-and-forth swing) saved as an .mp4 (through R's av
-    /// package), an animated .gif, or a folder of numbered PNG frames. Snapshot extras and depth
-    /// of field from the panel apply to every frame.
+    /// package; in the web app the browser's own video encoder), an animated .gif, or a folder of
+    /// numbered PNG frames (in the web app one ZIP download). Snapshot extras and depth of field
+    /// from the panel apply to every frame.
     fn start_movie(&mut self, target: PathBuf, frames: usize, fps: f32, oscillate: bool) {
         let Some(tex) = self.scene_tex() else { return };
         let hm = self.scene_hm();
-        let view = self.view.clone();
-        let clouds: Vec<CloudLayer> = self.cloud_layers.iter().map(|c| CloudLayer { altitude: c.altitude, img: c.img.clone() }).collect();
-        // moving clouds: Cloud time steps on with each frame, and the clouds are made again
-        let moving = (self.clouds3d && self.movie_cloud_time != 0.0).then(|| (self.map.clouds.clone(), self.view.zscale, self.movie_cloud_time));
-        let cam = self.cam;
-        let bp = self.base_picture();
-        let ss = self.smooth.max(2);
         let (mut w, mut h) = self.snapshot_size();
         let ext = target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let kind = match ext.as_str() {
+        let kind: &'static str = match ext.as_str() {
             "mp4" => "mp4",
             "gif" => "gif",
             _ => "frames",
@@ -2930,85 +2971,83 @@ impl JApp {
             w -= w % 2;
             h -= h % 2;
         }
-        let extras = self.extras.clone();
-        let dof = self.dof.clone();
+        let frame_dir = match kind {
+            "frames" => target.clone(),
+            _ => crate::platform::temp_dir().join(format!("sodcomplex_frames_{}", crate::platform::pid())),
+        };
+        let film = Film {
+            hm,
+            tex,
+            view: self.view.clone(),
+            clouds: self.cloud_layers.iter().map(|c| CloudLayer { altitude: c.altitude, img: c.img.clone() }).collect(),
+            // moving clouds: Cloud time steps on with each frame, and the clouds are made again
+            moving: (self.clouds3d && self.movie_cloud_time != 0.0).then(|| (self.map.clouds.clone(), self.view.zscale, self.movie_cloud_time)),
+            cam: self.cam,
+            bp: self.base_picture(),
+            ss: self.smooth.max(2),
+            w,
+            h,
+            extras: self.extras.clone(),
+            dof: self.dof.clone(),
+            kind,
+            frames,
+            oscillate,
+            frame_dir,
+            still: None,
+            kept: Vec::new(),
+            status: self.export_status.clone(),
+        };
         let open_after = self.open_after_save && self.shot.is_none();
-        let status = self.export_status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
+        // the message when it's done
+        let report = move |err: Option<String>, target: &Path| match err {
+            None if kind == "frames" && crate::platform::WEB => (format!("Saved {frames} turntable frames as sodcomplex_frames.zip (in your Downloads)"), false),
+            None if kind == "frames" => (format!("Saved {frames} turntable frames in {}", crate::platform::describe(target)), false),
+            None => (format!("Saved turntable video {}", crate::platform::describe(target)), false),
+            Some(e) => (format!("Turntable stopped: {e}"), true),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
-            let frame_dir = match kind {
-                "frames" => target.clone(),
-                _ => std::env::temp_dir().join(format!("sodcomplex_frames_{}", std::process::id())),
-            };
-            let _ = std::fs::create_dir_all(&frame_dir);
-            let still = render3d::build_scene(&hm, tex.clone(), &view, &clouds, bp.as_ref(), None, 700);
-            let mut gif_frames = Vec::new();
-            let mut err = None;
-            for i in 0..frames {
-                *status.lock().unwrap() = format!("Rendering turntable frame {} of {frames}", i + 1);
-                let mut c = cam;
-                let t = i as f32 / frames as f32;
-                let moved;
-                let scene = match &moving {
-                    Some((p, zs, span)) => {
-                        let mut p = p.clone();
-                        p.time += span * t;
-                        let f = crate::clouds::cloud_field(hm.w, hm.h, &p, 256);
-                        let mut imgs = f.layer_images(&p, *zs, Some(&hm));
-                        if p.fill_between {
-                            imgs = crate::clouds::fill_between(imgs);
-                        }
-                        let cl: Vec<CloudLayer> = imgs.into_iter().map(|(altitude, img)| CloudLayer { altitude, img: Arc::new(img) }).collect();
-                        moved = render3d::build_scene(&hm, tex.clone(), &view, &cl, bp.as_ref(), None, 700);
-                        &moved
-                    }
-                    None => &still,
-                };
-                c.theta = if oscillate { cam.theta + 45.0 * (t * std::f32::consts::TAU).sin() } else { cam.theta + 360.0 * t };
-                let (mut img, depth) = render3d::render_with_depth(&scene, &c, w, h, ss);
-                if dof.enabled {
-                    img = crate::hq::apply_dof(&img, &depth, &dof);
-                }
-                crate::hq::apply_extras(&mut img, &extras);
-                if kind == "gif" {
-                    gif_frames.push(img);
-                } else if let Err(e) = crate::export::save_png(&img, &frame_dir.join(format!("frame_{:05}.png", i + 1))) {
-                    err = Some(e);
-                    break;
-                }
-            }
+            let mut film = film;
+            let mut err = (0..frames).find_map(|i| film.frame(i).err());
             if err.is_none() {
-                match kind {
-                    "gif" => {
-                        *status.lock().unwrap() = "Writing the GIF".into();
-                        err = crate::hq::save_gif(&gif_frames, &target, fps).err();
-                    }
-                    "mp4" => {
-                        *status.lock().unwrap() = "Writing the MP4 video (through R)".into();
-                        err = crate::hq::save_mp4_with_r(&frame_dir, &target, fps).err();
-                        // the temporary frames are no longer needed
-                        if let Ok(rd) = std::fs::read_dir(&frame_dir) {
-                            for e in rd.flatten() {
-                                let _ = std::fs::remove_file(e.path());
-                            }
-                        }
-                        let _ = std::fs::remove_dir(&frame_dir);
-                    }
-                    _ => {}
-                }
+                err = film.finish(&target, fps).err();
             }
-            status.lock().unwrap().clear();
+            film.status.lock().unwrap().clear();
             if err.is_none() && open_after {
                 crate::export::open_in_viewer(&target);
             }
-            let _ = tx.send(match err {
-                None if kind == "frames" => (format!("Saved {frames} turntable frames in {}", target.display()), false),
-                None => (format!("Saved turntable video {}", target.display()), false),
-                Some(e) => (format!("Turntable stopped: {e}"), true),
-            });
+            let _ = tx.send(report(err, &target));
         });
+        // the web app: a frame at a time with a pause between, so the page stays responsive and
+        // shows the progress; MP4 frames go straight to the browser's video encoder
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = open_after;
+            let status = film.status.clone();
+            let film = std::rc::Rc::new(std::cell::RefCell::new(film));
+            let f2 = film.clone();
+            let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "sodcomplex_turntable.mp4".into());
+            if kind == "frames" {
+                crate::platform::bundle_begin("sodcomplex_frames.zip", &target);
+            }
+            let done = move |r: Result<(), String>| {
+                let mut err = r.err();
+                if err.is_none() && kind != "mp4" {
+                    err = f2.borrow_mut().finish(&target, fps).err();
+                }
+                status.lock().unwrap().clear();
+                let _ = tx.send(report(err, &target));
+            };
+            if kind == "mp4" {
+                crate::web::make_mp4(frames, w, h, fps, name, move |i| film.borrow_mut().rgba(i), done);
+            } else {
+                crate::web::run_steps(frames, move |i| film.borrow_mut().frame(i), done);
+            }
+        }
     }
+
 
     fn code_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -3491,8 +3530,163 @@ impl JApp {
     }
 }
 
+impl JApp {
+    /// The web app: files picked in the browser arrive a frame or two after their dialog,
+    /// grouped by what the dialog was for (its first filter's name), and go to the same place the
+    /// Windows program sends them.
+    fn open_picked(&mut self, purpose: &str, files: Vec<PathBuf>) {
+        let main = |exts: &[&str]| {
+            files.iter().find(|p| p.extension().map(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x))).unwrap_or(false)).cloned().or_else(|| files.first().cloned())
+        };
+        let Some(p) = files.first().cloned() else { return };
+        match purpose {
+            "SODcomplex project" => {
+                if let Some(r) = main(&["r", "txt"]) {
+                    self.open_project_file(&r);
+                }
+            }
+            "SODcomplex / R script" => match crate::platform::read_to_string(&p) {
+                Ok(s) => self.code = s,
+                Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
+            },
+            "Elevation data" => {
+                if let Some(d) = main(&["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"]) {
+                    self.open_new_data(&d);
+                }
+            }
+            "Raster" => {
+                if let Some(d) = main(crate::raster::RASTER_EXTENSIONS) {
+                    self.load_raster(&d);
+                }
+            }
+            "Base picture" => self.load_base_picture(&p),
+            "Overlay picture" => self.extras.overlay_path = Some(p.display().to_string()),
+            "OBJ model" => self.load_obj_file(&p),
+            // vector layers (a shapefile's .dbf and .prj come with it)
+            _ => self.open_many(&files),
+        }
+    }
+}
+
+use std::sync::Mutex;
+
+/// One turntable film being made, a frame at a time (JApp::start_movie).
+struct Film {
+    hm: Arc<Grid>,
+    tex: Arc<Img>,
+    view: View3D,
+    clouds: Vec<CloudLayer>,
+    moving: Option<(crate::clouds::CloudParams, f32, f32)>,
+    cam: render3d::Camera,
+    bp: Option<render3d::BasePicture>,
+    ss: usize,
+    w: usize,
+    h: usize,
+    extras: crate::hq::SnapshotExtras,
+    dof: crate::hq::DofSettings,
+    kind: &'static str,
+    frames: usize,
+    oscillate: bool,
+    frame_dir: PathBuf,
+    still: Option<render3d::Scene>,
+    /// GIF frames (sRGB bytes), kept until the GIF is written
+    kept: Vec<(usize, usize, Vec<u8>)>,
+    status: Arc<Mutex<String>>,
+}
+
+impl Film {
+    /// Frame `i` as a picture.
+    fn picture(&mut self, i: usize) -> Img {
+        *self.status.lock().unwrap() = format!("Rendering turntable frame {} of {}", i + 1, self.frames);
+        let t = i as f32 / self.frames.max(1) as f32;
+        let mut c = self.cam;
+        let moved;
+        let scene = match &self.moving {
+            Some((p, zs, span)) => {
+                let mut p = p.clone();
+                p.time += span * t;
+                let f = crate::clouds::cloud_field(self.hm.w, self.hm.h, &p, 256);
+                let mut imgs = f.layer_images(&p, *zs, Some(&self.hm));
+                if p.fill_between {
+                    imgs = crate::clouds::fill_between(imgs);
+                }
+                let cl: Vec<CloudLayer> = imgs.into_iter().map(|(altitude, img)| CloudLayer { altitude, img: Arc::new(img) }).collect();
+                moved = render3d::build_scene(&self.hm, self.tex.clone(), &self.view, &cl, self.bp.as_ref(), None, 700);
+                &moved
+            }
+            None => {
+                if self.still.is_none() {
+                    self.still = Some(render3d::build_scene(&self.hm, self.tex.clone(), &self.view, &self.clouds, self.bp.as_ref(), None, 700));
+                }
+                self.still.as_ref().unwrap()
+            }
+        };
+        c.theta = if self.oscillate { self.cam.theta + 45.0 * (t * std::f32::consts::TAU).sin() } else { self.cam.theta + 360.0 * t };
+        let (mut img, depth) = render3d::render_with_depth(scene, &c, self.w, self.h, self.ss);
+        if self.dof.enabled {
+            img = crate::hq::apply_dof(&img, &depth, &self.dof);
+        }
+        crate::hq::apply_extras(&mut img, &self.extras);
+        img
+    }
+
+    /// Frame `i` as sRGB bytes, 4 a pixel (for video encoders).
+    fn rgba(&mut self, i: usize) -> Result<Vec<u8>, String> {
+        let img = self.picture(i);
+        Ok(render3d::to_srgb_bytes(&img))
+    }
+
+    /// Make frame `i` and keep it: in memory for a GIF, else as a numbered PNG.
+    fn frame(&mut self, i: usize) -> Result<(), String> {
+        let img = self.picture(i);
+        if self.kind == "gif" {
+            self.kept.push((img.w, img.h, render3d::to_srgb_bytes(&img)));
+            Ok(())
+        } else {
+            if i == 0 {
+                crate::platform::create_dir_all(&self.frame_dir);
+            }
+            crate::export::save_png(&img, &self.frame_dir.join(format!("frame_{:05}.png", i + 1)))
+        }
+    }
+
+    /// After the last frame: write the GIF, or the MP4 through R, or close the frames' ZIP.
+    fn finish(&mut self, target: &Path, fps: f32) -> Result<(), String> {
+        match self.kind {
+            "gif" => {
+                *self.status.lock().unwrap() = "Writing the GIF".into();
+                crate::hq::save_gif(&std::mem::take(&mut self.kept), target, fps)
+            }
+            "mp4" => {
+                *self.status.lock().unwrap() = "Writing the MP4 video (through R)".into();
+                let r = crate::hq::save_mp4_with_r(&self.frame_dir, target, fps);
+                // the temporary frames are no longer needed
+                crate::platform::remove_dir_files(&self.frame_dir);
+                r
+            }
+            _ => {
+                crate::platform::bundle_end();
+                Ok(())
+            }
+        }
+    }
+}
+
 impl eframe::App for JApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // the web app: work queued last frame, and files the browser's picker has delivered
+        crate::platform::set_ctx(ctx);
+        crate::platform::run_queued();
+        self.web_points_tick();
+        if self.web_code.is_some() && !self.script_worker.busy() && self.pending.is_empty() && self.map_img.is_some() {
+            if let Some(extra) = self.web_code.take() {
+                self.code = format!("{}\n\n# from the page's address\n{extra}\n", self.code.trim_end());
+                self.run_code();
+            }
+        }
+        for (purpose, files) in crate::platform::take_picked_grouped() {
+            self.open_picked(&purpose, files);
+        }
         self.pump(ctx);
         if self.point_test.is_some() && !self.script_worker.busy() && self.pending.is_empty() && self.map_img.is_some() {
             if let Some(p) = self.point_test.take() {
@@ -3515,7 +3709,14 @@ impl eframe::App for JApp {
             }
         }
         // files dropped on the window
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        // (in the web app a dropped file comes as its bytes, kept in the page under its name)
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone().or_else(|| f.bytes.as_ref().map(|b| crate::platform::remember(&f.name, b.to_vec()))))
+                .collect()
+        });
         if !dropped.is_empty() {
             self.open_many(&dropped);
         }
@@ -3678,7 +3879,7 @@ impl JApp {
                     .on_hover_text("Points, lines or polygons from GeoJSON, a shapefile (.shp, read with its .dbf and .prj), KML or GPX")
                     .clicked()
                 {
-                    if let Some(ps) = rfd::FileDialog::new().add_filter("Vector data", crate::vector::VECTOR_EXTENSIONS).pick_files() {
+                    if let Some(ps) = { let mut exts: Vec<&str> = crate::vector::VECTOR_EXTENSIONS.to_vec(); if crate::platform::WEB { exts.extend_from_slice(crate::vector::SHAPEFILE_PARTS); } crate::platform::FileDialog::new().add_filter("Vector data", &exts).pick_files() } {
                         for p in ps {
                             self.add_vector_file(&p);
                         }
@@ -4346,7 +4547,7 @@ impl JApp {
                             // the copy keeps its painting in a file of its own, so painting one
                             // never changes the other
                             if let Some(pm) = &mut c.paint {
-                                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                                let stamp = crate::platform::now_millis();
                                 let file = self.paint_file(i).with_extension("").display().to_string();
                                 pm.path = format!("{file}_copy{stamp}.png");
                                 let _ = pm.save_png(Path::new(&pm.path.clone()));
@@ -4809,6 +5010,20 @@ pub(crate) fn limits_editor(ui: &mut egui::Ui, l: &mut crate::beta::Limits, alo:
         }
     });
     redo
+}
+
+/// Pick one data file. In the web app the page can only read the files it is given, so the
+/// files that travel with it (.prj, world files like .tfw/.pgw, .aux.xml) can be picked together
+/// with it; they arrive later (JApp::open_picked).
+fn pick_with_sidecars(what: &str, exts: &[&str]) -> Option<PathBuf> {
+    let d = crate::platform::FileDialog::new();
+    if crate::platform::WEB {
+        let mut all: Vec<&str> = exts.to_vec();
+        all.extend_from_slice(&["prj", "PRJ", "tfw", "tifw", "pgw", "pngw", "jgw", "jpgw", "wld", "aux", "xml", "hdr"]);
+        d.add_filter(what, &all).pick_files();
+        return None;
+    }
+    d.add_filter(what, exts).pick_file()
 }
 
 /// A small "Defaults" button at the top of a panel section; asks before resetting.

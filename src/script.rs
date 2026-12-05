@@ -855,7 +855,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "save_obj" => &["filename"],
         "add_object" => &["kind", "x", "y", "size", "rotation", "offset", "color", "color2", "file", "name", "clear"],
         "scatter_objects" => &[
-            "kind", "density", "size", "size_variance", "clumping", "seed", "min_altitude", "min_altitude_fuzzy", "max_altitude", "max_altitude_fuzzy", "min_slope",
+            "kind", "density", "size", "size_variance", "clumping", "clumping_fuzzy", "seed", "min_altitude", "min_altitude_fuzzy", "max_altitude", "max_altitude_fuzzy", "min_slope",
             "min_slope_fuzzy", "max_slope", "max_slope_fuzzy", "facing", "facing_spread", "facing_fuzzy", "color", "color2", "file", "name", "on", "clear",
         ],
         "save_html" => &["filename", "title", "detail", "texture_size", "turn", "panel"],
@@ -2012,7 +2012,7 @@ impl<'a> Interp<'a> {
                 }
                 let d = crate::grid::PictureLook::default();
                 let f = a.text("filename", "")?;
-                if !std::path::Path::new(&f).exists() {
+                if !crate::platform::exists(&f) {
                     return Err(format!("render_base_picture(): cannot find the picture \"{f}\""));
                 }
                 let look = crate::grid::PictureLook {
@@ -2286,6 +2286,7 @@ impl<'a> Interp<'a> {
                 s.file = file;
                 s.size_var = a.f("size_variance", 0.3)?.clamp(0.0, 0.95);
                 s.clumping = a.f("clumping", 0.5)?.clamp(0.0, 1.0);
+                s.clump_fuzz = a.f("clumping_fuzzy", 0.0)?.clamp(0.0, 1.0);
                 s.seed = a.f("seed", 1.0)?.max(0.0) as u32;
                 s.color = a.text("color", "")?;
                 s.color2 = a.text("color2", "")?;
@@ -2458,6 +2459,7 @@ mod tests {
         let mut s = crate::objects::Scatter::new("pine", 12.5, 80.0);
         s.limits = crate::beta::Limits { min_alt: Some([500.0, 40.0]), max_slope: Some([30.0, 8.0]), facing: Some([180.0, 45.0, 30.0]), ..Default::default() };
         s.clumping = 0.7;
+        s.clump_fuzz = 0.4;
         s.size_var = 0.25;
         s.seed = 9;
         s.name = "Hill pines".into();

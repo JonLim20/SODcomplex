@@ -133,6 +133,8 @@ impl JApp {
                     .on_hover_text("How much their heights differ: 0 = all the same, 0.5 = from half to one and a half times the height");
                 ui.add(egui::Slider::new(&mut s.clumping, 0.0..=1.0).text("Clumping"))
                     .on_hover_text("0 = spread evenly; higher = gathered into groves with clearings between, as real woods grow");
+                ui.add_enabled(s.clumping > 0.0, egui::Slider::new(&mut s.clump_fuzz, 0.0..=1.0).text("Clumping fuzziness"))
+                    .on_hover_text("0 = clean grove edges and empty clearings; higher = softer edges and lone ones (outliers) scattered out into the clearings");
                 ui.horizontal(|ui| {
                     ui.label("Seed");
                     ui.add(egui::DragValue::new(&mut s.seed).range(0..=100000)).on_hover_text("Each number places them differently");
@@ -302,20 +304,8 @@ impl JApp {
                     self.obj_selected = Some(self.objects.len() - 1);
                 }
                 if ui.button("Load OBJ model…").on_hover_text("A 3D model of your own (Wavefront .obj), shown in one colour; it is set standing upright, the size you choose").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("OBJ model", &["obj"]).pick_file() {
-                        let f = crate::vector::full_path(&p);
-                        match objects::load_obj(&f) {
-                            Ok(m) => {
-                                let mut o = Object3D::new("file", 0.5, 0.5, objects::visible_size("file", self.map_width_m()));
-                                o.file = f;
-                                o.name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Model".into());
-                                self.output.push((format!("Loaded the 3D model {} ({} triangles).", p.display(), m.tris.len()), false));
-                                self.objects.push(o);
-                                self.obj_selected = Some(self.objects.len() - 1);
-                                self.obj_kind = "file".into();
-                            }
-                            Err(e) => self.output.push((format!("Could not load the model: {e}"), true)),
-                        }
+                    if let Some(p) = crate::platform::FileDialog::new().add_filter("OBJ model", &["obj"]).pick_file() {
+                        self.load_obj_file(&p);
                     }
                 }
             });
@@ -434,5 +424,24 @@ fn second_colour(ui: &mut egui::Ui, color2: &mut String, first: &str, tip: &str)
     }
     if two {
         color_row(ui, "Second colour", color2);
+    }
+}
+
+impl JApp {
+    /// Add an object from a Wavefront OBJ file, in the middle of the map.
+    pub(super) fn load_obj_file(&mut self, p: &std::path::Path) {
+        let f = crate::vector::full_path(p);
+        match objects::load_obj(&f) {
+            Ok(m) => {
+                let mut o = Object3D::new("file", 0.5, 0.5, objects::visible_size("file", self.map_width_m()));
+                o.file = f;
+                o.name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Model".into());
+                self.output.push((format!("Loaded the 3D model {} ({} triangles).", crate::platform::describe(p), m.tris.len()), false));
+                self.objects.push(o);
+                self.obj_selected = Some(self.objects.len() - 1);
+                self.obj_kind = "file".into();
+            }
+            Err(e) => self.output.push((format!("Could not load the model: {e}"), true)),
+        }
     }
 }

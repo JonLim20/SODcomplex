@@ -18,6 +18,16 @@ Quick start
   plot_3d(map, hm, zscale = 30, water = TRUE)      # build the 3D model
   render_snapshot("view.png")                      # save a picture of it
 
+In the web app (the browser version)
+  Files you open stay in the page (nothing is uploaded). A file a command or project names is
+  found by its file name among the files opened in this visit, so pick or drop a project
+  together with the data and paintings it uses. Every file saved (render_snapshot, save_png,
+  save_html, save_obj, render_movie...) is downloaded under its file name; a folder in the path
+  doesn't matter. Saves of several files (an OBJ with its .mtl and .png, PNG film frames, a
+  website folder, a project with its paintings) come as one ZIP. The browser may ask once to
+  allow several downloads. The address can carry a preset and code to run:
+  …/#preset=tasikkenyir&code=render_snapshot("view.png")  (the code URL-encoded).
+
 
 1. ELEVATION DATA
 -----------------
@@ -248,7 +258,8 @@ Quick start
       A forest: many of one model spread over the land by itself (the panel's Forests and
       scattered objects). density: how many per square kilometre where the ground fully suits
       them (at most 20000 placed); size: their average height in metres; size_variance: how much
-      heights differ (0 = all the same, 0.5 = half to one and a half times); clumping: 0 = even,
+      heights differ (0 = all the same, 0.5 = half to one and a half times); clumping_fuzzy: 0-1,
+      softer grove edges and lone ones out in the clearings (0 = clean groves); clumping: 0 = even,
       1 = tight groves with clearings. Where they grow: min_altitude / max_altitude (elevation
       units), min_slope / max_slope (degrees), each with a _fuzzy zone they fade in over (e.g.
       max_slope = 30, max_slope_fuzzy = 8), and facing = 180, facing_spread = 45, facing_fuzzy = 30

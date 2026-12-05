@@ -16,7 +16,7 @@ pub struct Loaded {
 /// The coordinate system from a .prj file beside the data, if there is one.
 fn prj_crs(path: &Path) -> Option<crate::vector::Crs> {
     for e in ["prj", "PRJ"] {
-        if let Ok(t) = std::fs::read_to_string(path.with_extension(e)) {
+        if let Ok(t) = crate::platform::read_to_string(path.with_extension(e)) {
             return Some(crate::vector::Crs::from_wkt(&t));
         }
     }
@@ -48,7 +48,7 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
 }
 
 fn load_picture(path: &Path) -> Result<Loaded, String> {
-    let img = image::open(path).map_err(|e| e.to_string())?;
+    let img = crate::platform::open_image(path).map_err(|e| e.to_string())?;
     let g16 = img.to_luma16();
     let (w, h) = g16.dimensions();
     let deep = matches!(img.color(), image::ColorType::L16 | image::ColorType::La16 | image::ColorType::Rgb16 | image::ColorType::Rgba16);
@@ -64,7 +64,7 @@ fn load_picture(path: &Path) -> Result<Loaded, String> {
 }
 
 fn load_asc(path: &Path) -> Result<Loaded, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::platform::read_to_string(path).map_err(|e| e.to_string())?;
     let mut ncols = 0usize;
     let mut nrows = 0usize;
     let mut cellsize = None;
@@ -134,7 +134,7 @@ fn cell_to_zscale(c: f32) -> f32 {
 }
 
 fn load_text(path: &Path) -> Result<Loaded, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::platform::read_to_string(path).map_err(|e| e.to_string())?;
     let mut rows: Vec<Vec<f32>> = Vec::new();
     for line in text.lines() {
         let vals: Vec<f32> = line
@@ -173,8 +173,8 @@ fn load_text(path: &Path) -> Result<Loaded, String> {
 }
 
 fn load_tiff(path: &Path) -> Result<Loaded, String> {
-    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    tiff_from(std::io::BufReader::new(f))
+    let f = crate::platform::read(path).map_err(|e| e.to_string())?;
+    tiff_from(std::io::Cursor::new(f))
 }
 
 /// Read a (Geo)TIFF from any source: a file, or one built into the program.

@@ -593,7 +593,7 @@ fn assemble(fields: &[String], raw: Vec<(Geoms, Vec<(String, String)>)>) -> Vec<
 }
 
 fn load_geojson(path: &Path) -> Result<VectorData, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::platform::read_to_string(path).map_err(|e| e.to_string())?;
     let root = parse_json(&text)?;
     let mut crs = Crs::Geographic;
     if let Some(name) = root.get("crs").and_then(|c| c.get("properties")).and_then(|p| p.get("name")).and_then(|n| n.str()) {
@@ -654,7 +654,7 @@ fn le_f64(b: &[u8], o: usize) -> Option<f64> {
 fn sibling(path: &Path, ext: &str) -> Option<std::path::PathBuf> {
     for e in [ext.to_string(), ext.to_ascii_uppercase()] {
         let p = path.with_extension(&e);
-        if p.exists() {
+        if crate::platform::exists(&p) {
             return Some(p);
         }
     }
@@ -662,7 +662,7 @@ fn sibling(path: &Path, ext: &str) -> Option<std::path::PathBuf> {
 }
 
 fn load_shapefile(path: &Path) -> Result<VectorData, String> {
-    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    let b = crate::platform::read(path).map_err(|e| e.to_string())?;
     if b.len() < 100 || be_i32(&b, 0) != Some(9994) {
         return Err("This is not a valid shapefile (.shp).".into());
     }
@@ -710,7 +710,7 @@ fn load_shapefile(path: &Path) -> Result<VectorData, String> {
         Some(p) => read_dbf(&p)?,
         None => (Vec::new(), Vec::new()),
     };
-    let crs = match sibling(path, "prj").and_then(|p| std::fs::read_to_string(p).ok()) {
+    let crs = match sibling(path, "prj").and_then(|p| crate::platform::read_to_string(p).ok()) {
         Some(w) => Crs::from_wkt(&w),
         None => Crs::Geographic, // checked against the numbers after loading
     };
@@ -736,7 +736,7 @@ fn decode_text(b: &[u8]) -> String {
 }
 
 fn read_dbf(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
-    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    let b = crate::platform::read(path).map_err(|e| e.to_string())?;
     if b.len() < 32 {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -844,7 +844,7 @@ fn kml_coords(s: &str) -> Vec<[f64; 2]> {
 }
 
 fn load_kml(path: &Path) -> Result<VectorData, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::platform::read_to_string(path).map_err(|e| e.to_string())?;
     let mut fields: Vec<String> = vec!["name".into()];
     let mut raw: Vec<(Geoms, Vec<(String, String)>)> = Vec::new();
     for (_, pm) in blocks(&text, "Placemark") {
@@ -899,7 +899,7 @@ fn gpx_point(attrs: &str) -> Option<[f64; 2]> {
 }
 
 fn load_gpx(path: &Path) -> Result<VectorData, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::platform::read_to_string(path).map_err(|e| e.to_string())?;
     let name_of = |inner: &str| blocks(inner, "name").first().map(|(_, t)| xml_text(t)).unwrap_or_default();
     let mut features = Vec::new();
     for (a, inner) in blocks(&text, "wpt") {
@@ -987,7 +987,7 @@ pub fn write_points_geojson(d: &VectorData, path: &Path) -> Result<(), String> {
         }
     }
     o.push_str("\n]\n}\n");
-    std::fs::write(path, o).map_err(|e| e.to_string())
+    crate::platform::write(path, o)
 }
 
 // ------------------------------------------------------------------ placing on the map
@@ -3010,7 +3010,7 @@ mod tests {
 
     #[test]
     fn new_point_layer_loads_empty_and_keys_its_classes() {
-        let dir = std::env::temp_dir().join(format!("sod_points_key_{}", std::process::id()));
+        let dir = crate::platform::temp_dir().join(format!("sod_points_key_{}", crate::platform::pid()));
         let _ = std::fs::create_dir_all(&dir);
         let f = dir.join("new.geojson");
         let mut d = VectorData { name: "new".into(), path: String::new(), fields: vec!["name".into(), "class".into()], features: Vec::new(), crs: Crs::Geographic };
@@ -3034,7 +3034,7 @@ mod tests {
 
     #[test]
     fn made_points_round_trip() {
-        let dir = std::env::temp_dir().join(format!("sod_points_{}", std::process::id()));
+        let dir = crate::platform::temp_dir().join(format!("sod_points_{}", crate::platform::pid()));
         let _ = std::fs::create_dir_all(&dir);
         // a grid in Web Mercator, and one with no map position
         let geo = GeoRef { x0: -17_000_000.0, y0: 7_900_000.0, dx: 16.6, dy: 16.6, w: 500, h: 500, crs: Crs::WebMercator };

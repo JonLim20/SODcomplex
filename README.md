@@ -1,8 +1,10 @@
 # SODcomplex
 
 Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
-for making compelling graphics and animations. It's a standalone desktop program, a single
-executable with nothing to install. It turns an elevation grid into:
+for making compelling graphics and animations. **This is the `web` branch: the web app**, the
+whole program running in a browser page and published on GitHub Pages. The same source also
+builds the Windows program (`cargo build --release`), as on the `main` branch. It turns an
+elevation grid into:
 
 - a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour
   layers, contours, rasters, vector layers, a scale bar, a north arrow and a key;
@@ -20,9 +22,45 @@ written.
 The program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF
 georeferencing and writing, the vector readers (GeoJSON, shapefile, KML, GPX), the script interpreter and the WebGL viewer are all its own code.
 Its only libraries are the window toolkit (egui/eframe), image and TIFF codecs, compression,
-a thread pool and the native file dialogs.
+a thread pool and the native file dialogs (and, for the web app, the browser bindings).
 
-## Quick start
+## The web app
+
+Open the site (`https://<user>.github.io/<repository>/`) in Chrome, Edge, Firefox or Safari.
+Everything the Windows program does works in it:
+
+- Files you open (File → Open, the panel's buttons, or dropped on the page) stay in the
+  browser; nothing is uploaded. Pick a project together with the data and paintings it uses,
+  and a shapefile's .shp together with its .dbf and .prj: the page can only read the files it
+  is given, and finds them by name.
+- Every save is a download. Saves made of several files come as one ZIP: an OBJ with its .mtl
+  and .png, PNG film frames, a website folder, or a project with its paintings. The browser may
+  ask once to allow several downloads in a row.
+- Get data downloads elevation, GMRT and imagery tiles straight from their servers (all of
+  them allow it), lays them out and saves them as GeoTIFFs, as the Windows program does.
+- MP4 films are made by the browser's own video encoder (the Windows program uses R).
+- The autosave is kept in the browser's storage for the site; File → Open the last autosave
+  brings it back.
+- The address can open a preset and run code: `…/#preset=tasikkenyir`, or
+  `…/#code=render_snapshot(%22view.png%22)` (the code URL-encoded).
+
+Differences you may notice: a web page has one thread, so heavy settings and high-quality
+renders pause the page while they work (films show their progress frame by frame). Labels use
+the program's built-in font, because a web page can't read the computer's fonts.
+
+### Publishing it on GitHub Pages
+
+1. Settings → Pages → Build and deployment → Source: **GitHub Actions**.
+2. Settings → Environments → **github-pages** → Deployment branches and tags → add **web**.
+   GitHub only lets the default branch publish until then.
+3. Push to the `web` branch. `.github/workflows/pages.yml` builds the web app (WebAssembly)
+   and publishes it; the address is on the run's page and under Settings → Pages.
+
+A workflow on `main` that publishes the repository's files to Pages (such as
+`static.yml`) would replace the web app each time `main` is pushed, so keep Pages publishing
+only from this branch.
+
+## Quick start (the Windows program)
 
 ```text
 1. Install Rust:      https://rustup.rs  (on Windows, the default MSVC toolchain)
@@ -31,7 +69,8 @@ a thread pool and the native file dialogs.
 4. Run:               target\release\sodcomplex.exe
 ```
 
-Rename the executable `SODcomplex.exe` to share it. The first build downloads the dependencies listed in
+For the web app, see [docs/BUILDING.md](docs/BUILDING.md) ("The web app"). Rename the
+executable `SODcomplex.exe` to share it. The first build downloads the dependencies listed in
 `Cargo.lock` from crates.io and takes a few minutes. [docs/BUILDING.md](docs/BUILDING.md)
 covers toolchains, tests, command-line options and packaging.
 
@@ -59,6 +98,8 @@ assets/presets/*.R        the sample presets: a whole project for each sample
 assets/sodsymbol.png      the SODcomplex logo (256 px), compiled in as the window icon
                           and menu-bar mark
 
+web/index.html            the web app's page (a full-page canvas the program draws into)
+.github/workflows/        pages.yml builds the web app and publishes it on GitHub Pages
 docs/                     the documentation
 ```
 
