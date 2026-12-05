@@ -37,6 +37,16 @@ pub struct HqSettings {
     pub print_width_in: f32,
     /// exact pixel width from code (rayshader width); 0 = not set
     pub width_px: usize,
+    /// "Like the 3D view" (true, the default): the picture keeps the look the person works with:
+    /// the map's own colours and light, the 3D view's water, and its ground shadow (on or off,
+    /// its colour and darkness); the traced sun and sky only reshape the light by `relight`.
+    /// False ("Fully re-lit"): the surface is lit again from scratch by the traced sun and sky
+    /// with the exposure curve, the water darkening with depth (the earlier render).
+    pub match_view: bool,
+    /// Like the 3D view: how much the traced light (soft sun shadows, sky shading) reshapes the
+    /// map's own light, 0-1. NaN = chosen when the render starts (less when the map already has
+    /// its own sun shading)
+    pub relight: f32,
 }
 
 impl HqSettings {
@@ -71,6 +81,8 @@ impl Default for HqSettings {
             dpi: 300.0,
             print_width_in: 0.0,
             width_px: 0,
+            match_view: true,
+            relight: f32::NAN,
         }
     }
 }
@@ -91,7 +103,11 @@ pub fn render_highquality(inp: &HqInput, w: usize, h: usize, ss: usize, s: &HqSe
     let mut v = inp.view.clone();
     let hm = &*inp.hm;
     let zs = v.zscale.max(1e-6);
-    if s.ground {
+    let matching = s.match_view;
+    // like the 3D view: the ground shadow is there when the 3D view shows it
+    let ground = if matching { inp.view.shadow } else { s.ground };
+    let relight = if s.relight.is_finite() { s.relight.clamp(0.0, 1.0) } else { 0.35 };
+    if ground {
         v.shadow = true;
         // the model stands on the ground: the floor is at the bottom of the base
         let d0 = render3d::depths(hm, &v);
@@ -143,6 +159,14 @@ pub fn render_highquality(inp: &HqInput, w: usize, h: usize, ss: usize, s: &HqSe
         suncol[2] * s.sun_strength * l[2].max(0.0) + skycol[2] * s.sky_strength,
     ];
     let fade_w = (p as f32 * 0.6).max(1.0);
+    // like the 3D view: the colour of the ground in full shadow is the 3D view's shadow colour
+    // (its own colour, or the background darkened by its darkness), and the light ratio of a cell
+    // in full sun shadow with open sky
+    let shadow_lin = lin3(match &v.shadowcolor {
+        Some(c) => parse_color(c).unwrap_or([0.3; 3]),
+        None => crate::grid::darken_color(parse_color(&v.background).unwrap_or([1.0; 3]), v.shadow_darkness),
+    });
+    let sky_only = [0, 1, 2].map(|k| (skycol[k] * s.sky_strength / open[k].max(1e-6)).clamp(0.0, 0.95));
     for y in 0..eh {
         for x in 0..ew {
             let i = y * ew + x;
@@ -150,7 +174,8 @@ pub fn render_highquality(inp: &HqInput, w: usize, h: usize, ss: usize, s: &HqSe
             let n = normals.n[i];
             let ndl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
             let cloud_k = if inside { cloud.map(|g| g.get(x - p, y - p)).unwrap_or(1.0) } else { 1.0 };
-            let sv = sun.data[i] * ndl * s.sun_strength * cloud_k;
+            // (like the 3D view the cloud shadows are already in the map's colours)
+            let sv = sun.data[i] * ndl * s.sun_strength * if matching { 1.0 } else { cloud_k };
             let kv = sky.data[i] * s.sky_strength;
             if !inside {
                 // ground: background colour darkened only by the shadow it receives, fading to
@@ -161,7 +186,13 @@ pub fn render_highquality(inp: &HqInput, w: usize, h: usize, ss: usize, s: &HqSe
                 let mut c = [0.0f32; 3];
                 for k in 0..3 {
                     let ratio = ((suncol[k] * sv + skycol[k] * kv) / open[k].max(1e-6)).clamp(0.0, 1.0);
-                    c[k] = bgc[k] * (1.0 - (1.0 - ratio) * fade);
+                    c[k] = if matching {
+                        // from the background to the 3D view's shadow colour as the sun is blocked
+                        let shade = ((1.0 - ratio) / (1.0 - sky_only[k])).clamp(0.0, 1.0) * fade;
+                        bgc[k] + (shadow_lin[k] - bgc[k]) * shade
+                    } else {
+                        bgc[k] * (1.0 - (1.0 - ratio) * fade)
+                    };
                 }
                 lit.data[i] = [c[0], c[1], c[2], 1.0];
                 continue;
@@ -169,6 +200,16 @@ pub fn render_highquality(inp: &HqInput, w: usize, h: usize, ss: usize, s: &HqSe
             let t = inp.tex.sample_uv((x - p) as f32 / (hm.w - 1).max(1) as f32, (y - p) as f32 / (hm.h - 1).max(1) as f32);
             let albedo = [t[0], t[1], t[2]];
             let mut c = [0.0f32; 3];
+            if matching {
+                // the map's own colours and light, reshaped by part of the traced light: open,
+                // sunlit flat ground keeps exactly its colour; the sun's tint only shows in shade
+                for k in 0..3 {
+                    let ratio = ((suncol[k] * sv + skycol[k] * kv) / open[k].max(1e-6)).clamp(0.0, 1.6);
+                    c[k] = (albedo[k] * (1.0 + relight * (ratio - 1.0))).clamp(0.0, 1.0);
+                }
+                lit.data[i] = [c[0], c[1], c[2], 1.0];
+                continue;
+            }
             for k in 0..3 {
                 c[k] = albedo[k] * (suncol[k] * sv + skycol[k] * kv);
             }
@@ -214,19 +255,29 @@ pub fn render_highquality(inp: &HqInput, w: usize, h: usize, ss: usize, s: &HqSe
     }
     // the ground quad spans exactly the padded height field the lighting was traced on
     v.shadowwidth = Some(p as f32);
-    if v.water {
+    if v.water && !matching {
         // the water colour is now in the surface; keep only a faint sheen on top
         v.wateralpha *= 0.25;
     }
+    // objects, points and the base: lit by the sun (fully re-lit), or as the 3D view lights them
     let hq = HqScene {
         ground_tex: Arc::new(lit),
         // world: x east, y up, z south
         sun: [l[0], l[2], -l[1]],
         ambient: (s.sky_strength * 0.6).min(1.0),
         strength: s.sun_strength * 0.8,
+        headlight: matching,
     };
     stage("High quality: drawing");
-    let scene = render3d::build_scene(hm, Arc::new(model), &v, &inp.clouds, inp.base_pic.as_ref(), Some(&hq), 900);
+    let mut scene = render3d::build_scene(hm, Arc::new(model), &v, &inp.clouds, inp.base_pic.as_ref(), Some(&hq), 900);
+    // the same framing as the 3D view: the render's ground sits at the foot of the base (not at
+    // the 3D view's shadow depth), which would otherwise move the model in the picture
+    let (center, radius) = {
+        let shown = render3d::build_scene(hm, inp.tex.clone(), &inp.view, &inp.clouds, inp.base_pic.as_ref(), None, 700);
+        (shown.center, shown.radius)
+    };
+    scene.center = center;
+    scene.radius = radius;
     render3d::render_with_depth(&scene, &inp.cam, w, h, ss)
 }
 
@@ -463,8 +514,8 @@ pub fn apply_extras(img: &mut Img, ex: &SnapshotExtras) {
 /// Write frames as an animated GIF (loops forever).
 pub fn save_gif(frames: &[Img], path: &Path, fps: f32) -> Result<(), String> {
     use image::codecs::gif::{GifEncoder, Repeat};
-    let mut out = Vec::new();
-    let mut enc = GifEncoder::new_with_speed(&mut out, 10);
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = GifEncoder::new_with_speed(std::io::BufWriter::new(f), 10);
     enc.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
     let ms = (1000.0 / fps.max(1.0)).round() as u32;
     for fr in frames {
@@ -473,8 +524,7 @@ pub fn save_gif(frames: &[Img], path: &Path, fps: f32) -> Result<(), String> {
         let frame = image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(ms, 1));
         enc.encode_frame(frame).map_err(|e| e.to_string())?;
     }
-    drop(enc);
-    crate::platform::write(path, &out)
+    Ok(())
 }
 
 /// Find R's Rscript (on the PATH or in the usual install folder).
@@ -523,4 +573,53 @@ pub fn save_mp4_with_r(dir: &Path, out: &Path, fps: f32) -> Result<(), String> {
         return Err(format!("R could not write the video: {}", String::from_utf8_lossy(&st.stderr).lines().last().unwrap_or("")));
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mean colour difference between two pictures (0-1 per channel).
+    fn diff(a: &Img, b: &Img) -> f32 {
+        let mut s = 0.0f64;
+        for (p, q) in a.data.iter().zip(&b.data) {
+            for k in 0..3 {
+                s += (p[k] - q[k]).abs() as f64;
+            }
+        }
+        (s / (a.data.len() * 3) as f64) as f32
+    }
+
+    #[test]
+    fn like_the_3d_view_keeps_the_views_look() {
+        let (g, _) = crate::terrain::sample("kayira", 240, 1);
+        let g = Arc::new(g);
+        let mut tex = Img::new(g.w, g.h, [0.0; 4]);
+        for y in 0..g.h {
+            for x in 0..g.w {
+                let (u, v) = (x as f32 / g.w as f32, y as f32 / g.h as f32);
+                tex.set(x, y, [0.15 + 0.5 * u, 0.35 + 0.2 * v, 0.2 + 0.3 * (1.0 - u), 1.0]);
+            }
+        }
+        let tex = Arc::new(tex);
+        let view = View3D { zscale: 15.0, ..View3D::default() };
+        let cam = Camera::default();
+        let (w, h) = (320, 220);
+        let scene = render3d::build_scene(&g, tex.clone(), &view, &[], None, None, 700);
+        let (shown, _) = render3d::render_with_depth(&scene, &cam, w, h, 1);
+        let inp = HqInput { hm: g.clone(), tex, view, clouds: Vec::new(), base_pic: None, cam, cloud_shadow: None };
+        let sun = |match_view: bool, relight: f32| HqSettings { light_direction: 315.0, light_altitude: 45.0, light_size: 1.0, samples: 8, match_view, relight, ..HqSettings::default() };
+        let quiet = |_: &str| {};
+        let (same, _) = render_highquality(&inp, w, h, 1, &sun(true, 0.0), &quiet);
+        let (touch, _) = render_highquality(&inp, w, h, 1, &sun(true, 0.25), &quiet);
+        let (relit, _) = render_highquality(&inp, w, h, 1, &sun(false, 0.0), &quiet);
+        let (d0, d1, d2) = (diff(&shown, &same), diff(&shown, &touch), diff(&shown, &relit));
+        eprintln!("3D view vs like-the-view (no traced light) {d0:.4}, (0.25) {d1:.4}, fully re-lit {d2:.4}");
+        if let Ok(dir) = std::env::var("SOD_SAVE_HQ_TEST") {
+            for (n, img) in [("view", &shown), ("like_view", &same), ("like_view_025", &touch), ("relit", &relit)] {
+                let _ = crate::export::save_png(img, &std::path::Path::new(&dir).join(format!("hq_{n}.png")));
+            }
+        }
+        assert!(d0 < 0.015,"like the 3D view with no traced light should be the 3D view's picture: {d0}");
+        assert!(d1 < d2 * 0.6, "like the 3D view ({d1}) should stay much closer to the 3D view than fully re-lit ({d2})");
+    }
 }

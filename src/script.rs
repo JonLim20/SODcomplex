@@ -90,6 +90,9 @@ pub enum Effect {
     ColourLayer(Box<crate::layers::ColourLayer>, bool),
     /// add_object(): a 3D object for the panel's "3D objects" list (clear = start the list afresh)
     AddObject(Box<crate::objects::Object3D>, bool),
+    /// scatter_objects(): a forest for the panel's "Forests and scattered objects" (clear = start
+    /// the list afresh)
+    AddScatter(Box<crate::objects::Scatter>, bool),
     /// render_legend(): the panel's legend settings
     Legend(Box<crate::vector::LegendSettings>),
     /// use_heightmap(): the elevation data this project uses (a file path, or a sample's kind, size
@@ -850,7 +853,11 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "render_snapshot" => &["filename", "clear", "title_text", "title_offset", "title_color", "title_size", "title_font", "title_bar_color", "title_bar_alpha", "title_just", "image_overlay", "vignette", "vignette_color", "vignette_radius", "instant_capture", "bring_to_front", "webshot", "width", "height", "software_render"],
         "save_png" => &["hillshade", "filename"],
         "save_obj" => &["filename"],
-        "add_object" => &["kind", "x", "y", "size", "rotation", "offset", "color", "file", "name", "clear"],
+        "add_object" => &["kind", "x", "y", "size", "rotation", "offset", "color", "color2", "file", "name", "clear"],
+        "scatter_objects" => &[
+            "kind", "density", "size", "size_variance", "clumping", "seed", "min_altitude", "min_altitude_fuzzy", "max_altitude", "max_altitude_fuzzy", "min_slope",
+            "min_slope_fuzzy", "max_slope", "max_slope_fuzzy", "facing", "facing_spread", "facing_fuzzy", "color", "color2", "file", "name", "on", "clear",
+        ],
         "save_html" => &["filename", "title", "detail", "texture_size", "turn", "panel"],
         "render_base_picture" => &["filename", "saturation", "contrast", "brightness", "tint", "tint_strength", "darken", "repeats", "remove", "keep_shape", "size", "fade"],
         "render_scalebar" => &[
@@ -884,7 +891,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
             "smooth_line", "use_extruded_paths", "scale_text_angle", "scale_text_size", "scale_text_offset", "title_text", "title_offset", "title_color",
             "title_size", "title_font", "title_bar_color", "title_bar_alpha", "ground_material", "ground_size", "scene_elements", "camera_location",
             "camera_lookat", "camera_interpolate", "clear", "return_scene", "print_scene_info", "clamp_value", "ambient_light", "sky_color",
-            "ground", "ground_color", "exposure", "water_absorption", "vignette", "vignette_color", "vignette_radius", "image_overlay", "dpi",
+            "ground", "ground_color", "exposure", "water_absorption", "look", "relight", "vignette", "vignette_color", "vignette_radius", "image_overlay", "dpi",
             "print_width",
         ],
         "save_matrix" => &["heightmap", "filename"],
@@ -2005,7 +2012,7 @@ impl<'a> Interp<'a> {
                 }
                 let d = crate::grid::PictureLook::default();
                 let f = a.text("filename", "")?;
-                if !crate::platform::exists(&f) {
+                if !std::path::Path::new(&f).exists() {
                     return Err(format!("render_base_picture(): cannot find the picture \"{f}\""));
                 }
                 let look = crate::grid::PictureLook {
@@ -2180,10 +2187,25 @@ impl<'a> Interp<'a> {
                     // inches, like rayshader's print sizes
                     print_width_in: a.f("print_width", 0.0)?.max(0.0),
                     width_px: a.num("width", 0.0)?.max(0.0) as usize,
+                    // look = "view" (like the 3D view, the default) or "relit" (re-lit from scratch)
+                    match_view: match a.text("look", "view")?.to_ascii_lowercase().as_str() {
+                        "view" => true,
+                        "relit" | "traced" => false,
+                        other => return Err(format!("render_highquality(): look = \"{other}\" should be \"view\" or \"relit\"")),
+                    },
+                    relight: a.opt_f("relight")?.map(|r| r.clamp(0.0, 1.0)).unwrap_or(f32::NAN),
                 };
                 let extras = snapshot_extras(a)?;
+                // its shape: width and height, or plot_3d's window size, as render_snapshot
+                let size = match (a.opt_f("width")?, a.opt_f("height")?) {
+                    (Some(w), Some(h)) => Some((w, h)),
+                    (Some(w), None) => self.window.map(|(ww, wh)| (w, w * wh as f32 / ww.max(1) as f32)),
+                    (None, Some(h)) => Some((self.window.map(|(ww, wh)| h * ww as f32 / wh.max(1) as f32).unwrap_or(h / 0.75), h)),
+                    (None, None) => self.window.map(|(w, h)| (w as f32, h as f32)),
+                }
+                .map(|(w, h)| ((w.round() as usize).clamp(16, 12000), (h.round() as usize).clamp(16, 12000)));
                 self.out.log.push(("High-quality render started; it takes a little while.".into(), false));
-                self.out.effects.push(Effect::Snapshot { path: a.opt_text("filename")?, extras, dof: None, hq: Some(hq), size: None });
+                self.out.effects.push(Effect::Snapshot { path: a.opt_text("filename")?, extras, dof: None, hq: Some(hq), size });
                 Ok(Value::Null)
             }
             "render_movie" => {
@@ -2238,11 +2260,50 @@ impl<'a> Interp<'a> {
                 o.rotation = a.f("rotation", 0.0)?.rem_euclid(360.0);
                 o.offset = a.f("offset", 0.0)?;
                 o.color = a.text("color", "")?;
+                o.color2 = a.text("color2", "")?;
                 let name = a.text("name", "")?;
                 if !name.is_empty() {
                     o.name = name;
                 }
                 self.out.effects.push(Effect::AddObject(Box::new(o), a.boolean("clear", false)?));
+                Ok(Value::Null)
+            }
+            "scatter_objects" => {
+                let kind = a.text("kind", "tree")?;
+                let file = a.text("file", "")?;
+                let kind = if !file.is_empty() { "file".to_string() } else { kind };
+                if kind != "file" && !crate::objects::SAMPLES.iter().any(|s| s.0 == kind) {
+                    return Err(format!(
+                        "scatter_objects(): unknown kind \"{kind}\" (samples: {}; or file = \"model.obj\")",
+                        crate::objects::SAMPLES.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                if kind == "file" {
+                    crate::objects::load_obj(&file)?;
+                }
+                let usual = crate::objects::SAMPLES.iter().find(|s| s.0 == kind).map(|s| s.3).unwrap_or(20.0);
+                let mut s = crate::objects::Scatter::new(&kind, a.f("density", 20.0)?.max(0.0), a.f("size", usual)?.max(0.01));
+                s.file = file;
+                s.size_var = a.f("size_variance", 0.3)?.clamp(0.0, 0.95);
+                s.clumping = a.f("clumping", 0.5)?.clamp(0.0, 1.0);
+                s.seed = a.f("seed", 1.0)?.max(0.0) as u32;
+                s.color = a.text("color", "")?;
+                s.color2 = a.text("color2", "")?;
+                s.on = a.boolean("on", true)?;
+                let name = a.text("name", "")?;
+                if !name.is_empty() {
+                    s.name = name;
+                }
+                // where they grow: each limit with its fuzzy zone (as terrain filters have)
+                let lim = |v: &str, fz: f32| -> Result<Option<[f32; 2]>, String> { Ok(a.opt_f(v)?.map(|x| [x, a.f(&format!("{v}_fuzzy"), fz).unwrap_or(fz).max(0.0)])) };
+                s.limits.min_alt = lim("min_altitude", 0.0)?;
+                s.limits.max_alt = lim("max_altitude", 0.0)?;
+                s.limits.min_slope = lim("min_slope", 5.0)?.map(|[x, f]| [x.clamp(0.0, 90.0), f]);
+                s.limits.max_slope = lim("max_slope", 5.0)?.map(|[x, f]| [x.clamp(0.0, 90.0), f]);
+                if let Some(d) = a.opt_f("facing")? {
+                    s.limits.facing = Some([d.rem_euclid(360.0), a.f("facing_spread", 45.0)?.clamp(0.0, 180.0), a.f("facing_fuzzy", 30.0)?.clamp(0.0, 180.0)]);
+                }
+                self.out.effects.push(Effect::AddScatter(Box::new(s), a.boolean("clear", false)?));
                 Ok(Value::Null)
             }
             "save_obj" => {
@@ -2391,6 +2452,24 @@ fn snapshot_extras(a: &Bound) -> Result<Option<crate::hq::SnapshotExtras>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forests_write_code_that_reads_back() {
+        let mut s = crate::objects::Scatter::new("pine", 12.5, 80.0);
+        s.limits = crate::beta::Limits { min_alt: Some([500.0, 40.0]), max_slope: Some([30.0, 8.0]), facing: Some([180.0, 45.0, 30.0]), ..Default::default() };
+        s.clumping = 0.7;
+        s.size_var = 0.25;
+        s.seed = 9;
+        s.name = "Hill pines".into();
+        s.color = "#2f5a26".into();
+        s.color2 = "#6f8f3a".into();
+        let code = s.to_code(true);
+        let stage = |_: &str| {};
+        let out = Interp::new(Arc::new(crate::grid::Grid::new(4, 4, 0.0)), View3D::default(), Camera::default(), &stage).run(&code);
+        assert!(!out.log.iter().any(|(_, e)| *e), "{:?}", out.log);
+        let got = out.effects.iter().find_map(|e| if let Effect::AddScatter(x, clear) = e { Some((x.as_ref().clone(), *clear)) } else { None });
+        assert_eq!(got, Some((s, true)), "{code}");
+    }
 
     #[test]
     fn every_preset_runs_cleanly() {

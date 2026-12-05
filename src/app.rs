@@ -9,7 +9,7 @@ use crate::shade;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::platform::Instant;
+use std::time::Instant;
 
 #[path = "export_ui.rs"]
 mod export_ui;
@@ -163,11 +163,14 @@ pub struct JApp {
     preset_kind: String,
     /// a point layer being added to by clicking (Vector layers → New point layer)
     point_edit: Option<points::PointEdit>,
-    /// The web app: the point file being edited, downloaded when editing stops.
-    web_points: Option<PathBuf>,
     /// 3D objects on the terrain, the one chosen in the list, what clicks in the 3D view do
     /// (0 = turn the view, 1 = place obj_kind, 2 = move objects), and the one being dragged
     objects: Vec<crate::objects::Object3D>,
+    /// forests and other spreads of one model, placed procedurally (3D objects → Forests),
+    /// their placed objects for the ground they were placed on (key: ground, cell size,
+    /// settings), and how many each placed
+    scatters: Vec<crate::objects::Scatter>,
+    scatter_cache: Option<((usize, u32, Vec<crate::objects::Scatter>), Arc<Vec<crate::objects::Object3D>>, Vec<usize>)>,
     obj_selected: Option<usize>,
     obj_mode: u8,
     obj_kind: String,
@@ -296,7 +299,7 @@ impl JApp {
                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             ] {
-                if let Ok(bytes) = crate::platform::read(p) {
+                if let Ok(bytes) = std::fs::read(p) {
                     fonts.font_data.insert("bold".into(), egui::FontData::from_owned(bytes));
                     fonts.families.insert(egui::FontFamily::Name("bold".into()), vec!["bold".into(), "Ubuntu-Light".into()]);
                     bold_font = true;
@@ -415,8 +418,9 @@ impl JApp {
             sample_kind: "kayira".into(),
             preset_kind: "kayira_start".into(),
             point_edit: None,
-            web_points: None,
             objects: Vec::new(),
+            scatters: Vec::new(),
+            scatter_cache: None,
             obj_selected: None,
             obj_mode: 0,
             obj_kind: "tree".into(),
@@ -486,15 +490,11 @@ impl JApp {
         if !open.is_empty() {
             app.open_many(&open);
         } else if script.is_none() {
-            // the default view: the Kayira (Starting Scene) template, or the preset the web app's
-            // address names (…/#preset=tasikkenyir)
-            match crate::platform::start_preset().filter(|k| crate::terrain::PRESETS.iter().any(|(p, ..)| p == k)) {
-                Some(k) => app.open_preset(&k),
-                None => app.open_preset("kayira_start"),
-            }
+            // the default view: the Kayira (Starting Scene) template
+            app.open_preset("kayira_start");
         }
         if let Some(s) = script {
-            match crate::platform::read_to_string(&s) {
+            match std::fs::read_to_string(&s) {
                 Ok(code) => {
                     app.code = code;
                     app.run_code();
@@ -855,73 +855,7 @@ impl JApp {
                             });
                         }
                         // where it works: altitude, slope and facing limits with fuzzy zones
-                        let done = |r: egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
-                        egui::CollapsingHeader::new(format!("Where: {}", f.limits.describe()))
-                            .id_salt(("beta_where", i))
-                            .default_open(f.limits.any())
-                            .show(ui, |ui| {
-                                let l = &mut f.limits;
-                                // one limit: a tick box, its value and its fuzzy zone
-                                let mut row = |ui: &mut egui::Ui, slot: &mut Option<[f32; 2]>, label: &str, start: [f32; 2], speed: f32, suffix: &str, tip: &str, fz_tip: &str| -> bool {
-                                    let mut changed = false;
-                                    ui.horizontal(|ui| {
-                                        let mut on = slot.is_some();
-                                        if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
-                                            *slot = if on { Some(start) } else { None };
-                                            changed = true;
-                                        }
-                                        let mut v = slot.unwrap_or(start);
-                                        let r = ui.add_enabled(on, egui::DragValue::new(&mut v[0]).speed(speed).suffix(suffix));
-                                        changed |= done(r);
-                                        ui.label("fuzzy");
-                                        let r = ui.add_enabled(on, egui::DragValue::new(&mut v[1]).range(0.0..=1.0e6).speed(speed).suffix(suffix)).on_hover_text(fz_tip);
-                                        changed |= done(r);
-                                        if on {
-                                            *slot = Some(v);
-                                        }
-                                    });
-                                    changed
-                                };
-                                ui.label(RichText::new("Altitude").strong());
-                                redo |= row(ui, &mut l.min_alt, "Minimum", [alo + span * 0.5, span * 0.08], fz_speed, "", "Only above this height", "Height over which the filter fades in above its lowest altitude (elevation units)");
-                                redo |= row(ui, &mut l.max_alt, "Maximum", [alo + span * 0.75, span * 0.08], fz_speed, "", "Only below this height", "Height over which the filter fades out below its highest altitude (elevation units)");
-                                ui.small(format!("This data runs from {alo:.0} to {ahi:.0}."));
-                                ui.label(RichText::new("Slope").strong());
-                                redo |= row(ui, &mut l.min_slope, "Minimum", [20.0, 10.0], 0.2, "°", "Only on slopes at least this steep (degrees), e.g. scree below cliffs", "Degrees over which the filter fades in");
-                                redo |= row(ui, &mut l.max_slope, "Maximum", [30.0, 10.0], 0.2, "°", "Only on slopes gentler than this (degrees), e.g. dunes or sediment on flats", "Degrees over which the filter fades out");
-                                ui.label(RichText::new("Direction the ground faces").strong());
-                                ui.horizontal(|ui| {
-                                    let mut on = l.facing.is_some();
-                                    if ui.checkbox(&mut on, "Facing").on_hover_text("Only on slopes facing one way (flat ground has no facing and is left in)").changed() {
-                                        l.facing = if on { Some([180.0, 45.0, 30.0]) } else { None };
-                                        redo = true;
-                                    }
-                                    let mut v = l.facing.unwrap_or([180.0, 45.0, 30.0]);
-                                    let r = ui.add_enabled(on, egui::DragValue::new(&mut v[0]).range(0.0..=359.0).speed(1.0).suffix("°")).on_hover_text("Compass direction: 0 north, 90 east, 180 south, 270 west");
-                                    redo |= done(r);
-                                    for (lab, deg) in [("N", 0.0), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
-                                        if ui.add_enabled(on, egui::Button::new(lab).small()).clicked() {
-                                            v[0] = deg;
-                                            redo = true;
-                                        }
-                                    }
-                                    if on {
-                                        l.facing = Some(v);
-                                    }
-                                });
-                                if let Some(mut v) = l.facing {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(18.0);
-                                        ui.label("within ±");
-                                        let r = ui.add(egui::DragValue::new(&mut v[1]).range(0.0..=180.0).speed(0.5).suffix("°")).on_hover_text("How far either side of that direction still counts fully");
-                                        redo |= done(r);
-                                        ui.label("fuzzy");
-                                        let r = ui.add(egui::DragValue::new(&mut v[2]).range(0.0..=180.0).speed(0.5).suffix("°")).on_hover_text("Degrees beyond that over which the filter fades out");
-                                        redo |= done(r);
-                                    });
-                                    l.facing = Some(v);
-                                }
-                            });
+                        redo |= limits_editor(ui, &mut f.limits, alo, span, fz_speed, ("beta_where", i), "the filter");
                     });
                 });
             }
@@ -952,7 +886,7 @@ impl JApp {
     /// Export graphics and save project → Save project as: choose a file, then save there.
     fn save_project_dialog(&mut self) {
         let name = Path::new(&self.data_name).file_stem().map(|s| s.to_string_lossy().replace(':', "").replace(' ', "_")).unwrap_or_else(|| "project".into());
-        if let Some(p) = crate::platform::FileDialog::new()
+        if let Some(p) = rfd::FileDialog::new()
             .add_filter("SODcomplex project (R-style code)", &["R"])
             .add_filter("Text", &["txt"])
             .set_file_name(format!("{name}_sodcomplex.R"))
@@ -972,28 +906,20 @@ impl JApp {
     }
 
     /// Where unsaved work is autosaved: Documents\SODcomplex\autosave_sodcomplex.R.
-    /// In the web app: the browser's own storage for this site, kept between visits.
     fn autosave_file() -> PathBuf {
-        if crate::platform::WEB {
-            return PathBuf::from(format!("{}autosave_sodcomplex.R", crate::platform::KEEP));
-        }
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(crate::platform::temp_dir);
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         home.join("Documents").join("SODcomplex").join("autosave_sodcomplex.R")
     }
 
     /// Where a painted area is kept: beside the project when it has a file, else in SODcomplex's
     /// own folder.
     fn paint_file(&self, layer: usize) -> PathBuf {
-        // (in the web app a painting stays in memory for the visit; a saved project is a download)
-        if crate::platform::WEB {
-            return PathBuf::from(format!("/web/paint_{}.png", layer + 1));
-        }
         match &self.project_path {
             Some(p) => {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
                 p.with_file_name(format!("{stem}_paint_{}.png", layer + 1))
             }
-            None =>Self::autosave_file().with_file_name(format!("paint_{}_{}.png", crate::platform::pid(), layer + 1)),
+            None => Self::autosave_file().with_file_name(format!("paint_{}_{}.png", std::process::id(), layer + 1)),
         }
     }
 
@@ -1013,13 +939,16 @@ impl JApp {
             }
         }
         let code = self.make_code();
-        match crate::platform::write(p, &code) {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::write(p, &code) {
             Ok(()) => {
                 self.last_saved_code = code;
                 self.last_autosave = Instant::now();
-                self.save_note = format!("{} {}", if auto { "Autosaved to" } else { "Saved to" }, crate::platform::describe(p));
+                self.save_note = format!("{} {}", if auto { "Autosaved to" } else { "Saved to" }, p.display());
                 if !auto {
-                    self.output.push((format!("Saved the project: {} (open it with Open project, or paste it into the code box)", crate::platform::describe(p)), false));
+                    self.output.push((format!("Saved the project: {} (open it with Open project, or paste it into the code box)", p.display()), false));
                     self.toast = Some(("Project saved".into(), Instant::now()));
                 }
             }
@@ -1040,8 +969,7 @@ impl JApp {
         if code == self.last_saved_code {
             return;
         }
-        // (in the web app the project's file is a download, so autosaves go to the browser's storage)
-        let p = if crate::platform::WEB { Self::autosave_file() } else { self.project_path.clone().unwrap_or_else(Self::autosave_file) };
+        let p = self.project_path.clone().unwrap_or_else(Self::autosave_file);
         self.save_project_to(&p, true);
     }
 
@@ -1081,6 +1009,14 @@ impl JApp {
             o += "# 3D objects on the terrain (x, y: 0-1 across the map from the west and north edges; size: height in metres)\n";
             for (i, ob) in self.objects.iter().enumerate() {
                 o += &ob.to_code(i == 0);
+                o += "\n";
+            }
+            o += "\n";
+        }
+        if !self.scatters.is_empty() {
+            o += "# Forests and scattered objects (density: per km² where the ground suits them; size: average height in metres)\n";
+            for (i, s) in self.scatters.iter().enumerate() {
+                o += &s.to_code(i == 0);
                 o += "\n";
             }
             o += "\n";
@@ -1140,10 +1076,22 @@ impl JApp {
         if *self.view.markers != *want {
             self.view.markers = want;
         }
-        // the 3D objects of the panel's list (not on a code-made elevation matrix)
-        let objs: &[crate::objects::Object3D] = if self.custom_hm.is_some() { &[] } else { &self.objects };
-        if self.view.objects.as_slice() != objs {
-            self.view.objects = Arc::new(objs.to_vec());
+        // the 3D objects of the panel's list and its forests (not on a code-made elevation matrix)
+        if self.custom_hm.is_some() {
+            if !self.view.objects.is_empty() {
+                self.view.objects = Arc::new(Vec::new());
+            }
+        } else {
+            let scattered = self.scattered_objects();
+            let n = self.objects.len();
+            let same = self.view.objects.len() == n + scattered.len()
+                && self.view.objects[..n] == self.objects[..]
+                && (scattered.is_empty() || self.view.objects[n..] == scattered[..]);
+            if !same {
+                let mut all = self.objects.clone();
+                all.extend(scattered.iter().cloned());
+                self.view.objects = Arc::new(all);
+            }
         }
         // the water's ripples are lit from the sun in Sun and shadows
         let sun = [self.map.sun_angle, self.map.sun_altitude];
@@ -1450,6 +1398,12 @@ impl JApp {
                 }
                 self.objects.push(*o);
             }
+            Effect::AddScatter(s, clear) => {
+                if clear {
+                    self.scatters.clear();
+                }
+                self.scatters.push(*s);
+            }
             Effect::UseData { path, sample, detail, swap, flip, upside_down, terrain } => {
                 let want = crate::script::data_key(path.as_deref(), sample.as_ref().map(|(k, s, d)| (k.as_str(), *s, *d)), detail, swap, flip, upside_down, &terrain);
                 if self.current_data_key().as_deref() != Some(want.as_str()) {
@@ -1591,7 +1545,7 @@ impl JApp {
     }
 
     /// render_highquality on a background thread (it takes seconds to minutes).
-    fn start_highquality(&mut self, path: PathBuf, extras: Option<crate::hq::SnapshotExtras>, dof: Option<crate::hq::DofSettings>, hq: crate::hq::HqSettings) {
+    fn start_highquality(&mut self, path: PathBuf, extras: Option<crate::hq::SnapshotExtras>, dof: Option<crate::hq::DofSettings>, hq: crate::hq::HqSettings, size: Option<(usize, usize)>) {
         let Some(tex) = self.scene_tex() else { return };
         // the sun comes from "Sun and shadows" unless the code gave its own
         let mut hq = hq;
@@ -1603,6 +1557,14 @@ impl JApp {
         }
         if !hq.light_size.is_finite() {
             hq.light_size = self.map.light_width;
+        }
+        // like the 3D view: a map that already carries its own sun shading (sun shadows, sunlight
+        // on slopes, ambient occlusion, sphere shading, or a picture made by code) only takes a
+        // touch of the traced light, so its look stays; a flat-coloured map takes more of it
+        if !hq.relight.is_finite() {
+            let m = &self.map;
+            let own_light = self.custom_tex.is_some() || m.ray || m.lamb || m.ambient || m.surface == crate::pipeline::Surface::Sphere;
+            hq.relight = if own_light { 0.25 } else { 0.6 };
         }
         // cloud shadows come from the "Clouds" menu
         let cloud_job = if self.map.cloud_shadows {
@@ -1619,8 +1581,9 @@ impl JApp {
             cam: self.cam,
             cloud_shadow: None,
         };
-        // size: the code's pixel width, or print width × DPI, or the snapshot width; same shape
-        let (sw, sh) = self.snapshot_size();
+        // size: the code's pixel width, or print width × DPI, or the snapshot width; the shape of
+        // the code's width and height (or plot_3d's window), else the export's picture shape
+        let (sw, sh) = size.unwrap_or_else(|| self.snapshot_size());
         let w = hq.pixel_width(sw);
         let h = ((sh as f32 * w as f32 / sw.max(1) as f32).round() as usize).max(16);
         // fewer edge-smoothing samples for very large prints so memory stays reasonable
@@ -1633,7 +1596,7 @@ impl JApp {
         let status = self.export_status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
-        crate::platform::spawn(move || {
+        std::thread::spawn(move || {
             let st = |s: &str| *status.lock().unwrap() = s.to_string();
             if let Some((cp, sun_alt, darken, zs)) = cloud_job {
                 st("High quality: cloud shadows");
@@ -1653,7 +1616,7 @@ impl JApp {
                 crate::export::open_in_viewer(&path);
             }
             let _ = tx.send(match r {
-                Ok(()) => (format!("Saved high-quality render {} ({} x {} px at {} dpi)", crate::platform::describe(&path), w, h, dpi), false),
+                Ok(()) => (format!("Saved high-quality render {} ({} x {} px at {} dpi)", path.display(), w, h, dpi), false),
                 Err(e) => (format!("High-quality render failed: {e}"), true),
             });
         });
@@ -1688,7 +1651,7 @@ impl JApp {
             }
             match self.pending.remove(0) {
                 Effect::Snapshot { path, extras, dof, hq, size } => match (path, hq) {
-                    (Some(f), Some(hq)) => self.start_highquality(PathBuf::from(f), extras, dof, hq),
+                    (Some(f), Some(hq)) => self.start_highquality(PathBuf::from(f), extras, dof, hq, size),
                     (Some(f), None) => match self.snapshot(Path::new(&f), extras.as_ref(), dof.as_ref(), size) {
                         Ok(()) => {
                             self.output.push((format!("Saved snapshot {f}"), false));
@@ -1717,7 +1680,7 @@ impl JApp {
         let Some(tex) = self.scene_tex() else { return };
         let d = render3d::depths(&hm, &self.view);
         match crate::export::save_obj(&hm, &tex, self.view.zscale, d.solid, p) {
-            Ok(()) => self.output.push((format!("Saved 3D model {}", crate::platform::describe(&p)), false)),
+            Ok(()) => self.output.push((format!("Saved 3D model {}", p.display()), false)),
             Err(e) => self.output.push((format!("Could not save the model: {e}"), true)),
         }
     }
@@ -1774,11 +1737,11 @@ impl JApp {
                 let what = if set.folder {
                     format!(
                         "Saved website folder {} ({:.1} MB): index.html is the page; upload the folder's files as they are (see HOW_TO_PUT_ONLINE.txt).",
-                        crate::platform::describe(&p),
+                        p.display(),
                         bytes as f64 / 1.0e6
                     )
                 } else {
-                    format!("Saved web page {} ({:.1} MB). Double-click it to open it in a browser.", crate::platform::describe(&p), bytes as f64 / 1.0e6)
+                    format!("Saved web page {} ({:.1} MB). Double-click it to open it in a browser.", p.display(), bytes as f64 / 1.0e6)
                 };
                 self.output.push((what, false));
                 if self.open_after_save && self.shot.is_none() {
@@ -1793,7 +1756,7 @@ impl JApp {
         let hm = self.scene_hm();
         let d = render3d::depths(&hm, &self.view);
         match crate::export::save_stl(&hm, self.view.zscale, d.solid, width_mm, p) {
-            Ok(()) => self.output.push((format!("Saved 3D print file {}", crate::platform::describe(&p)), false)),
+            Ok(()) => self.output.push((format!("Saved 3D print file {}", p.display()), false)),
             Err(e) => self.output.push((format!("Could not save the print file: {e}"), true)),
         }
     }
@@ -1927,7 +1890,7 @@ impl JApp {
                 ui.separator();
                 if ui.button("Open elevation file…").on_hover_text(tip("Open elevation file…")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = crate::platform::FileDialog::new()
+                    if let Some(p) = rfd::FileDialog::new()
                         .add_filter("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
                         .pick_file()
                     {
@@ -1944,9 +1907,9 @@ impl JApp {
                 });
                 if ui.button("Save elevation data (CSV)…").on_hover_text("The working elevation matrix as numbers").clicked() {
                     ui.close_menu();
-                    if let Some(p) = crate::platform::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("sodcomplex_elevation.csv").save_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("sodcomplex_elevation.csv").save_file() {
                         match crate::export::save_csv(&self.hm, &p) {
-                            Ok(()) => self.output.push((format!("Saved elevation {}", crate::platform::describe(&p)), false)),
+                            Ok(()) => self.output.push((format!("Saved elevation {}", p.display()), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
                         }
                     }
@@ -1954,17 +1917,17 @@ impl JApp {
                 ui.separator();
                 if ui.button("Open code file…").on_hover_text(tip("Open code file…")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = crate::platform::FileDialog::new().add_filter("SODcomplex / R script", &["r", "R", "txt"]).pick_file() {
-                        if let Ok(s) = crate::platform::read_to_string(&p) {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex / R script", &["r", "R", "txt"]).pick_file() {
+                        if let Ok(s) = std::fs::read_to_string(&p) {
                             self.code = s;
                         }
                     }
                 }
                 if ui.button("Save code file…").on_hover_text("The code box, to keep or to run again later").clicked() {
                     ui.close_menu();
-                    if let Some(p) = crate::platform::FileDialog::new().add_filter("R script", &["R"]).set_file_name("sodcomplex_script.R").save_file() {
-                        match crate::platform::write(&p, &self.code) {
-                            Ok(()) => self.output.push((format!("Saved code {}", crate::platform::describe(&p)), false)),
+                    if let Some(p) = rfd::FileDialog::new().add_filter("R script", &["R"]).set_file_name("sodcomplex_script.R").save_file() {
+                        match std::fs::write(&p, &self.code) {
+                            Ok(()) => self.output.push((format!("Saved code {}", p.display()), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
                         }
                     }
@@ -2026,6 +1989,7 @@ impl JApp {
         self.paint_layer = None;
         self.notes.clear();
         self.objects.clear();
+        self.scatters.clear();
         self.obj_selected = None;
         self.obj_mode = 0;
         self.obj_drag = None;
@@ -2105,10 +2069,10 @@ impl JApp {
     }
 
     fn snapshot_dialog(&mut self) {
-        if let Some(p) = crate::platform::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
             match self.snapshot(&p, None, None, None) {
                 Ok(()) => {
-                    self.output.push((format!("Saved snapshot {}", crate::platform::describe(&p)), false));
+                    self.output.push((format!("Saved snapshot {}", p.display()), false));
                     self.show_saved(&p);
                 }
                 Err(e) => self.output.push((format!("Snapshot failed: {e}"), true)),
@@ -2130,7 +2094,7 @@ impl JApp {
                 .on_hover_text("Open your own elevation data: GeoTIFF, ESRI ASCII (.asc), CSV/TXT grid, or greyscale PNG. You can also drag files onto the window.")
                 .clicked()
             {
-                if let Some(p) = crate::platform::FileDialog::new()
+                if let Some(p) = rfd::FileDialog::new()
                     .add_filter("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
                     .pick_file()
                 {
@@ -2269,7 +2233,7 @@ impl JApp {
                     .on_hover_text("A GeoTIFF or picture that colours the terrain: a satellite image, land cover, vegetation index... Single-band rasters are coloured with a palette.")
                     .clicked()
                 {
-                    if let Some(p) = crate::platform::FileDialog::new().add_filter("Raster", crate::raster::RASTER_EXTENSIONS).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Raster", crate::raster::RASTER_EXTENSIONS).pick_file() {
                         self.load_raster(&p);
                     }
                 }
@@ -2677,7 +2641,7 @@ impl JApp {
                     color_row(ui, "Base colour", &mut self.view.solidcolor);
                     ui.horizontal(|ui| {
                         if ui.button("Picture on the sides…").on_hover_text("Cover the sides of the base with a PNG or JPEG picture").clicked() {
-                            if let Some(p) = crate::platform::FileDialog::new().add_filter("Base picture", &["png", "jpg", "jpeg"]).pick_file() {
+                            if let Some(p) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
                                 self.load_base_picture(&p);
                             }
                         }
@@ -2972,10 +2936,10 @@ impl JApp {
         let status = self.export_status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
-        crate::platform::spawn(move || {
+        std::thread::spawn(move || {
             let frame_dir = match kind {
                 "frames" => target.clone(),
-                _ => crate::platform::temp_dir().join(format!("sodcomplex_frames_{}", crate::platform::pid())),
+                _ => std::env::temp_dir().join(format!("sodcomplex_frames_{}", std::process::id())),
             };
             let _ = std::fs::create_dir_all(&frame_dir);
             let still = render3d::build_scene(&hm, tex.clone(), &view, &clouds, bp.as_ref(), None, 700);
@@ -3040,7 +3004,7 @@ impl JApp {
             }
             let _ = tx.send(match err {
                 None if kind == "frames" => (format!("Saved {frames} turntable frames in {}", target.display()), false),
-                None => (format!("Saved turntable video {}", crate::platform::describe(&target)), false),
+                None => (format!("Saved turntable video {}", target.display()), false),
                 Some(e) => (format!("Turntable stopped: {e}"), true),
             });
         });
@@ -3527,37 +3491,8 @@ impl JApp {
     }
 }
 
-impl JApp {
-    /// The web app: files picked in the browser arrive a frame or two after their dialog,
-    /// grouped by what the dialog was for (its first filter's name).
-    fn open_picked(&mut self, purpose: &str, files: Vec<PathBuf>) {
-        let Some(p) = files.first().cloned() else { return };
-        match purpose {
-            "SODcomplex project" => self.open_project_file(&p),
-            "SODcomplex / R script" => match crate::platform::read_to_string(&p) {
-                Ok(s) => self.code = s,
-                Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
-            },
-            "Elevation data" => self.open_new_data(&p),
-            "Raster" => self.load_raster(&p),
-            "Base picture" => self.load_base_picture(&p),
-            "Overlay picture" => self.extras.overlay_path = Some(p.display().to_string()),
-            "OBJ model" => self.load_obj_file(&p),
-            // vector layers (a shapefile's .dbf and .prj come with it)
-            _ => self.open_many(&files),
-        }
-    }
-}
-
 impl eframe::App for JApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // the web app: work queued last frame, and files the browser's picker has delivered
-        crate::platform::set_ctx(ctx);
-        crate::platform::run_queued();
-        self.web_points_tick();
-        for (purpose, p) in crate::platform::take_picked_grouped() {
-            self.open_picked(&purpose, p);
-        }
         self.pump(ctx);
         if self.point_test.is_some() && !self.script_worker.busy() && self.pending.is_empty() && self.map_img.is_some() {
             if let Some(p) = self.point_test.take() {
@@ -3580,14 +3515,7 @@ impl eframe::App for JApp {
             }
         }
         // files dropped on the window
-        // (in the browser a dropped file comes as its bytes, kept in memory under its name)
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone().or_else(|| f.bytes.as_ref().map(|b| crate::platform::remember(&f.name, b.to_vec()))))
-                .collect()
-        });
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             self.open_many(&dropped);
         }
@@ -3750,13 +3678,7 @@ impl JApp {
                     .on_hover_text("Points, lines or polygons from GeoJSON, a shapefile (.shp, read with its .dbf and .prj), KML or GPX")
                     .clicked()
                 {
-                    // (in the browser a shapefile's .dbf and .prj must be picked with its .shp, as
-                    // the page can only read the files it is given)
-                    let mut exts: Vec<&str> = crate::vector::VECTOR_EXTENSIONS.to_vec();
-                    if crate::platform::WEB {
-                        exts.extend_from_slice(crate::vector::SHAPEFILE_PARTS);
-                    }
-                    if let Some(ps) = crate::platform::FileDialog::new().add_filter("Vector data", &exts).pick_files() {
+                    if let Some(ps) = rfd::FileDialog::new().add_filter("Vector data", crate::vector::VECTOR_EXTENSIONS).pick_files() {
                         for p in ps {
                             self.add_vector_file(&p);
                         }
@@ -4424,7 +4346,7 @@ impl JApp {
                             // the copy keeps its painting in a file of its own, so painting one
                             // never changes the other
                             if let Some(pm) = &mut c.paint {
-                                let stamp = crate::platform::now_millis();
+                                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
                                 let file = self.paint_file(i).with_extension("").display().to_string();
                                 pm.path = format!("{file}_copy{stamp}.png");
                                 let _ = pm.save_png(Path::new(&pm.path.clone()));
@@ -4817,6 +4739,78 @@ fn full_path(p: &Path) -> String {
     s.replace('\\', "/")
 }
 
+/// "Where: …": altitude, slope and facing limits, each with a fuzzy zone, for a terrain filter or
+/// a forest (`what` names it in the tips). `alo`/`span`: the data's height range. Returns true
+/// when a change is finished (not while a value is being dragged).
+pub(crate) fn limits_editor(ui: &mut egui::Ui, l: &mut crate::beta::Limits, alo: f32, span: f32, fz_speed: f32, id: impl std::hash::Hash, what: &str) -> bool {
+    let mut redo = false;
+    let done = |r: egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
+    let ahi = alo + span;
+    egui::CollapsingHeader::new(format!("Where: {}", l.describe())).id_salt(id).default_open(l.any()).show(ui, |ui| {
+        // one limit: a tick box, its value and its fuzzy zone
+        let mut row = |ui: &mut egui::Ui, slot: &mut Option<[f32; 2]>, label: &str, start: [f32; 2], speed: f32, suffix: &str, tip: &str, fz_tip: &str| -> bool {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                let mut on = slot.is_some();
+                if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
+                    *slot = if on { Some(start) } else { None };
+                    changed = true;
+                }
+                let mut v = slot.unwrap_or(start);
+                let r = ui.add_enabled(on, egui::DragValue::new(&mut v[0]).speed(speed).suffix(suffix));
+                changed |= done(r);
+                ui.label("fuzzy");
+                let r = ui.add_enabled(on, egui::DragValue::new(&mut v[1]).range(0.0..=1.0e6).speed(speed).suffix(suffix)).on_hover_text(fz_tip);
+                changed |= done(r);
+                if on {
+                    *slot = Some(v);
+                }
+            });
+            changed
+        };
+        ui.label(RichText::new("Altitude").strong());
+        redo |= row(ui, &mut l.min_alt, "Minimum", [alo + span * 0.5, span * 0.08], fz_speed, "", "Only above this height", &format!("Height over which {what} fades in above its lowest altitude (elevation units)"));
+        redo |= row(ui, &mut l.max_alt, "Maximum", [alo + span * 0.75, span * 0.08], fz_speed, "", "Only below this height", &format!("Height over which {what} fades out below its highest altitude (elevation units)"));
+        ui.small(format!("This data runs from {alo:.0} to {ahi:.0}."));
+        ui.label(RichText::new("Slope").strong());
+        redo |= row(ui, &mut l.min_slope, "Minimum", [20.0, 10.0], 0.2, "°", "Only on slopes at least this steep (degrees)", &format!("Degrees over which {what} fades in"));
+        redo |= row(ui, &mut l.max_slope, "Maximum", [30.0, 10.0], 0.2, "°", "Only on slopes gentler than this (degrees)", &format!("Degrees over which {what} fades out"));
+        ui.label(RichText::new("Direction the ground faces").strong());
+        ui.horizontal(|ui| {
+            let mut on = l.facing.is_some();
+            if ui.checkbox(&mut on, "Facing").on_hover_text("Only on slopes facing one way (flat ground has no facing and is left in)").changed() {
+                l.facing = if on { Some([180.0, 45.0, 30.0]) } else { None };
+                redo = true;
+            }
+            let mut v = l.facing.unwrap_or([180.0, 45.0, 30.0]);
+            let r = ui.add_enabled(on, egui::DragValue::new(&mut v[0]).range(0.0..=359.0).speed(1.0).suffix("°")).on_hover_text("Compass direction: 0 north, 90 east, 180 south, 270 west");
+            redo |= done(r);
+            for (lab, deg) in [("N", 0.0), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
+                if ui.add_enabled(on, egui::Button::new(lab).small()).clicked() {
+                    v[0] = deg;
+                    redo = true;
+                }
+            }
+            if on {
+                l.facing = Some(v);
+            }
+        });
+        if let Some(mut v) = l.facing {
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.label("within ±");
+                let r = ui.add(egui::DragValue::new(&mut v[1]).range(0.0..=180.0).speed(0.5).suffix("°")).on_hover_text("How far either side of that direction still counts fully");
+                redo |= done(r);
+                ui.label("fuzzy");
+                let r = ui.add(egui::DragValue::new(&mut v[2]).range(0.0..=180.0).speed(0.5).suffix("°")).on_hover_text(format!("Degrees beyond that over which {what} fades out"));
+                redo |= done(r);
+            });
+            l.facing = Some(v);
+        }
+    });
+    redo
+}
+
 /// A small "Defaults" button at the top of a panel section; asks before resetting.
 fn reset_button(ui: &mut egui::Ui, ask: &mut Option<&'static str>, section: &'static str) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -4833,6 +4827,7 @@ impl JApp {
         match section {
             "3D objects" => {
                 self.objects.clear();
+                self.scatters.clear();
                 self.obj_selected = None;
                 self.obj_mode = 0;
                 self.obj_drag = None;

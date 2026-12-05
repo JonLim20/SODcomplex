@@ -658,7 +658,7 @@ pub fn attribution_path(path: &Path) -> PathBuf {
 
 /// Today's date (UTC) as YYYY-MM-DD.
 fn today() -> String {
-    let days = (crate::platform::now_millis() / 86_400_000) as i64;
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0) as i64;
     // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

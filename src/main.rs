@@ -14,7 +14,6 @@ mod raster;
 mod hq;
 mod layers;
 mod objects;
-mod platform;
 mod render3d;
 mod scalebar;
 mod text;
@@ -23,37 +22,10 @@ mod shade;
 mod terrain;
 mod vector;
 
+use eframe::egui;
 use std::path::PathBuf;
 
-/// The web app: started by the page (index.html) once the program has loaded, drawing into
-/// the canvas with id "sodcomplex".
-#[cfg(target_arch = "wasm32")]
-fn main() {
-    use wasm_bindgen::JsCast;
-    wasm_bindgen_futures::spawn_local(async {
-        let doc = web_sys::window().and_then(|w| w.document()).expect("no page");
-        let canvas = doc
-            .get_element_by_id("sodcomplex")
-            .expect("the page has no canvas with id sodcomplex")
-            .dyn_into::<web_sys::HtmlCanvasElement>()
-            .expect("sodcomplex is not a canvas");
-        let started = eframe::WebRunner::new()
-            .start(canvas, eframe::WebOptions::default(), Box::new(|cc| Ok(Box::new(app::JApp::new(cc, None, Vec::new(), None)))))
-            .await;
-        // take the "Loading" note away, or say what went wrong
-        if let Some(note) = doc.get_element_by_id("loading") {
-            match started {
-                Ok(()) => note.remove(),
-                Err(e) => note.set_inner_html(&format!("SODcomplex could not start in this browser: {e:?}")),
-            }
-        }
-    });
-}
-
-/// The Windows program.
-#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
-    use eframe::egui;
     let args: Vec<String> = std::env::args().collect();
     let mut screenshot: Option<PathBuf> = None;
     let mut open: Vec<PathBuf> = Vec::new();
