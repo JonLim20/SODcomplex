@@ -996,7 +996,7 @@ mod tests {
         // cargo test beta::tests::timing -- --ignored --nocapture
         let g = hills(1000);
         for k in KINDS {
-            let t = crate::platform::Instant::now();
+            let t = std::time::Instant::now();
             let _ = apply(&g, &[Filter::new(k)], 30.0);
             eprintln!("{:<24} {:>6} ms", k.label(), t.elapsed().as_millis());
         }

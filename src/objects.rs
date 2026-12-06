@@ -493,7 +493,7 @@ pub fn sample_mesh_detail(kind: &str, low: bool) -> Mesh {
 /// Read a Wavefront OBJ file: its vertices and faces (polygons become fans of triangles), in one
 /// colour. Models are usually made with y up; it is scaled to stand 1 tall like the samples.
 pub fn load_obj(path: &str) -> Result<Mesh, String> {
-    let text = crate::platform::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
     let mut verts: Vec<[f32; 3]> = Vec::new();
     let mut m = Mesh::default();
     let part = m.color([0.7, 0.68, 0.64]);
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn obj_files_load_and_code_round_trips() {
-        let dir = crate::platform::temp_dir().join(format!("sod_obj_{}", crate::platform::pid()));
+        let dir = std::env::temp_dir().join(format!("sod_obj_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("cube.obj");
         std::fs::write(&p, "v 0 0 0\nv 2 0 0\nv 2 0 2\nv 0 0 2\nv 0 4 0\nv 2 4 0\nv 2 4 2\nv 0 4 2\nf 1 2 3 4\nf 5/1 6/1 7/1 8/1\nf 1 2 6 5\n").unwrap();

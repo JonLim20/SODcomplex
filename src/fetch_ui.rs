@@ -81,30 +81,6 @@ impl FetchUi {
         }
         let (tx, rx) = std::sync::mpsc::channel::<TileKey>();
         let (gtx, grx) = std::sync::mpsc::channel();
-        // (the web app: one task hands each wanted tile to the browser to fetch)
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = ctx;
-            wasm_bindgen_futures::spawn_local(async move {
-                loop {
-                    while let Ok(k) = rx.try_recv() {
-                        let gtx = gtx.clone();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let (src, z, x, y) = k;
-                            crate::web::fetch_tile(src, z, x, y).await;
-                            let img = fetch::read_tile(src, z, x, y).map(|px| egui::ColorImage::from_rgba_unmultiplied([256, 256], &px));
-                            let _ = gtx.send((k, img));
-                            crate::platform::repaint();
-                        });
-                    }
-                    crate::web::sleep(30).await;
-                }
-            });
-            self.want = Some(tx);
-            self.got = Some(grx);
-            return;
-        }
-        #[allow(unreachable_code)]
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..6 {
             let (rx, gtx, ctx) = (rx.clone(), gtx.clone(), ctx.clone());
@@ -112,7 +88,7 @@ impl FetchUi {
                 let Ok(k) = rx.lock().unwrap().recv() else { return };
                 let (src, z, x, y) = k;
                 let path = fetch::tile_path(src, z, x, y);
-                if !crate::platform::exists(&path) {
+                if !path.exists() {
                     let _ = fetch::fetch_one(&src.url(z, x, y), &path) || src.fallback_url(z, x, y).map(|u| fetch::fetch_one(&u, &path)).unwrap_or(false);
                 }
                 let img = fetch::read_tile(src, z, x, y).map(|px| egui::ColorImage::from_rgba_unmultiplied([256, 256], &px));
@@ -135,7 +111,7 @@ impl JApp {
     /// For checks (JT_FETCH_TEST=<folder>): download the elevation of a 15 km square over Ben
     /// MacDhui into that folder and open it, through the same steps as the buttons.
     pub(super) fn fetch_test(&mut self, dir: std::path::PathBuf) {
-        crate::platform::create_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
         let sq = Square::new(57.07, -3.67, 15.0);
         let path = dir.join(format!("{}_dem_30m.tif", sq.slug()));
         self.fetch.centre = Some((sq.lat, sq.lon));
@@ -201,7 +177,7 @@ impl JApp {
             let r = self.fetch.running.take().unwrap();
             match result {
                 Ok(path) => {
-                    self.output.push((format!("Saved the {} {}", r.what, crate::platform::describe(&path)), false));
+                    self.output.push((format!("Saved the {} {}", r.what, path.display()), false));
                     self.fetch.note = (format!("Saved {}", path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()), false);
                     if r.open && r.elevation {
                         self.open_new_data(&path);
@@ -241,12 +217,6 @@ impl JApp {
             if go && f.searching.is_none() && !f.search.trim().is_empty() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (q, ctx) = (f.search.clone(), ui.ctx().clone());
-                #[cfg(target_arch = "wasm32")]
-                wasm_bindgen_futures::spawn_local(async move {
-                    let _ = tx.send(crate::web::find_place(q).await);
-                    ctx.request_repaint();
-                });
-                #[cfg(not(target_arch = "wasm32"))]
                 std::thread::spawn(move || {
                     let _ = tx.send(fetch::find_place(&q));
                     ctx.request_repaint();
@@ -407,7 +377,7 @@ impl JApp {
                 };
                 (format!("{}_{tag}_{:.0}m_rgb.tif", sq.slug(), sq.img_res), "Imagery GeoTIFF")
             };
-            if let Some(mut path) = crate::platform::FileDialog::new().add_filter(filter, &["tif", "tiff"]).set_file_name(&name).save_file() {
+            if let Some(mut path) = rfd::FileDialog::new().add_filter(filter, &["tif", "tiff"]).set_file_name(&name).save_file() {
                 if path.extension().is_none() {
                     path.set_extension("tif");
                 }

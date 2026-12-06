@@ -621,20 +621,13 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
 
 // ------------------------------------------------------------------ worker
 
-/// A background thread that always works on the most recent job only. In the web app (one
-/// thread) the newest job runs at the start of the next frame instead, so the frame that asked
-/// for it is drawn first with its "working" note.
+/// A background thread that always works on the most recent job only.
 pub struct Worker<J: Send + 'static, R: Send + 'static> {
     slot: Arc<(Mutex<Option<J>>, Condvar)>,
     rx: Receiver<R>,
     busy: Arc<AtomicBool>,
     pub stage: Arc<Mutex<String>>,
-    /// the web app's way: the work itself, run in `try_recv`
-    inline: Option<Mutex<InlineRun<J, R>>>,
-    ctx: eframe::egui::Context,
 }
-
-type InlineRun<J, R> = (Box<dyn FnMut(J, &dyn Fn(&str)) -> R + Send>, std::sync::mpsc::Sender<R>);
 
 impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
     pub fn new(ctx: eframe::egui::Context, mut f: impl FnMut(J, &dyn Fn(&str)) -> R + Send + 'static) -> Self {
@@ -642,11 +635,7 @@ impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
         let (tx, rx) = channel();
         let busy = Arc::new(AtomicBool::new(false));
         let stage = Arc::new(Mutex::new(String::new()));
-        if crate::platform::WEB {
-            return Worker { slot, rx, busy, stage, inline: Some(Mutex::new((Box::new(f), tx))), ctx };
-        }
         let (s2, b2, st2) = (slot.clone(), busy.clone(), stage.clone());
-        let ctx_t = ctx.clone();
         std::thread::spawn(move || loop {
             let job = {
                 let (m, cv) = &*s2;
@@ -658,7 +647,7 @@ impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
                 g.take().unwrap()
             };
             let st3 = st2.clone();
-            let ctx2 = ctx_t.clone();
+            let ctx2 = ctx.clone();
             let set_stage = move |s: &str| {
                 *st3.lock().unwrap() = s.to_string();
                 ctx2.request_repaint();
@@ -671,34 +660,17 @@ impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
             if m.lock().unwrap().is_none() {
                 b2.store(false, Ordering::SeqCst);
             }
-            ctx_t.request_repaint();
+            ctx.request_repaint();
         });
-        Worker { slot, rx, busy, stage, inline: None, ctx }
+        Worker { slot, rx, busy, stage }
     }
     pub fn submit(&self, j: J) {
         let (m, cv) = &*self.slot;
         *m.lock().unwrap() = Some(j);
         self.busy.store(true, Ordering::SeqCst);
         cv.notify_one();
-        if self.inline.is_some() {
-            self.ctx.request_repaint();
-        }
-    }
-    /// In the web app: run the newest job now.
-    fn run_inline(&self) {
-        let Some(run) = &self.inline else { return };
-        let job = self.slot.0.lock().unwrap().take();
-        let Some(job) = job else { return };
-        let mut g = run.lock().unwrap();
-        let st = self.stage.clone();
-        let set_stage = move |s: &str| *st.lock().unwrap() = s.to_string();
-        let r = (g.0)(job, &set_stage);
-        let _ = g.1.send(r);
-        self.busy.store(false, Ordering::SeqCst);
-        self.ctx.request_repaint();
     }
     pub fn try_recv(&self) -> Option<R> {
-        self.run_inline();
         let mut last = None;
         while let Ok(r) = self.rx.try_recv() {
             last = Some(r);

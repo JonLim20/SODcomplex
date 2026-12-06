@@ -1,14 +1,13 @@
 # SODcomplex
 
 Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
-for making compelling graphics and animations. **This is the `web` branch: the web app**, the
-whole program running in a browser page and published on GitHub Pages. The same source also
-builds the Windows program (`cargo build --release`), as on the `main` branch. It turns an
-elevation grid into:
+for making compelling graphics and animations. It's a standalone Windows program, a single
+executable with nothing to install. It turns an elevation grid into:
 
 - a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour
   layers, contours, rasters, vector layers, a scale bar, a north arrow and a key;
-- a 3D diorama: the terrain on a solid base, with water, clouds, points and floating labels;
+- a 3D diorama: the terrain on a solid base, with water, clouds, points, floating labels, and
+  3D objects (single models and procedurally spread forests);
 - pictures, high-quality ray-traced renders, turntable films (MP4, GIF or PNG frames), 3D
   models (OBJ, STL) and a self-contained interactive web page (Export as HTML).
 
@@ -19,48 +18,11 @@ recipes such as
 `hm |> sphere_shade() |> add_shadow(ray_shade(hm), 0.5) |> plot_3d(hm, zscale = 30)` run as
 written.
 
-The program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF
-georeferencing and writing, the vector readers (GeoJSON, shapefile, KML, GPX), the script interpreter and the WebGL viewer are all its own code.
-Its only libraries are the window toolkit (egui/eframe), image and TIFF codecs, compression,
-a thread pool and the native file dialogs (and, for the web app, the browser bindings).
+The program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF reading and
+writing, the vector readers (GeoJSON, shapefile, KML, GPX), the terrain filters, the 3D object
+models, the script interpreter and the WebGL viewer of Export as HTML are all its own code.
 
-## The web app
-
-Open the site (`https://<user>.github.io/<repository>/`) in Chrome, Edge, Firefox or Safari.
-Everything the Windows program does works in it:
-
-- Files you open (File → Open, the panel's buttons, or dropped on the page) stay in the
-  browser; nothing is uploaded. Pick a project together with the data and paintings it uses,
-  and a shapefile's .shp together with its .dbf and .prj: the page can only read the files it
-  is given, and finds them by name.
-- Every save is a download. Saves made of several files come as one ZIP: an OBJ with its .mtl
-  and .png, PNG film frames, a website folder, or a project with its paintings. The browser may
-  ask once to allow several downloads in a row.
-- Get data downloads elevation, GMRT and imagery tiles straight from their servers (all of
-  them allow it), lays them out and saves them as GeoTIFFs, as the Windows program does.
-- MP4 films are made by the browser's own video encoder (the Windows program uses R).
-- The autosave is kept in the browser's storage for the site; File → Open the last autosave
-  brings it back.
-- The address can open a preset and run code: `…/#preset=tasikkenyir`, or
-  `…/#code=render_snapshot(%22view.png%22)` (the code URL-encoded).
-
-Differences you may notice: a web page has one thread, so heavy settings and high-quality
-renders pause the page while they work (films show their progress frame by frame). Labels use
-the program's built-in font, because a web page can't read the computer's fonts.
-
-### Publishing it on GitHub Pages
-
-1. Settings → Pages → Build and deployment → Source: **GitHub Actions**.
-2. Settings → Environments → **github-pages** → Deployment branches and tags → add **web**.
-   GitHub only lets the default branch publish until then.
-3. Push to the `web` branch. `.github/workflows/pages.yml` builds the web app (WebAssembly)
-   and publishes it; the address is on the run's page and under Settings → Pages.
-
-A workflow on `main` that publishes the repository's files to Pages (such as
-`static.yml`) would replace the web app each time `main` is pushed, so keep Pages publishing
-only from this branch.
-
-## Quick start (the Windows program)
+## Quick start
 
 ```text
 1. Install Rust:      https://rustup.rs  (on Windows, the default MSVC toolchain)
@@ -69,9 +31,8 @@ only from this branch.
 4. Run:               target\release\sodcomplex.exe
 ```
 
-For the web app, see [docs/BUILDING.md](docs/BUILDING.md) ("The web app"). Rename the
-executable `SODcomplex.exe` to share it. The first build downloads the dependencies listed in
-`Cargo.lock` from crates.io and takes a few minutes. [docs/BUILDING.md](docs/BUILDING.md)
+Rename the executable `SODcomplex.exe` to share it. The first build downloads the dependencies
+listed in `Cargo.lock` from crates.io and takes a few minutes. [docs/BUILDING.md](docs/BUILDING.md)
 covers toolchains, tests, command-line options and packaging.
 
 ## Documentation
@@ -97,9 +58,6 @@ assets/*.sodem.gz         the built-in sample elevation data in a compact format
 assets/presets/*.R        the sample presets: a whole project for each sample
 assets/sodsymbol.png      the SODcomplex logo (256 px), compiled in as the window icon
                           and menu-bar mark
-
-web/index.html            the web app's page (a full-page canvas the program draws into)
-.github/workflows/        pages.yml builds the web app and publishes it on GitHub Pages
 docs/                     the documentation
 ```
 
@@ -114,7 +72,36 @@ docs/                     the documentation
 | Red Lake, Qikertaq | Kodiak Island, Alaska, Web Mercator |
 | Suungaaciq, Alaska | Prince William Sound: 100 km of land and sea floor from GMRT v4.5 at about 60 m |
 
-## Data credits
+## External packages compiled into the program
+
+These Rust crates (from crates.io, at the versions pinned in `Cargo.lock`) are the only
+outside code in the executable. Each is used as a library through its public interface; none of
+their code is copied into `src/`.
+
+| Crate | Version | What SODcomplex uses it for |
+|---|---|---|
+| [eframe](https://crates.io/crates/eframe) / [egui](https://crates.io/crates/egui) | 0.29.1 | The window, every panel control and the menus (immediate-mode GUI). eframe brings its own dependencies: winit 0.30 (the window and input), glow 0.13 and egui_glow (OpenGL drawing of the interface), and egui's built-in fonts (Ubuntu Light, Hack), which SODcomplex also uses as the fallback font for labels |
+| [rayon](https://crates.io/crates/rayon) | 1.12 | Running the shading, terrain filters, rasterizer and resampling on all processor cores |
+| [ab_glyph](https://crates.io/crates/ab_glyph) | 0.2.32 | Drawing labels, titles and keys in TrueType fonts found on the computer |
+| [rfd](https://crates.io/crates/rfd) | 0.15.4 | Windows' own Open and Save dialogs |
+| [tiff](https://crates.io/crates/tiff) | 0.9.1 | Decoding GeoTIFF elevation and raster files (SODcomplex reads the geographic tags itself, and writes GeoTIFFs with its own code) |
+| [png](https://crates.io/crates/png) | 0.18.1 | Writing PNGs with their print resolution (DPI) |
+| [image](https://crates.io/crates/image) | 0.25.10 | Reading PNG, JPEG and GIF pictures, writing PNGs and animated GIFs (with its png, zune-jpeg and gif codecs) |
+| [weezl](https://crates.io/crates/weezl) | 0.1.12 | LZW decompression, for TIFFs the tiff decoder refuses |
+| [flate2](https://crates.io/crates/flate2) | 1.1.11 | gzip/deflate: the packed sample data, compressed TIFFs, and the HTML export's packed scene |
+
+`Cargo.lock` also lists the crates these depend on in turn (about 400 in all, most of them
+eframe's window, graphics and platform layers). Nothing else is linked in.
+
+## Outside programs the finished program can call
+
+| Program | When | Needed? |
+|---|---|---|
+| Windows' `curl.exe` (part of Windows 10/11) | Get data: downloading tiles, GMRT grids and place searches | Only for Get data |
+| R (`Rscript`) with the `av` package | Saving turntable films as MP4 | Only for MP4; GIF and PNG frames need nothing |
+| The computer's default viewer (`cmd /C start`) | "Open it after saving" | Optional |
+
+## Data and services
 
 - AWS Terrain Tiles: open data from SRTM, ASTER GDEM, ETOPO1 and others.
 - GMRT (Global Multi-Resolution Topography): Ryan et al. (2009), *Geochem. Geophys. Geosyst.*
@@ -125,9 +112,40 @@ docs/                     the documentation
 - USGS The National Map orthoimagery: US public domain.
 - Downloader map tiles: OpenTopoMap (CC-BY-SA, © OpenStreetMap contributors). Place search:
   OpenStreetMap Nominatim.
-- Scientific colour maps: Fabio Crameri (https://www.fabiocrameri.ch/colourmaps/).
+- Scientific colour maps: Fabio Crameri (https://www.fabiocrameri.ch/colourmaps/), version 7.0:
+  the 35 maps' colour stops are built in.
+- Sample elevation: Kayira, Ben MacDhui, Tasik Kenyir and Red Lake, supplied with the project;
+  Suungaaciq from GMRT v4.5.
 
 Every download writes an attribution file beside the data with the full citation.
+
+## Software used to make SODcomplex
+
+| Software | How it was used |
+|---|---|
+| Rust (rustc, cargo), stable | The language and build tool |
+| Claude (Anthropic), working inside Craft Anything | Wrote and tested the code at the person's direction; Craft Anything's tools were used to study the reference software listed below, run the checks and take screenshots |
+| R 4.5.2 with rayshader 0.41.2 (and its `ambient` and `av` packages) | Reference: the same inputs were shaded in R and in SODcomplex, and the results compared (see "Inspiration" below); `av` encodes the MP4 films |
+| Ghidra | Decompiling the installed rayshader.dll to read how its C++ ray-shading routines work |
+| Microsoft Edge (headless) | Screenshots of exported web pages, to check the HTML viewer |
+| GitHub Desktop | Version control |
+
+## Inspiration, and how far it goes
+
+SODcomplex is its own program, written from scratch in Rust; no code from the projects below
+is copied into it. They shaped it to different degrees:
+
+| Source | What it gave SODcomplex | How far |
+|---|---|---|
+| **rayshader** (R package by Tyler Morgan-Wall, GPL-3) | The core idea and the code box's command names and arguments: `sphere_shade`, `height_shade`, `ray_shade`, `lamb_shade`, `ambient_shade`, `detect_water`, `add_water`, `add_shadow`, `plot_map`, `plot_3d`, `render_snapshot`, `render_highquality`, `render_movie`, `render_clouds`, labels and points, with rayshader's default values | **Closest.** Its R and C++ sources and its compiled DLL were studied, and the 2D shading rules re-implemented in Rust so that recipes give the same results: ray_shade, lamb_shade, sphere_shade, height_shade and water detection were checked pixel by pixel against rayshader 0.41.2 in R. Some rules were then changed on purpose (fully shadowed cells, the Lambert normal). The 3D view, high-quality render, clouds' shapes, colour layers, terrain filters, objects and everything else go beyond rayshader and are SODcomplex's own |
+| **rayrender** (rayshader's path tracer) | The idea of a slower, more realistic "high-quality render" | Name and purpose only. SODcomplex's renderer is not a path tracer: it traces sun and sky light over the height field with its own shadow and sky searches |
+| **Terragen 4** (Planetside Software) | The parameter set of its Surface Layer and Distribution Shader (coverage, fractal breakup, altitude and slope limits with fuzzy zones), its cloud layers and its water shader (waves, roughness, reflections) | Ideas and parameter names only. Its plug-in's parameter lists were read from the unpacked installer; the arithmetic of colour layers, clouds and water is SODcomplex's own |
+| **Classic Erosion for Terragen** | The settings of an erosion simulation (fluvial strength, softness, downcutting, talus) | Settings only; SODcomplex's erosion is its own method (priority-flood drainage and stream power) |
+| **World Creator 3** | The idea of a stack of quick terrain filters, each limited to where it works | Idea only. Its installer was not unpacked or run; every filter is SODcomplex's own |
+| **Potree** (web point-cloud viewer) | The look and feel of Export as HTML: a 3D scene in the browser with a side panel of settings | Inspiration for the layout only; the page and its WebGL 2 viewer are SODcomplex's own code |
+| **TerraSlice workbench** (the person's earlier tool) | The Get data view's sources, square sizes and grid layout | Followed closely, streamlined, so its downloads and SODcomplex's line up |
+| **blend_modes** (Python library) | The list of raster blend modes and their formulas (the W3C compositing formulas) | Formulas only |
+| Published methods | Improved Perlin noise (Ken Perlin), Catmull-Rom splines, Schlick's Fresnel approximation, priority-flood depression filling, Howard Hinnant's civil-date algorithm, CIE Lab colour, the UTM projection formulas | Standard methods, implemented from their published descriptions |
 
 ## Licence
 
