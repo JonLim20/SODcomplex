@@ -5,44 +5,10 @@ gives the purpose of each file and where to look first. Sizes are approximate.
 
 ## The program and its window
 
-### `main.rs` (≈110 lines)
-Declares the modules. The Windows `main` reads the command line (`--screenshot`, `--script`,
-files to open), sets up the window (title "SODcomplex", 1440 × 900) and starts eframe with
-`app::JApp`; in release builds it hides the console window. The web `main` (WebAssembly) finds
-the canvas `#sodcomplex` in `web/index.html`, starts eframe's `WebRunner` on it and removes the
-page's "Loading" note (or shows why it couldn't start).
-
-### `platform.rs`: Windows program or web app
-Everything that differs between the two builds, so the rest of the code doesn't need to know.
-On Windows every function is the plain std or rfd call.
-
-- `read`, `read_to_string`, `open_image`, `exists`, `write`, `FileWriter`, `remove_file`,
-  `create_dir_all`, `dir_is_free`, `remove_dir_files`: files. In the browser, files given to the
-  page (`remember`, for picked and dropped files) are kept in memory under `/web/<name>` and
-  found by file name from any path. Saves become downloads (`download`: a Blob and a link
-  click), and stay readable in the visit. The page's own files (`/web/`, `/tmp/`) stay in
-  memory, and `/keep/` paths also go to local storage (the autosave).
-- `bundle`, `bundle_begin`, `bundle_end`, `zip_store`: gather the files a save writes into one
-  stored ZIP download (OBJ + MTL + PNG, film frames, website folders, projects with paintings).
-- `FileDialog`: rfd's builder. On Windows it's rfd's native dialog. In the browser `pick_file`
-  and `pick_files` open the browser's picker and return `None`. The files arrive later through
-  `take_picked_grouped`, labelled with the dialog's first filter name, and
-  `JApp::open_picked` hands them to the same function Windows calls. `save_file` returns a
-  download path.
-- `spawn` and `run_queued`: a thread on Windows; in the browser the work runs at the start of
-  the next frame. `pipeline::Worker` does the same for its jobs.
-- `Instant`, `now_millis`, `pid`, `temp_dir`, `describe` (a path in words: "x.png (in your
-  Downloads)"), `address_param` / `start_preset` (`#preset=`, `#code=`, `#test=`), `WEB`.
-
-### `web.rs` (web app only): the browser's own work
-`fetch_bytes` (the browser's `fetch`), `fetch_tile` and `start_job` (Get data: fetch the tiles
-or the GMRT grid a job needs into the page's tile cache, then run `fetch::run`), `find_place`,
-`sleep`, `run_steps` (work in steps with pauses between), and MP4 films: `Mp4Film` / `make_mp4`
-drive the browser's WebCodecs H.264 encoder through a small inline JavaScript helper.
-
-### `mp4.rs`
-`mux_avc`: an MP4 file of one H.264 track (ftyp, mdat, moov with its sample tables) from the
-encoder's stream description and frames. Only the web app uses it; its test runs everywhere.
+### `main.rs` (≈80 lines)
+Declares the modules, reads the command line (`--screenshot`, `--script`, files to open),
+sets up the window (title "SODcomplex", 1440 × 900) and starts eframe with `app::JApp`.
+In release builds it hides the console window.
 
 ### `app.rs` (≈4800 lines): the window
 `JApp` holds all state:

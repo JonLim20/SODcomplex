@@ -2978,15 +2978,10 @@ dependencies = [
  "eframe",
  "flate2",
  "image",
- "js-sys",
  "png",
  "rayon",
  "rfd",
  "tiff",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
  "weezl",
 ]
 

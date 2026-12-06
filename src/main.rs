@@ -1,4 +1,4 @@
-﻿// the shared (release) build opens only its window, no console window behind it
+// the shared (release) build opens only its window, no console window behind it
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -13,9 +13,7 @@ mod pipeline;
 mod raster;
 mod hq;
 mod layers;
-mod mp4;
 mod objects;
-mod platform;
 mod render3d;
 mod scalebar;
 mod text;
@@ -23,41 +21,10 @@ mod script;
 mod shade;
 mod terrain;
 mod vector;
-#[cfg(target_arch = "wasm32")]
-mod web;
 
-#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
-/// The web app: started by the page (web/index.html) once the program has loaded, drawing into
-/// its canvas with id "sodcomplex".
-#[cfg(target_arch = "wasm32")]
-fn main() {
-    use wasm_bindgen::JsCast;
-    wasm_bindgen_futures::spawn_local(async {
-        let doc = web_sys::window().and_then(|w| w.document()).expect("no page");
-        let canvas = doc
-            .get_element_by_id("sodcomplex")
-            .expect("the page has no canvas with id sodcomplex")
-            .dyn_into::<web_sys::HtmlCanvasElement>()
-            .expect("sodcomplex is not a canvas");
-        let started = eframe::WebRunner::new()
-            .start(canvas, eframe::WebOptions::default(), Box::new(|cc| Ok(Box::new(app::JApp::new(cc, None, Vec::new(), None)))))
-            .await;
-        // take the "Loading" note away, or say what went wrong
-        if let Some(note) = doc.get_element_by_id("loading") {
-            match started {
-                Ok(()) => note.remove(),
-                Err(e) => note.set_inner_html(&format!("SODcomplex could not start in this browser: {e:?}")),
-            }
-        }
-    });
-}
-
-/// The Windows program.
-#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let mut screenshot: Option<PathBuf> = None;

@@ -18,16 +18,6 @@ Quick start
   plot_3d(map, hm, zscale = 30, water = TRUE)      # build the 3D model
   render_snapshot("view.png")                      # save a picture of it
 
-In the web app (the browser version)
-  Files you open stay in the page (nothing is uploaded). A file a command or project names is
-  found by its file name among the files opened in this visit, so pick or drop a project
-  together with the data and paintings it uses. Every file saved (render_snapshot, save_png,
-  save_html, save_obj, render_movie...) is downloaded under its file name; a folder in the path
-  doesn't matter. Saves of several files (an OBJ with its .mtl and .png, PNG film frames, a
-  website folder, a project with its paintings) come as one ZIP. The browser may ask once to
-  allow several downloads. The address can carry a preset and code to run:
-  …/#preset=tasikkenyir&code=render_snapshot("view.png")  (the code URL-encoded).
-
 
 1. ELEVATION DATA
 -----------------
