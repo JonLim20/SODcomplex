@@ -41,31 +41,8 @@ impl JApp {
 
     /// Vector layers → New point layer…: choose the file, then start adding points.
     pub(super) fn new_point_layer(&mut self) {
-        let Some(p) = crate::platform::FileDialog::new().add_filter("GeoJSON points", &["geojson"]).set_file_name("my_points.geojson").save_file() else { return };
-        // (in the web app the file is kept in the page while points are added, and downloaded
-        // when editing stops: web_points_tick)
-        let p = if crate::platform::WEB { PathBuf::from(format!("/web/{}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "my_points.geojson".into()))) } else { p };
+        let Some(p) = rfd::FileDialog::new().add_filter("GeoJSON points", &["geojson"]).set_file_name("my_points.geojson").save_file() else { return };
         self.start_point_layer(p);
-    }
-
-    /// The web app: when point editing stops, download the point file (it was kept in the page).
-    pub(super) fn web_points_tick(&mut self) {
-        if !crate::platform::WEB {
-            return;
-        }
-        let now = self.point_edit.as_ref().map(|e| e.path.clone());
-        if self.web_points != now {
-            if let Some(done) = self.web_points.take() {
-                if let Ok(bytes) = crate::platform::read(&done) {
-                    let name = done.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "points.geojson".into());
-                    match crate::platform::download(&name, &bytes) {
-                        Ok(()) => self.output.push((format!("Saved the points as {name} (in your Downloads)"), false)),
-                        Err(e) => self.output.push((format!("Could not download the points: {e}"), true)),
-                    }
-                }
-            }
-            self.web_points = now;
-        }
     }
 
     /// For checking point layers without clicking (JT_POINT_TEST=<file.geojson>): make the layer,

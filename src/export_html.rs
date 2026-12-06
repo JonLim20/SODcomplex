@@ -586,22 +586,18 @@ fn html_escape(s: &str) -> String {
 /// Write the page; returns its size in bytes.
 pub fn save_html(inp: &HtmlInput, set: &HtmlSettings, path: &Path) -> Result<u64, String> {
     let page = build_html(inp, set)?;
-    crate::platform::write(path, page.as_bytes())?;
+    std::fs::write(path, page.as_bytes()).map_err(|e| e.to_string())?;
     Ok(page.len() as u64)
 }
 
 /// Write a website folder: `folder`/index.html, an empty .nojekyll (GitHub Pages serves the
 /// files as they are) and HOW_TO_PUT_ONLINE.txt. Returns the page's size in bytes.
 pub fn save_site(inp: &HtmlInput, set: &HtmlSettings, folder: &Path) -> Result<u64, String> {
-    crate::platform::create_dir_all(folder);
-    // (in the web app the folder is one ZIP download, named after it)
-    let zip = format!("{}.zip", folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "website".into()));
-    crate::platform::bundle(&zip, folder, || -> Result<u64, String> {
-        let bytes = save_html(inp, set, &folder.join("index.html"))?;
-        crate::platform::write(folder.join(".nojekyll"), b"")?;
-        crate::platform::write(folder.join("HOW_TO_PUT_ONLINE.txt"), HOSTING_NOTE.replace('\n', "\r\n"))?;
-        Ok(bytes)
-    })
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let bytes = save_html(inp, set, &folder.join("index.html"))?;
+    std::fs::write(folder.join(".nojekyll"), b"").map_err(|e| e.to_string())?;
+    std::fs::write(folder.join("HOW_TO_PUT_ONLINE.txt"), HOSTING_NOTE.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 /// A file or folder name from a page title ("Kayira, Zambia" → "kayira_zambia").
