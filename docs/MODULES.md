@@ -36,6 +36,8 @@ Main functions:
 | `pump`, `ensure_scene`, `scene_hm`, `scene_tex` | background results, 3D scene building |
 | `view3d`, `map_view`, `paint_on_map`, `hover_readout` | the 3D view and 2D map tabs, painting colour-layer masks, the readout |
 | `side_panel` and its sections (`colour_layer_controls`, `vector_section`, `legend_controls`, ...) | the left panel |
+| `reorder_box` | the layer box of Terrain details and colour layers: drag rows to reorder, click one to show its settings (`colour_sel`, `beta_sel`) |
+| `limits_editor` | the "Where" limits (altitude, slope, facing with fuzzy zones) shared by terrain filters and forests |
 | `snapshot`, `start_highquality`, `start_movie`, `save_obj`, `save_stl`, `save_html` | exports |
 | `apply_reset`, `reset_dialog` | the "Defaults" buttons of each section |
 | `screenshot_step` | `--screenshot` mode |

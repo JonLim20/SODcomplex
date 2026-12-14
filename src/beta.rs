@@ -890,6 +890,21 @@ pub fn apply(g: &Grid, stack: &[Filter], cell: f32) -> Grid {
 mod tests {
     use super::*;
 
+    /// The stack is applied in its order: the first filter (the bottom row of the panel's box)
+    /// first, each later one (higher in the box) on the result of the ones before it.
+    #[test]
+    fn stack_applies_first_to_last() {
+        let (g, _) = crate::terrain::sample("kayira", 120, 1);
+        let a = Filter::new(Kind::Plateau);
+        let b = Filter::new(Kind::Terraces);
+        let both = apply(&g, &[a.clone(), b.clone()], 30.0);
+        let one_then_other = apply(&apply(&g, &[a.clone()], 30.0), &[b.clone()], 30.0);
+        let reversed = apply(&g, &[b, a], 30.0);
+        let same = |x: &Grid, y: &Grid| x.data.iter().zip(&y.data).all(|(p, q)| (p - q).abs() < 1e-3 || (p.is_nan() && q.is_nan()));
+        assert!(same(&both, &one_then_other), "[A, B] should be A, then B on its result");
+        assert!(!same(&both, &reversed), "the order should matter for these two filters");
+    }
+
     fn hills(n: usize) -> Grid {
         let mut g = Grid::new(n, n, 0.0);
         for y in 0..n {
