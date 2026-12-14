@@ -163,6 +163,9 @@ pub struct JApp {
     preset_kind: String,
     /// a point layer being added to by clicking (Vector layers → New point layer)
     point_edit: Option<points::PointEdit>,
+    /// the colour layer and the terrain filter whose settings are shown (chosen in their boxes)
+    colour_sel: Option<usize>,
+    beta_sel: Option<usize>,
     /// 3D objects on the terrain, the one chosen in the list, what clicks in the 3D view do
     /// (0 = turn the view, 1 = place obj_kind, 2 = move objects), and the one being dragged
     objects: Vec<crate::objects::Object3D>,
@@ -418,6 +421,8 @@ impl JApp {
             sample_kind: "kayira".into(),
             preset_kind: "kayira_start".into(),
             point_edit: None,
+            colour_sel: None,
+            beta_sel: None,
             objects: Vec::new(),
             scatters: Vec::new(),
             scatter_cache: None,
@@ -771,8 +776,9 @@ impl JApp {
         header.show(ui, |ui| {
             reset_button(ui, &mut self.reset_ask, "Terrain details");
             ui.small(
-                "A stack of quick terrain filters, run top to bottom. Each has a strength, and can be limited to an altitude band, a range of \
-                 slopes and the way the ground faces, each fading in over a fuzzy zone (as colour layers are).",
+                "A stack of quick terrain filters, applied from the bottom of the list up: each filter works on the result of the ones below it, \
+                 so the top one is applied last. Each has a strength, and can be limited to an altitude band, a range of slopes and the way the \
+                 ground faces, each fading in over a fuzzy zone (as colour layers are).",
             );
             let mut redo = false;
             // ready-made stacks
@@ -781,6 +787,7 @@ impl JApp {
                 for (name, about) in beta::PRESETS {
                     if ui.small_button(name).on_hover_text(format!("{about}. Replaces the filters below.")).clicked() {
                         self.terrain.beta = beta::preset(name);
+                        self.beta_sel = None;
                         redo = true;
                     }
                 }
@@ -796,7 +803,9 @@ impl JApp {
                     }
                 });
                 if let Some(k) = pick {
+                    // a new filter goes on top of the stack (it is applied last, over the others), and is chosen
                     self.terrain.beta.push(Filter::new(k));
+                    self.beta_sel = Some(self.terrain.beta.len() - 1);
                     redo = true;
                 }
                 if !self.terrain.beta.is_empty() && ui.small_button("Clear").on_hover_text("Take every filter out").clicked() {
@@ -818,24 +827,56 @@ impl JApp {
                 }
                 redo |= (r.changed() && !r.dragged()) || r.drag_stopped();
             }
-            // the stack
-            let mut action: Option<(usize, i32)> = None;
+            // the stack, top of the stack first: the filters are applied in the list's order (the
+            // first in `beta` first), so the box shows it upside down: the bottom row is applied
+            // first and the top row last, over the others. Each row's number is its step.
             let count = self.terrain.beta.len();
-            for i in 0..count {
+            if count > 0 {
+                ui.small(RichText::new("Applied from the bottom up: the top filter is applied last, over the ones below it.").color(Color32::from_rgb(90, 110, 130)));
+            }
+            let rows: Vec<(String, bool)> = (0..count).rev().map(|k| (format!("{}. {}", k + 1, self.terrain.beta[k].kind.label()), self.terrain.beta[k].on)).collect();
+            // (until one is chosen, the top filter's settings show)
+            let chosen = self.beta_sel.filter(|&k| k < count);
+            let mut sel_d = chosen.map(|k| count - 1 - k).or((count > 0).then_some(0));
+            let shown_before = sel_d;
+            if let Some((from, to)) = reorder_box(
+                ui,
+                "terrain_filters_box",
+                &rows,
+                &mut sel_d,
+                "Drag a filter up or down to change the order: they are applied from the bottom of the list up, so a filter works on the result of the ones below it. The number is its step. Click one to show its settings below",
+            ) {
+                let f = self.terrain.beta.remove(count - 1 - from);
+                self.terrain.beta.insert(count - 1 - to, f);
+                sel_d = Some(to);
+                redo = true;
+            }
+            if chosen.is_some() || sel_d != shown_before {
+                self.beta_sel = sel_d.map(|d| count - 1 - d);
+            }
+            let mut action: Option<(usize, i32)> = None;
+            if let Some(i) = sel_d.map(|d| count - 1 - d) {
                 let f = &mut self.terrain.beta[i];
                 let [pa, pb] = f.kind.params();
                 egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(6.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        redo |= ui.checkbox(&mut f.on, RichText::new(format!("{}. {}", i + 1, f.kind.label())).strong()).on_hover_text(f.kind.about()).changed();
+                        let step = match (i, count) {
+                            (0, 1) => "the only step".to_string(),
+                            (0, _) => "applied first".to_string(),
+                            (k, c) if k + 1 == c => "applied last".to_string(),
+                            (k, _) => format!("step {}", k + 1),
+                        };
+                        redo |= ui.checkbox(&mut f.on, RichText::new(format!("{}. {} ({step})", i + 1, f.kind.label())).strong()).on_hover_text(f.kind.about()).changed();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Remove").on_hover_text("Remove this filter").clicked() {
                                 action = Some((i, 0));
                             }
-                            if i + 1 < count && ui.small_button("Down").on_hover_text("Move down: run it later").clicked() {
-                                action = Some((i, 1));
-                            }
-                            if i > 0 && ui.small_button("Up").on_hover_text("Move up: run it earlier").clicked() {
+                            // the box shows the top of the stack first: Up = applied later, over more of the others
+                            if i > 0 && ui.small_button("Down").on_hover_text("Move down the list: applied earlier, under the filter that was below it").clicked() {
                                 action = Some((i, -1));
+                            }
+                            if i + 1 < count && ui.small_button("Up").on_hover_text("Move up the list: applied later, over the filter that was above it").clicked() {
+                                action = Some((i, 1));
                             }
                         });
                     });
@@ -863,9 +904,16 @@ impl JApp {
                 match d {
                     0 => {
                         self.terrain.beta.remove(i);
+                        self.beta_sel = if self.terrain.beta.is_empty() { None } else { Some(i.min(self.terrain.beta.len() - 1)) };
                     }
-                    1 => self.terrain.beta.swap(i, i + 1),
-                    _ => self.terrain.beta.swap(i, i - 1),
+                    1 => {
+                        self.terrain.beta.swap(i, i + 1);
+                        self.beta_sel = Some(i + 1);
+                    }
+                    _ => {
+                        self.terrain.beta.swap(i, i - 1);
+                        self.beta_sel = Some(i - 1);
+                    }
                 }
                 redo = true;
             }
@@ -2183,7 +2231,9 @@ impl JApp {
 
         self.terrain_beta_controls(ui);
 
-        egui::CollapsingHeader::new(self.hdr("Surface colour")).default_open(false).show(ui, |ui| {
+        // (JT_OPEN=colours opens it, scrolled to the colour layers, for automatic checks)
+        let colours_check = self.shot.is_some() && std::env::var("JT_OPEN").as_deref() == Ok("colours");
+        egui::CollapsingHeader::new(self.hdr("Surface colour")).default_open(false).open(colours_check.then_some(true)).show(ui, |ui| {
             reset_button(ui, &mut self.reset_ask, "Surface colour");
             ui.horizontal(|ui| {
                 ui.radio_value(&mut self.map.surface, Surface::Sphere, "Slope colours").on_hover_text(tip("Slope colours"));
@@ -4046,14 +4096,19 @@ impl JApp {
     /// Colour layers (Surface colour): colours laid over the landscape by altitude and slope,
     /// each limit with a fuzzy zone, broken up by fractal noise.
     fn colour_layer_controls(&mut self, ui: &mut egui::Ui, lo: f32, hi: f32) {
+        let colours_check = self.shot.is_some() && std::env::var("JT_OPEN").as_deref() == Ok("colours");
+        if colours_check {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         egui::CollapsingHeader::new(RichText::new("Colour layers (altitude, slope, breakup)").strong())
             .id_salt("colour_layers")
             .default_open(!self.map.colour_layers.is_empty())
+            .open(colours_check.then_some(true))
             .show(ui, |ui| {
                 ui.small("Colours laid over the surface colour where the height and slope allow, with soft edges and natural patchiness.")
                     .on_hover_text("Layers are painted from the bottom of the list up, so a layer covers the ones listed below it");
                 ui.small(RichText::new("The top of the list is on top: a new layer goes above the others.").color(Color32::from_rgb(90, 110, 130)))
-                    .on_hover_text("Layers are painted from the bottom of the list up, so each layer covers the ones listed below it. A new layer (or a copy) appears at the top, over the rest. Drag a folded layer by its name, or use Up and Down, to change the order.");
+                    .on_hover_text("Layers are painted from the bottom of the list up, so each layer covers the ones listed below it. A new layer (or a copy) appears at the top, over the rest. Drag layers in the box, or use Up and Down, to change the order; click one to show its settings.");
                 let span = (hi - lo).abs().max(1.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Add layer").on_hover_text("A new layer covering everywhere; then limit it by altitude and slope. It goes at the top of the list, painted over the layers below it.").clicked() {
@@ -4067,12 +4122,15 @@ impl JApp {
                             seed: n * 17 + 1,
                             ..Default::default()
                         });
+                        self.colour_sel = Some(self.map.colour_layers.len() - 1);
                     }
                     if ui.button("Example: grass, rock, snow").on_hover_text("Add three layers to start from: grass on gentle ground, rock on steep slopes, snow high up").clicked() {
                         self.map.colour_layers.extend(crate::layers::example_stack(lo, hi));
+                        self.colour_sel = Some(self.map.colour_layers.len() - 1);
                     }
                     if ui.button("Example: forest").on_hover_text("A patchy dark-green layer on the lower, gentler ground, raised into a lumpy canopy so it reads as woodland from a distance").clicked() {
                         self.map.colour_layers.push(crate::layers::example_forest(lo, hi));
+                        self.colour_sel = Some(self.map.colour_layers.len() - 1);
                     }
                     if !self.map.colour_layers.is_empty() && ui.button("Remove all").clicked() {
                         self.map.colour_layers.clear();
@@ -4083,39 +4141,36 @@ impl JApp {
                 }
                 let n = self.map.colour_layers.len();
                 let mut action: Option<(usize, i32)> = None;
-                // drag and drop: (layer dragged, layer it was dropped on)
-                let mut moved: Option<(usize, usize)> = None;
+
                 let (mut paint_start, mut remove_paint, mut paint_saved): (Option<usize>, Option<usize>, Option<usize>) = (None, None, None);
                 let fz_speed = (span / 300.0).max(0.01);
                 let (base_w, base_h) = (self.hm_base.w, self.hm_base.h);
-                if n > 1 {
-                    ui.small("To move a layer, fold it (click its arrow), then drag it by its name onto another layer.");
+                // the layers, top of the stack first: drag to reorder, click one to show its settings
+                let rows: Vec<(String, bool)> = (0..n).rev().map(|k| (self.map.colour_layers[k].name.clone(), self.map.colour_layers[k].enabled)).collect();
+                // (until one is chosen, the top layer's settings show)
+                let chosen = self.colour_sel.filter(|&k| k < n);
+                let mut sel_d = chosen.map(|k| n - 1 - k).or((n > 0).then_some(0));
+                let shown_before = sel_d;
+                if let Some((from, to)) = reorder_box(
+                    ui,
+                    "colour_layers_box",
+                    &rows,
+                    &mut sel_d,
+                    "Drag a layer up or down to change the order (the top of the list is painted on top); click one to show its settings below",
+                ) {
+                    let l = self.map.colour_layers.remove(n - 1 - from);
+                    self.map.colour_layers.insert(n - 1 - to, l);
+                    self.paint_layer = None;
+                    sel_d = Some(to);
                 }
-                // shown top of the stack first: the last layer (painted last, on top) heads the list
-                for i in (0..n).rev() {
-                    let l = &mut self.map.colour_layers[i];
-                    let title = if l.enabled { l.name.clone() } else { format!("{} (hidden)", l.name) };
+                if chosen.is_some() || sel_d != shown_before {
+                    self.colour_sel = sel_d.map(|d| n - 1 - d);
+                }
+                if let Some(i) = sel_d.map(|d| n - 1 - d) {
                     let painting_this = self.paint_layer == Some(i);
-                    // a folded layer is dragged by its name; an open one isn't draggable, so its
-                    // sliders can be used without moving it by accident
-                    let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("colour_layer", i)), i + 1 == n);
-                    let open = state.is_open();
-                    let (_, header, body) = state
-                        .show_header(ui, |ui| {
-                            if open {
-                                ui.label(RichText::new(&title).strong());
-                            } else {
-                                ui.dnd_drag_source(egui::Id::new(("colour_layer_drag", i)), i, |ui| {
-                                    ui.label(RichText::new(format!("=  {title}")).strong());
-                                })
-                                .response
-                                .on_hover_text("Drag onto another layer to move this one there");
-                            }
-                            if ui.small_button("Copy").on_hover_text("Make a copy of this layer, with all its settings (and painting), just above it").clicked() {
-                                action = Some((i, 2));
-                            }
-                        })
-                        .body(|ui| {
+                    let l = &mut self.map.colour_layers[i];
+                    ui.label(RichText::new(format!("{} (layer {} of {n}, from the top)", l.name, n - i)).strong());
+                    egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(6.0)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut l.enabled, "Show");
                             ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(110.0)).on_hover_text("The layer's name");
@@ -4128,6 +4183,9 @@ impl JApp {
                             }
                             if ui.small_button("Remove").clicked() {
                                 action = Some((i, 0));
+                            }
+                            if ui.small_button("Copy").on_hover_text("Make a copy of this layer, with all its settings (and painting), just above it").clicked() {
+                                action = Some((i, 2));
                             }
                         });
                         color_row(ui, "Colour", &mut l.color);
@@ -4282,26 +4340,6 @@ impl JApp {
                             }
                         }
                     });
-                    // dropping a dragged layer on this one moves it here
-                    let mut drop_resp = header.response.clone();
-                    if let Some(b) = &body {
-                        drop_resp = drop_resp.union(b.response.clone());
-                    }
-                    if let Some(src) = drop_resp.dnd_hover_payload::<usize>() {
-                        // where it will land: above this layer when coming from below, else under it
-                        let y = if *src < i { drop_resp.rect.top() } else { drop_resp.rect.bottom() };
-                        ui.painter().hline(drop_resp.rect.x_range(), y, egui::Stroke::new(2.0, Color32::from_rgb(255, 140, 0)));
-                    }
-                    if let Some(src) = drop_resp.dnd_release_payload::<usize>() {
-                        moved = Some((*src, i));
-                    }
-                }
-                if let Some((from, to)) = moved {
-                    if from != to && from < self.map.colour_layers.len() && to < self.map.colour_layers.len() {
-                        let l = self.map.colour_layers.remove(from);
-                        self.map.colour_layers.insert(to, l);
-                        self.paint_layer = None;
-                    }
                 }
                 if let Some(i) = paint_start {
                     if i == usize::MAX {
@@ -4338,6 +4376,8 @@ impl JApp {
                     match d {
                         0 => {
                             self.map.colour_layers.remove(i);
+                            // the one now in its place in the list (the next one down), if any
+                            self.colour_sel = if self.map.colour_layers.is_empty() { None } else { Some(i.saturating_sub(1).min(self.map.colour_layers.len() - 1)) };
                         }
                         2 if i < self.map.colour_layers.len() => {
                             let mut c = self.map.colour_layers[i].clone();
@@ -4352,9 +4392,16 @@ impl JApp {
                             }
                             self.map.colour_layers.insert(i + 1, c);
                             self.paint_layer = None;
+                            self.colour_sel = Some(i + 1);
                         }
-                        -1 if i > 0 => self.map.colour_layers.swap(i, i - 1),
-                        1 if i + 1 < self.map.colour_layers.len() => self.map.colour_layers.swap(i, i + 1),
+                        -1 if i > 0 => {
+                            self.map.colour_layers.swap(i, i - 1);
+                            self.colour_sel = Some(i - 1);
+                        }
+                        1 if i + 1 < self.map.colour_layers.len() => {
+                            self.map.colour_layers.swap(i, i + 1);
+                            self.colour_sel = Some(i + 1);
+                        }
                         _ => {}
                     }
                 }
@@ -4808,6 +4855,87 @@ pub(crate) fn limits_editor(ui: &mut egui::Ui, l: &mut crate::beta::Limits, alo:
         }
     });
     redo
+}
+
+/// What is being dragged in a layer box: (the box, the row).
+#[derive(Clone, Copy, PartialEq)]
+struct RowDrag(egui::Id, usize);
+
+/// A box listing layers (in the order shown, each with whether it is on): drag a row up or down
+/// to change the order; click a row to choose it (`selected`, an index into `rows`). Returns
+/// (from, to) when a row was dropped: the row at `from` now belongs at position `to`.
+fn reorder_box(ui: &mut egui::Ui, id_salt: &str, rows: &[(String, bool)], selected: &mut Option<usize>, tip: &str) -> Option<(usize, usize)> {
+    let box_id = ui.make_persistent_id(id_salt);
+    let mut result = None;
+    let frame = egui::Frame::none()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(1.0f32, Color32::from_gray(185)))
+        .inner_margin(egui::Margin::same(3.0))
+        .rounding(3.0);
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if rows.is_empty() {
+            ui.small("No layers yet.");
+            return;
+        }
+        let dragging = egui::DragAndDrop::payload::<RowDrag>(ui.ctx()).filter(|p| p.0 == box_id).map(|p| p.1);
+        let mut rects = Vec::with_capacity(rows.len());
+        for (i, (label, on)) in rows.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click_and_drag());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(tip);
+            if resp.clicked() {
+                *selected = Some(i);
+            }
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(ui.ctx(), RowDrag(box_id, i));
+                *selected = Some(i);
+            }
+            let chosen = *selected == Some(i);
+            let fill = if dragging == Some(i) {
+                Color32::from_rgb(255, 222, 180)
+            } else if chosen {
+                ui.visuals().selection.bg_fill
+            } else if resp.hovered() {
+                Color32::from_gray(228)
+            } else {
+                Color32::TRANSPARENT
+            };
+            let p = ui.painter();
+            p.rect_filled(rect, 2.0, fill);
+            let col = if chosen {
+                ui.visuals().selection.stroke.color
+            } else if *on {
+                ui.visuals().text_color()
+            } else {
+                Color32::from_gray(150)
+            };
+            let text = if *on { format!("☰   {label}") } else { format!("☰   {label}  (off)") };
+            p.text(rect.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), col);
+            rects.push(rect);
+        }
+        // while a row is dragged: a line where it would land, and the move when let go
+        if let Some(from) = dragging {
+            if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                let all = rects[0].union(*rects.last().unwrap());
+                if all.expand2(egui::vec2(0.0, 14.0)).contains(pos) {
+                    let to = rects.iter().position(|r| pos.y < r.center().y).unwrap_or(rects.len());
+                    let y = if to < rects.len() { rects[to].top() } else { rects[rects.len() - 1].bottom() };
+                    ui.painter().hline(all.x_range(), y, egui::Stroke::new(2.5f32, Color32::from_rgb(255, 140, 0)));
+                    if ui.input(|i| i.pointer.any_released()) {
+                        let to = if to > from { to - 1 } else { to };
+                        if to != from {
+                            result = Some((from, to));
+                        }
+                        *selected = Some(to);
+                        egui::DragAndDrop::clear_payload(ui.ctx());
+                    }
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+        }
+    });
+    let _ = shown;
+    result
 }
 
 /// A small "Defaults" button at the top of a panel section; asks before resetting.
