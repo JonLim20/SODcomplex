@@ -1,0 +1,4 @@
+# The browser version: `trunk serve` to try it locally, `trunk build --release` for the site.
+[build]
+target = "index.html"
+dist = "dist"

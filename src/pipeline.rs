@@ -622,14 +622,28 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
 // ------------------------------------------------------------------ worker
 
 /// A background thread that always works on the most recent job only.
+///
+/// In the browser (one thread for now) the job runs on the next frame instead, inside
+/// `try_recv`, so the "working" state still shows for a frame before the page waits for it.
 pub struct Worker<J: Send + 'static, R: Send + 'static> {
     slot: Arc<(Mutex<Option<J>>, Condvar)>,
     rx: Receiver<R>,
     busy: Arc<AtomicBool>,
     pub stage: Arc<Mutex<String>>,
+    #[cfg(target_arch = "wasm32")]
+    run: Mutex<(Box<dyn FnMut(J, &dyn Fn(&str)) -> R + Send>, std::sync::mpsc::Sender<R>)>,
+    #[cfg(target_arch = "wasm32")]
+    ctx: eframe::egui::Context,
 }
 
 impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(ctx: eframe::egui::Context, f: impl FnMut(J, &dyn Fn(&str)) -> R + Send + 'static) -> Self {
+        let (tx, rx) = channel();
+        let slot: Arc<(Mutex<Option<J>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
+        Worker { slot, rx, busy: Arc::new(AtomicBool::new(false)), stage: Arc::new(Mutex::new(String::new())), run: Mutex::new((Box::new(f), tx)), ctx }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(ctx: eframe::egui::Context, mut f: impl FnMut(J, &dyn Fn(&str)) -> R + Send + 'static) -> Self {
         let slot: Arc<(Mutex<Option<J>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
         let (tx, rx) = channel();
@@ -669,8 +683,22 @@ impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
         *m.lock().unwrap() = Some(j);
         self.busy.store(true, Ordering::SeqCst);
         cv.notify_one();
+        #[cfg(target_arch = "wasm32")]
+        self.ctx.request_repaint();
     }
     pub fn try_recv(&self) -> Option<R> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let job = self.slot.0.lock().unwrap().take();
+            if let Some(job) = job {
+                let mut run = self.run.lock().unwrap();
+                let (f, tx) = &mut *run;
+                let r = f(job, &|_: &str| {});
+                let _ = tx.send(r);
+                self.busy.store(false, Ordering::SeqCst);
+                self.ctx.request_repaint();
+            }
+        }
         let mut last = None;
         while let Ok(r) = self.rx.try_recv() {
             last = Some(r);

@@ -11,7 +11,7 @@ pub fn save_png(img: &Img, path: &Path) -> Result<(), String> {
     for (i, p) in img.data.iter().enumerate() {
         b[i * 4 + 3] = crate::grid::to_u8(p[3]);
     }
-    image::save_buffer(path, &b, img.w as u32, img.h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string())
+    crate::vfs::save_image_buffer(path, &b, img.w as u32, img.h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string())
 }
 
 /// Save a PNG that records its print resolution (dots per inch) in the file, so print and
@@ -21,7 +21,7 @@ pub fn save_png_dpi(img: &Img, path: &Path, dpi: f32) -> Result<(), String> {
     for (i, p) in img.data.iter().enumerate() {
         b[i * 4 + 3] = crate::grid::to_u8(p[3]);
     }
-    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let f = crate::vfs::File::create(path).map_err(|e| e.to_string())?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.w as u32, img.h as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
@@ -41,12 +41,15 @@ pub fn open_in_viewer(path: &Path) {
     let r = std::process::Command::new("open").arg(&p).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(&p).spawn();
+    // the browser already shows the download
+    #[cfg(target_arch = "wasm32")]
+    let r: Result<(), ()> = Ok(());
     let _ = r;
 }
 
 /// The elevation matrix as comma-separated numbers (missing cells written as NA, like R).
 pub fn save_csv(hm: &Grid, path: &Path) -> Result<(), String> {
-    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let f = crate::vfs::File::create(path).map_err(|e| e.to_string())?;
     let mut o = std::io::BufWriter::new(f);
     for y in 0..hm.h {
         let row: Vec<String> = (0..hm.w)
@@ -83,14 +86,14 @@ pub fn save_obj(hm: &Grid, tex: &Img, zscale: f32, base_depth: f32, path: &Path)
     let png = dir.join(format!("{stem}.png"));
     let mtl = dir.join(format!("{stem}.mtl"));
     save_png(tex, &png)?;
-    std::fs::write(&mtl, format!("newmtl terrain\nKa 1 1 1\nKd 1 1 1\nillum 1\nmap_Kd {stem}.png\n\nnewmtl base\nKd 0.2 0.2 0.2\n")).map_err(|e| e.to_string())?;
+    crate::vfs::write(&mtl, format!("newmtl terrain\nKa 1 1 1\nKd 1 1 1\nillum 1\nmap_Kd {stem}.png\n\nnewmtl base\nKd 0.2 0.2 0.2\n")).map_err(|e| e.to_string())?;
     let st = step_for(hm, 1024);
     let xs = axis(hm.w, st);
     let ys = axis(hm.h, st);
     let nx = xs.len();
     let ox = (hm.w - 1) as f32 / 2.0;
     let oy = (hm.h - 1) as f32 / 2.0;
-    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let f = crate::vfs::File::create(path).map_err(|e| e.to_string())?;
     let mut o = std::io::BufWriter::new(f);
     let e = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
     e(writeln!(o, "# SODcomplex terrain\nmtllib {stem}.mtl\no terrain"))?;
@@ -165,7 +168,7 @@ pub fn save_stl(hm: &Grid, zscale: f32, base_depth: f32, width_mm: f32, path: &P
         wall(p(xs[0], ys[j]), p(xs[0], ys[j + 1]));
         wall(p(xs[nx - 1], ys[j + 1]), p(xs[nx - 1], ys[j]));
     }
-    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let f = crate::vfs::File::create(path).map_err(|e| e.to_string())?;
     let mut o = std::io::BufWriter::new(f);
     let mut header = [0u8; 80];
     let name = b"SODcomplex model STL";

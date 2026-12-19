@@ -41,7 +41,7 @@ impl JApp {
 
     /// Vector layers → New point layer…: choose the file, then start adding points.
     pub(super) fn new_point_layer(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter("GeoJSON points", &["geojson"]).set_file_name("my_points.geojson").save_file() else { return };
+        let Some(p) = crate::dialog::FileDialog::new().add_filter("GeoJSON points", &["geojson"]).set_file_name("my_points.geojson").save_file() else { return };
         self.start_point_layer(p);
     }
 
