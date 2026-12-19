@@ -6,6 +6,7 @@
 mod app;
 mod beta;
 mod clouds;
+mod credits;
 mod detail;
 mod dialog;
 mod export;

@@ -1241,6 +1241,7 @@ impl<'a> Interp<'a> {
             "load_heightmap" | "raster_to_matrix" => {
                 let p = a.text("path", "")?;
                 let l = crate::terrain::load(std::path::Path::new(&p))?;
+                crate::credits::note_file(std::path::Path::new(&p), crate::credits::Role::Elevation);
                 self.last_cell = l.suggested_zscale;
                 self.last_geo = l.geo.clone();
                 // vector overlays made after this line up with this file
@@ -1323,6 +1324,7 @@ impl<'a> Interp<'a> {
                     let (g, geo, cell) = match (&path, &sample) {
                         (Some(p), _) => {
                             let l = crate::terrain::load(std::path::Path::new(p))?;
+                            crate::credits::note_file(std::path::Path::new(p), crate::credits::Role::Elevation);
                             self.out.log.push((format!("Loaded {} ({} x {}). {}", l.name, l.grid.w, l.grid.h, l.info), false));
                             (l.grid, l.geo, l.suggested_zscale)
                         }
@@ -1621,6 +1623,7 @@ impl<'a> Interp<'a> {
                 }
                 let hm = self.heightmap_arg(a, "generate_raster_overlay")?;
                 let r = crate::raster::load(std::path::Path::new(&path)).map_err(|e| format!("generate_raster_overlay(): {e}"))?;
+                crate::credits::note_file(std::path::Path::new(&path), crate::credits::Role::Imagery);
                 let mut st = crate::raster::RasterStyle::for_raster(&r);
                 st.palette = a.text("palette", &st.palette)?;
                 if let Some(rg) = a.nums("range")? {
@@ -2002,6 +2005,9 @@ impl<'a> Interp<'a> {
                 let f = a.text("filename", "map.png")?;
                 crate::export::save_png(&img, std::path::Path::new(&f))?;
                 self.out.log.push((format!("Saved {f}"), false));
+                if let Some(c) = crate::credits::after_export(std::path::Path::new(&f), false) {
+                    self.out.log.push((c, false));
+                }
                 self.out.effects.push(Effect::OpenFile(f));
                 Ok(Value::Null)
             }

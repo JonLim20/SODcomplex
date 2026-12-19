@@ -567,6 +567,13 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
         .replace("%%BG%%", &hex(bg))
         .replace("%%META%%", &meta)
         .replace("%%DATA%%", &b64(&packed));
+    // the data's credit goes on the page itself, under "Made with SODcomplex"
+    let credit = crate::credits::lines();
+    let page = if credit.is_empty() {
+        page
+    } else {
+        page.replacen("<div class=\"credit\">Made with SODcomplex</div>", &format!("<div class=\"credit\">Made with SODcomplex<br>Data: {}</div>", html_escape(&credit.join("; "))), 1)
+    };
     Ok(page)
 }
 
