@@ -591,7 +591,7 @@ impl JApp {
                                         }
                                     })
                                     .response
-                                    .on_hover_text("MP4 is made with R's av package; GIF and PNG frames need nothing extra");
+                                    .on_hover_text("MP4 (H.264) plays almost anywhere and stays small; GIFs are limited to 800 px wide and 256 colours");
                             });
                             ui.add(egui::Slider::new(&mut self.movie_frames, 4..=3600).logarithmic(true).text("Frames"))
                                 .on_hover_text("Number of pictures for the whole animation (360 = 12 s at 30 fps)");

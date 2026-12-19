@@ -223,7 +223,7 @@ save:
 | 2D map as PNG | the map picture at full resolution, with a DPI chunk (`export::save_png_dpi`) |
 | 3D snapshot | `render3d::render_with_depth` at the chosen width; title, overlay and vignette (`hq::apply_extras`); optional depth of field (`hq::apply_dof`) |
 | High-quality render | `hq::render_highquality` on a thread: ray-traced sun and sky light over the model and a lit ground (RENDERING.md) |
-| Turntable | frames rendered around the model, saved as GIF (`hq::save_gif`), PNG frames, or MP4 through R's `av` package (`hq::save_mp4_with_r`) |
+| Turntable | frames rendered around the model, saved as GIF (`hq::save_gif`), PNG frames, or MP4 (H.264, encoded in the program: `mp4::Mp4Writer`) |
 | Export as HTML | `export_html::build_html`: one self-contained web page (RENDERING.md §8, DATA_AND_FORMATS.md) |
 | OBJ / STL | `export::save_obj` (mesh + MTL + PNG texture), `export::save_stl` (closed solid at a print width in mm) |
 

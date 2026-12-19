@@ -305,7 +305,9 @@ Picture extras:
   focus, and bright spots bloom into bokeh discs.
 - `apply_extras`: a title (any installed font), an overlay picture and a vignette.
 - `save_gif`: an animated GIF.
-- `save_mp4_with_r`: writes PNG frames and calls R's `av` package to encode an MP4.
+- MP4 turntables: `mp4.rs` (`Mp4Writer`) turns each frame into 4:2:0 YUV (BT.709), encodes it
+  as H.264 with the pure-Rust `rusty_h264-encoder` crate (constant quality, a keyframe every
+  2 seconds) and writes the .mp4 itself, with the index at the front so it plays while loading.
 
 ## 9. The HTML viewer (export_html.rs + viewer.html)
 

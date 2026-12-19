@@ -608,53 +608,6 @@ pub fn save_gif(frames: &[Img], path: &Path, fps: f32) -> Result<(), String> {
     Ok(())
 }
 
-/// Find R's Rscript (on the PATH or in the usual install folder).
-pub fn find_rscript() -> Option<std::path::PathBuf> {
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path) {
-            for n in ["Rscript.exe", "Rscript"] {
-                let p = dir.join(n);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    for root in ["C:/Program Files/R", "C:/Program Files (x86)/R"] {
-        if let Ok(rd) = crate::vfs::read_dir(root) {
-            let mut v: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path().join("bin").join("Rscript.exe")).filter(|p| p.exists()).collect();
-            v.sort();
-            if let Some(p) = v.pop() {
-                return Some(p);
-            }
-        }
-    }
-    for p in ["/usr/local/bin/Rscript", "/usr/bin/Rscript", "/opt/homebrew/bin/Rscript", "/Library/Frameworks/R.framework/Resources/bin/Rscript"] {
-        if Path::new(p).exists() {
-            return Some(p.into());
-        }
-    }
-    None
-}
-
-/// Encode numbered PNG frames in `dir` to an MP4 with R's av package (what rayshader's
-/// render_movie uses).
-pub fn save_mp4_with_r(dir: &Path, out: &Path, fps: f32) -> Result<(), String> {
-    let rs = find_rscript().ok_or("MP4 needs R with the 'av' package. R was not found; save as GIF or frames instead.")?;
-    let d = dir.display().to_string().replace('\\', "/");
-    let o = out.display().to_string().replace('\\', "/");
-    let code = format!(
-        "if (!requireNamespace('av', quietly = TRUE)) quit(status = 3); f <- list.files('{d}', pattern = '[.]png$', full.names = TRUE); av::av_encode_video(sort(f), output = '{o}', framerate = {fps}, verbose = FALSE)"
-    );
-    let st = std::process::Command::new(rs).arg("-e").arg(code).output().map_err(|e| e.to_string())?;
-    if st.status.code() == Some(3) {
-        return Err("R's 'av' package is not installed. In R run install.packages('av'), or save as GIF instead.".into());
-    }
-    if !st.status.success() || !out.exists() {
-        return Err(format!("R could not write the video: {}", String::from_utf8_lossy(&st.stderr).lines().last().unwrap_or("")));
-    }
-    Ok(())
-}
 #[cfg(test)]
 mod tests {
 
