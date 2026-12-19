@@ -2271,7 +2271,7 @@ impl JApp {
             }
             if ui
                 .checkbox(&mut self.swap, "Swap rows and columns (R matrix layout)")
-                .on_hover_text("Tick for a matrix saved from R, whose rows run west to east. Same as t(hm) in code.")
+                .on_hover_text("Tick for a matrix saved from R, whose rows run west to east.")
                 .changed()
             {
                 self.rederive();
