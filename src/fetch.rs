@@ -10,7 +10,9 @@
 //!   USGS National Map orthoimagery (US public domain);
 //! - place search: OpenStreetMap's Nominatim.
 //! Tiles are fetched with Windows' own curl (no extra libraries), kept in a cache folder, and
-//! decoded with the image library the program already uses.
+//! decoded with the image library the program already uses. In the browser the page fetches
+//! them first (`wanted`, then `web::fetch_all`) into the in-memory cache, and the same steps
+//! then run over what arrived.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -216,7 +218,13 @@ pub fn tile_path(src: Source, z: u32, x: u32, y: u32) -> PathBuf {
     cache_dir().join(src.key()).join(z.to_string()).join(x.to_string()).join(format!("{y}.tile"))
 }
 
+/// Whether a file is there and not empty (`Path::exists` can't see the browser's files).
+pub fn have(p: &Path) -> bool {
+    crate::vfs::metadata(p).map(|m| m.len() > 0).unwrap_or(false)
+}
+
 /// Windows' own curl, without a console window flashing up.
+#[cfg(not(target_arch = "wasm32"))]
 fn curl() -> std::process::Command {
     let mut c = std::process::Command::new("curl.exe");
     #[cfg(windows)]
@@ -230,6 +238,14 @@ fn curl() -> std::process::Command {
 
 /// Fetch one address to a file (true when it arrived).
 pub fn fetch_one(url: &str, out: &Path) -> bool {
+    // in the browser the page has fetched everything beforehand (see `wanted`)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = url;
+        return have(out);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     if let Some(d) = out.parent() {
         let _ = crate::vfs::create_dir_all(d);
     }
@@ -247,16 +263,25 @@ pub fn fetch_one(url: &str, out: &Path) -> bool {
         let _ = crate::vfs::remove_file(&part);
         false
     }
+    }
 }
 
 /// Fetch many tiles into the cache, eight at a time, skipping ones already there. `done` counts
 /// tiles finished (arrived or not). Returns how many could not be had.
 pub fn fetch_tiles(src: Source, tiles: &[(u32, u32, u32)], done: &AtomicUsize, cancel: &AtomicBool) -> usize {
-    let todo: Vec<(u32, u32, u32)> = tiles.iter().copied().filter(|&(z, x, y)| !tile_path(src, z, x, y).exists()).collect();
+    let todo: Vec<(u32, u32, u32)> = tiles.iter().copied().filter(|&(z, x, y)| !have(&tile_path(src, z, x, y))).collect();
     done.fetch_add(tiles.len() - todo.len(), Ordering::Relaxed);
     if todo.is_empty() {
         return 0;
     }
+    // in the browser, tiles not fetched by the page beforehand could not be had
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = cancel;
+        done.fetch_add(todo.len(), Ordering::Relaxed);
+        return todo.len();
+    }
+    #[allow(unreachable_code)]
     let failed = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
@@ -281,8 +306,12 @@ pub fn fetch_tiles(src: Source, tiles: &[(u32, u32, u32)], done: &AtomicUsize, c
 
 /// A cached tile as 256 x 256 RGBA.
 pub fn read_tile(src: Source, z: u32, x: u32, y: u32) -> Option<Vec<u8>> {
-    let bytes = crate::vfs::read(tile_path(src, z, x, y)).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    decode_tile(&crate::vfs::read(tile_path(src, z, x, y)).ok()?)
+}
+
+/// A tile's file (PNG or JPEG) as 256 x 256 RGBA.
+pub fn decode_tile(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let img = if img.width() != 256 || img.height() != 256 { image::imageops::resize(&img, 256, 256, image::imageops::FilterType::Triangle) } else { img };
     Some(img.into_raw())
 }
@@ -382,9 +411,30 @@ fn load_tiles(src: Source, list: &[(u32, u32, u32)]) -> std::collections::HashMa
     list.par_iter().filter_map(|&(z, x, y)| read_tile(src, z, x, y).map(|t| ((x, y), t))).collect()
 }
 
+fn dem_zoom(sq: &Square) -> u32 {
+    zoom_for(sq, sq.dem_res, 8, Source::Terrarium.max_zoom(), 420)
+}
+
+fn img_zoom(sq: &Square, src: Source) -> u32 {
+    zoom_for(sq, sq.img_res, 8, src.max_zoom(), 700)
+}
+
+/// What a download needs fetched and not yet in the cache: (address, second address, file).
+/// The browser version fetches these first, then runs the download over them.
+pub fn wanted(job: &Job) -> Vec<(String, Option<String>, PathBuf)> {
+    let tiles = |src: Source, z: u32, sq: &Square| -> Vec<(String, Option<String>, PathBuf)> {
+        tiles_for(sq, z).into_iter().map(|(z, x, y)| (src.url(z, x, y), src.fallback_url(z, x, y), tile_path(src, z, x, y))).filter(|t| !have(&t.2)).collect()
+    };
+    match job {
+        Job::Elevation { sq, src: Source::Gmrt, .. } => vec![(gmrt_url(sq), None, gmrt_tmp(sq))],
+        Job::Elevation { sq, .. } => tiles(Source::Terrarium, dem_zoom(sq), sq),
+        Job::Imagery { sq, src, .. } => tiles(*src, img_zoom(sq, *src), sq),
+    }
+}
+
 /// Elevation for the square: `dem_cells`² heights in metres (row 0 north), from AWS terrain tiles.
 pub fn fetch_elevation(sq: &Square, prog: &Progress, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
-    let z = zoom_for(sq, sq.dem_res, 8, Source::Terrarium.max_zoom(), 420);
+    let z = dem_zoom(sq);
     let list = tiles_for(sq, z);
     prog.total.store(list.len(), Ordering::Relaxed);
     *prog.stage.lock().unwrap() = format!("Fetching elevation tiles (zoom {z})");
@@ -432,13 +482,20 @@ pub fn gmrt_url(sq: &Square) -> String {
     )
 }
 
+fn gmrt_tmp(sq: &Square) -> PathBuf {
+    crate::vfs::temp_dir().join(format!("sodcomplex_gmrt_{}_{}.tif", crate::vfs::pid(), sq.slug()))
+}
+
 /// Elevation for the square from GMRT: heights (row 0 north) on the `gmrt_grid` layout.
 pub fn fetch_gmrt(sq: &Square, prog: &Progress, cancel: &AtomicBool) -> Result<(Vec<f32>, usize, f64), String> {
     use rayon::prelude::*;
     let (cells, res) = gmrt_grid(sq);
     prog.total.store(2, Ordering::Relaxed);
     *prog.stage.lock().unwrap() = format!("Fetching GMRT for {:.0} km (large squares take a minute)", sq.km);
-    let tmp = crate::vfs::temp_dir().join(format!("sodcomplex_gmrt_{}_{}.tif", crate::vfs::pid(), sq.slug()));
+    let tmp = gmrt_tmp(sq);
+    #[cfg(target_arch = "wasm32")]
+    let ok = have(&tmp);
+    #[cfg(not(target_arch = "wasm32"))]
     let ok = curl()
         .args(["-s", "-f", "-L", "--connect-timeout", "20", "--max-time", "600", "-A", USER_AGENT, "-o"])
         .arg(&tmp)
@@ -485,7 +542,7 @@ pub fn fetch_gmrt(sq: &Square, prog: &Progress, cancel: &AtomicBool) -> Result<(
 
 /// Imagery for the square: `img_px`² RGB pixels (row 0 north).
 pub fn fetch_imagery(sq: &Square, src: Source, prog: &Progress, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
-    let z = zoom_for(sq, sq.img_res, 8, src.max_zoom(), 700);
+    let z = img_zoom(sq, src);
     let list = tiles_for(sq, z);
     prog.total.store(list.len(), Ordering::Relaxed);
     *prog.stage.lock().unwrap() = format!("Fetching {} tiles (zoom {z})", src.about().0);
@@ -504,11 +561,32 @@ pub fn fetch_imagery(sq: &Square, src: Source, prog: &Progress, cancel: &AtomicB
 
 /// Look a place up by name (or "lat, lon"): up to six (name, latitude, longitude).
 pub fn find_place(q: &str) -> Result<Vec<(String, f64, f64)>, String> {
+    if let Some(p) = lat_lon_typed(q) {
+        return Ok(vec![p]);
+    }
+    let out = crate::vfs::temp_dir().join(format!("sodcomplex_search_{}.json", crate::vfs::pid()));
+    if !fetch_one(&place_url(q), &out) {
+        return Err(SEARCH_FAILED.into());
+    }
+    let text = crate::vfs::read_to_string(&out).unwrap_or_default();
+    let _ = crate::vfs::remove_file(&out);
+    Ok(crate::vector::place_results(&text))
+}
+
+pub const SEARCH_FAILED: &str = "The place search couldn't be reached. Type a latitude and longitude instead (e.g. -15.744, 29.199).";
+
+/// A typed "lat, lon" as a search result.
+pub fn lat_lon_typed(q: &str) -> Option<(String, f64, f64)> {
     let q = q.trim();
     let nums: Vec<f64> = q.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
     if nums.len() == 2 && q.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|s| !s.is_empty()).count() == 2 && nums[0].abs() <= 85.0 && nums[1].abs() <= 180.0 {
-        return Ok(vec![(format!("{:.4}, {:.4}", nums[0], nums[1]), nums[0], nums[1])]);
+        return Some((format!("{:.4}, {:.4}", nums[0], nums[1]), nums[0], nums[1]));
     }
+    None
+}
+
+/// The place search's address (OpenStreetMap's Nominatim).
+pub fn place_url(q: &str) -> String {
     let enc: String = q
         .bytes()
         .map(|b| match b {
@@ -517,13 +595,7 @@ pub fn find_place(q: &str) -> Result<Vec<(String, f64, f64)>, String> {
             _ => format!("%{b:02X}"),
         })
         .collect();
-    let out = crate::vfs::temp_dir().join(format!("sodcomplex_search_{}.json", crate::vfs::pid()));
-    if !fetch_one(&format!("https://nominatim.openstreetmap.org/search?format=json&limit=6&q={enc}"), &out) {
-        return Err("The place search couldn't be reached. Type a latitude and longitude instead (e.g. -15.744, 29.199).".into());
-    }
-    let text = crate::vfs::read_to_string(&out).unwrap_or_default();
-    let _ = crate::vfs::remove_file(&out);
-    Ok(crate::vector::place_results(&text))
+    format!("https://nominatim.openstreetmap.org/search?format=json&limit=6&q={enc}")
 }
 
 // ------------------------------------------------------------------ GeoTIFF
@@ -761,11 +833,33 @@ pub fn start(job: Job, open: bool, ctx: eframe::egui::Context) -> Running {
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel();
     let (p2, c2) = (prog.clone(), cancel.clone());
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let r = run(&job, &p2, &c2);
         let _ = tx.send(r);
         ctx.request_repaint();
     });
+    // in the browser: the page fetches what is needed, then the rest runs in the background (the
+    // window checks on it every few frames while it runs)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        let want = wanted(&job);
+        prog.total.store(want.len(), Ordering::Relaxed);
+        *crate::threads::PLock::plock(&prog.stage) = match &job {
+            Job::Elevation { src: Source::Gmrt, sq, .. } => format!("Fetching GMRT for {:.0} km (large squares take a minute)", sq.km),
+            Job::Elevation { .. } => format!("Fetching {} elevation tiles", want.len()),
+            Job::Imagery { src, .. } => format!("Fetching {} {} tiles", want.len(), src.about().0),
+        };
+        let p3 = prog.clone();
+        crate::web::fetch_all(want, prog.clone(), cancel.clone(), move || {
+            p3.done.store(0, Ordering::Relaxed);
+            crate::vfs::spawn(move || {
+                let r = run(&job, &p2, &c2);
+                let _ = tx.send(r);
+            });
+        });
+    }
     Running { what: if elevation { "elevation" } else { "imagery" }, prog, cancel, rx, open, elevation }
 }
 

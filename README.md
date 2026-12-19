@@ -25,8 +25,8 @@ models, the script interpreter and the WebGL viewer of Export as HTML are all it
 ## Use it
 
 - **In your browser:** <https://jonlim20.github.io/SODcomplex/> (nothing to install; the
-  first visit downloads about 10 MB). Get data and MP4 films are in the Windows version only,
-  for now.
+  first visit downloads about 10 MB). Get data works there too (the browser fetches the
+  tiles itself); MP4 films are in the Windows version only, for now.
 - **On Windows:** download `SODcomplex.exe` from the
   [Releases](https://github.com/JonLim20/SODcomplex/releases) page and run it. It works
   offline.
