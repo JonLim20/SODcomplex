@@ -1,10 +1,8 @@
 # Builds and tests SODcomplex on every push and pull request.
 # - windows: runs the unit tests and builds the release .exe, kept as a downloadable
 #   artifact on the run's page for 30 days.
-# - web: checks that the code compiles for the browser (wasm32). Until the web version
-#   is finished, compile errors don't fail the job: it stays green and writes the
-#   error count to the run summary and as a warning. Set WASM_MUST_PASS to "true" once
-#   the port compiles, so a regression fails CI.
+# - web: checks that the code compiles for the browser (wasm32); with WASM_MUST_PASS
+#   "true" a compile error fails the job. (The site itself is built by pages.yml.)
 name: CI
 
 on:
@@ -51,7 +49,7 @@ jobs:
     name: Web (wasm32) compile check
     runs-on: ubuntu-latest
     env:
-      WASM_MUST_PASS: "false"
+      WASM_MUST_PASS: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
