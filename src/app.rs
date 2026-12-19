@@ -706,6 +706,7 @@ impl JApp {
             "Raster" => self.load_raster(&first),
             "Picture on the sides" => self.load_base_picture(&first),
             "Picture on top" => self.extras.overlay_path = Some(first.display().to_string()),
+            "New point layer" => self.start_point_layer(first),
             "Vector data" => {
                 for p in &paths {
                     self.add_vector_file(p);
@@ -2884,6 +2885,8 @@ impl JApp {
                         .on_hover_text("How much of the edge the bar covers: 1 = the whole side");
                     ui.add(egui::Slider::new(&mut v.sb_distance, 0.0..=5.0).text("Distance from model"))
                         .on_hover_text("Move the scale bar further from (or closer to) the model: 1 = the default gap of 1/10 of the side");
+                    ui.add(egui::Slider::new(&mut v.sb_shift_y, -1.0..=1.0).text("Up / down"))
+                        .on_hover_text("Raise (+) or lower (−) the scale bar, as a share of the model's longer side. 0 = level with the highest point");
                     ui.add(egui::Slider::new(&mut v.sb_segments, 1..=30).text("Stripes")).on_hover_text("Number of alternating coloured pieces (default 10)");
                     ui.add(egui::Slider::new(&mut v.sb_text_size, 0.5..=4.0).text("Text size")).on_hover_text("Size of the end labels");
                     ui.horizontal(|ui| {
@@ -2949,6 +2952,8 @@ impl JApp {
                     });
                     ui.add(egui::Slider::new(&mut v.compass_scale_distance, 0.5..=4.0).text("Distance from model"))
                         .on_hover_text("Move the compass closer to or further from the model");
+                    ui.add(egui::Slider::new(&mut v.compass_shift_x, -1.0..=1.0).text("Left / right"))
+                        .on_hover_text("Slide the compass east/right (+) or west/left (−), as a share of the model's longer side. 0 = the chosen corner");
                     let mut auto = v.compass_radius.is_none();
                     if ui.checkbox(&mut auto, "Automatic size").on_hover_text("Default: one tenth of the map width").changed() {
                         v.compass_radius = if auto { None } else { Some(((self.hm.w.max(self.hm.h)) as f32 / 10.0 * 1.5).round()) };
@@ -3812,7 +3817,7 @@ impl JApp {
                         self.new_point_layer();
                     }
                 } else if ui.button(RichText::new("Stop editing points").strong()).on_hover_text("Stop placing points; they are already saved in their file. Start editing on the layer carries on.").clicked() {
-                    self.point_edit = None;
+                    self.stop_point_edit();
                 }
             });
             ui.small("Or drag elevation and vector files onto the window.");
@@ -4154,7 +4159,7 @@ impl JApp {
                         self.edit_point_layer(&path);
                         self.tab = Tab::Map;
                     }
-                    3 => self.point_edit = None,
+                    3 => self.stop_point_edit(),
                     -1 if i > 0 => self.map.vectors.swap(i, i - 1),
                     1 if i + 1 < self.map.vectors.len() => self.map.vectors.swap(i, i + 1),
                     _ => {}
@@ -5134,6 +5139,7 @@ impl JApp {
                 self.view.compass_position = v.compass_position.clone();
                 self.view.compass_angle = v.compass_angle;
                 self.view.compass_scale_distance = v.compass_scale_distance;
+                self.view.compass_shift_x = v.compass_shift_x;
                 self.view.compass_radius = v.compass_radius;
                 self.view.compass_color_n = v.compass_color_n.clone();
                 self.view.compass_color_arrow = v.compass_color_arrow.clone();
@@ -5150,6 +5156,7 @@ impl JApp {
                 self.view.sb_limits = v.sb_limits;
                 self.view.sb_unit = v.sb_unit;
                 self.view.sb_distance = v.sb_distance;
+                self.view.sb_shift_y = v.sb_shift_y;
                 self.view.label_font = v.label_font.clone();
                 self.map.scalebar.font = v.label_font.clone();
                 self.map.compass.font = v.label_font;
