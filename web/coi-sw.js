@@ -10,8 +10,11 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.cache === 'only-if-cached' && req.mode !== 'same-origin') return;
   if (new URL(req.url).origin !== self.location.origin) return;
+  // the page itself is always checked with the site, so a new version shows on the next
+  // visit instead of after the browser's cached copy expires
+  const get = req.mode === 'navigate' ? fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(req);
   e.respondWith(
-    fetch(req).then((res) => {
+    get.then((res) => {
       if (res.status === 0) return res;
       const headers = new Headers(res.headers);
       headers.set('Cross-Origin-Embedder-Policy', 'require-corp');

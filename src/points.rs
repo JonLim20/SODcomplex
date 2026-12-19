@@ -63,6 +63,40 @@ impl JApp {
         self.start_point_layer(p);
     }
 
+    /// In the browser, a point layer from anywhere else (an opened file, or one an older version
+    /// of the page kept as a download) moves into the browser's storage before points are added,
+    /// so that adding a point never downloads a new copy of the file.
+    #[cfg(target_arch = "wasm32")]
+    fn keep_points_in_browser(&mut self, path: &str) -> String {
+        if path.starts_with("/local/") {
+            return path.to_string();
+        }
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "my_points.geojson".into());
+        let to = format!("/local/points/{name}");
+        let moved = crate::vfs::read(path).and_then(|b| crate::vfs::write(&to, b));
+        if moved.is_err() {
+            return path.to_string();
+        }
+        for l in self.map.vectors.iter_mut().filter(|l| l.data.path == path) {
+            let mut d = (*l.data).clone();
+            d.path = to.clone();
+            l.data = Arc::new(d);
+        }
+        self.code = self.make_code();
+        self.code_snapshot = self.code.clone();
+        to
+    }
+
+    /// Tells the person the layer is ready for points (and, in the browser, where they are kept).
+    fn points_ready_note(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        let msg = "Ready: click the map to add points. They are kept in this browser, so nothing is downloaded; use \"Download points\" on the layer for a copy.";
+        #[cfg(not(target_arch = "wasm32"))]
+        let msg = "Ready: click the map to add points. Each point is saved to the layer's file.";
+        self.output.push((msg.into(), false));
+        self.toast = Some((msg.into(), web_time::Instant::now()));
+    }
+
     /// The browser's "Download points": a copy of a point layer's file, as a download.
     #[cfg(target_arch = "wasm32")]
     pub(super) fn download_points(&mut self, path: &str) {
@@ -112,9 +146,8 @@ impl JApp {
         let data = l.data.clone();
         l.style.refresh_categories(&data);
         self.output.push((format!("New point layer {}: click the 2D map or the 3D model to add points; Stop editing when done.", p.display()), false));
-        #[cfg(target_arch = "wasm32")]
-        self.output.push(("The points are kept in this browser. Use \"Download points\" on the layer to save a copy as a GeoJSON file.".into(), false));
         self.point_edit = Some(PointEdit { path: p, pending: None, name: String::new(), class: String::new(), focus: false });
+        self.points_ready_note();
         self.tab = super::Tab::Map;
         // the new layer shows in the panel straight away, on the panel's map
         self.tab_vectors_open = true;
@@ -124,7 +157,10 @@ impl JApp {
 
     /// Start adding points to a layer already on the map (a GeoJSON point file).
     pub(super) fn edit_point_layer(&mut self, path: &str) {
+        #[cfg(target_arch = "wasm32")]
+        let path = &self.keep_points_in_browser(path);
         self.point_edit = Some(PointEdit { path: PathBuf::from(path), pending: None, name: String::new(), class: String::new(), focus: false });
+        self.points_ready_note();
         self.custom_tex = None;
         self.map_override = None;
     }
