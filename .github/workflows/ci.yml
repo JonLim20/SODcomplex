@@ -1,0 +1,73 @@
+# Builds and tests SODcomplex on every push and pull request.
+# - windows: runs the unit tests and builds the release .exe, kept as a downloadable
+#   artifact on the run's page for 30 days.
+# - web: checks that the code compiles for the browser (wasm32); with WASM_MUST_PASS
+#   "true" a compile error fails the job. (The site itself is built by pages.yml.)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows build and tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force SODcomplex | Out-Null
+          Copy-Item target/release/sodcomplex.exe SODcomplex/SODcomplex.exe
+          Copy-Item README.md, LICENSE SODcomplex/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SODcomplex-windows-${{ github.sha }}
+          path: SODcomplex/
+          retention-days: 30
+
+  web:
+    name: Web (wasm32) compile check
+    runs-on: ubuntu-latest
+    env:
+      WASM_MUST_PASS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check (wasm32)
+        shell: bash
+        run: |
+          set +e
+          cargo check --locked --target wasm32-unknown-unknown 2>&1 | tee wasm-check.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "### Web (wasm32): compiles" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          errors=$(grep -c '^error' wasm-check.log || true)
+          echo "### Web (wasm32): does not compile yet ($errors error lines)" >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning title=Web build::wasm32 check has $errors error lines; the web port is not finished"
+          [ "$WASM_MUST_PASS" = "true" ] && exit "$status" || exit 0
