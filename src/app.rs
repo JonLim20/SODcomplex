@@ -622,7 +622,9 @@ impl JApp {
         // terrain detail (erosion, rock texture...), on the data before turning it
         self.refine_eff = self.terrain.total_refine(g.w, g.h);
         if !self.terrain.is_off() {
-            g = crate::detail::apply_cell(&g, &self.terrain, self.base_cell / self.resolution.max(0.01));
+            let cell = self.base_cell / self.resolution.max(0.01);
+            let terrain = &self.terrain;
+            g = crate::threads::blocking(|| crate::detail::apply_cell(&g, terrain, cell));
         }
         if self.swap {
             g = g.transposed();
@@ -654,7 +656,8 @@ impl JApp {
         let ls = crate::layers::displacing(&self.map.colour_layers);
         if !ls.is_empty() && self.exag > 0.0 {
             let mut g = (*self.hm_base).clone();
-            crate::layers::displace(&mut g, &self.hm_base, &ls, self.map.cell_size);
+            let (base, cell) = (&self.hm_base, self.map.cell_size);
+            crate::threads::blocking(|| crate::layers::displace(&mut g, base, &ls, cell));
             self.hm = Arc::new(g);
             self.map.layer_base = Some(crate::layers::GridRef(self.hm_base.clone()));
         } else {
@@ -1603,7 +1606,8 @@ impl JApp {
     fn snapshot(&mut self, path: &Path, extras: Option<&crate::hq::SnapshotExtras>, dof: Option<&crate::hq::DofSettings>, size: Option<(usize, usize)>) -> Result<(), String> {
         let (w, h) = size.unwrap_or_else(|| self.snapshot_size());
         let scene = self.scene_fine.as_ref().ok_or("The 3D scene is not ready yet")?;
-        let (mut img, depth) = render3d::render_with_depth(scene, &self.cam, w, h, self.snap_smooth.max(self.smooth).clamp(1, 6));
+        let (cam, ss) = (self.cam, self.snap_smooth.max(self.smooth).clamp(1, 6));
+        let (mut img, depth) = crate::threads::blocking(|| render3d::render_with_depth(scene, &cam, w, h, ss));
         let dof = dof.unwrap_or(&self.dof);
         if dof.enabled {
             img = crate::hq::apply_dof(&img, &depth, dof);
@@ -1673,7 +1677,7 @@ impl JApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
         crate::vfs::spawn(move || {
-            let st = |s: &str| *status.lock().unwrap() = s.to_string();
+            let st = |s: &str| *crate::threads::PLock::plock(&*status) = s.to_string();
             if let Some((cp, sun_alt, darken, zs)) = cloud_job {
                 st("High quality: cloud shadows");
                 let f = crate::clouds::cloud_field(inp.hm.w, inp.hm.h, &cp, 320);
@@ -1687,7 +1691,7 @@ impl JApp {
             }
             crate::hq::apply_extras(&mut img, &extras);
             let r = crate::export::save_png_dpi(&img, &path, dpi);
-            status.lock().unwrap().clear();
+            crate::threads::PLock::plock(&*status).clear();
             if r.is_ok() && open_after {
                 crate::export::open_in_viewer(&path);
             }
@@ -1885,9 +1889,13 @@ impl JApp {
         self.view.cell_size = self.map.cell_size;
         self.view.waterdepth = self.map.water_level;
         self.process_pending(ctx);
-        if self.map_worker.busy() || self.cloud_worker.busy() || self.script_worker.busy() {
+        let busy = self.map_worker.busy() || self.cloud_worker.busy() || self.script_worker.busy();
+        if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        // the browser tab's title says when SODcomplex is working
+        #[cfg(target_arch = "wasm32")]
+        crate::web::show_busy(busy || self.export_rx.is_some());
     }
 
     fn ensure_scene(&mut self) {
@@ -1920,8 +1928,12 @@ impl JApp {
             return;
         }
         let clouds = &self.cloud_layers;
-        self.scene_fine = Some(render3d::build_scene(&hm, tex.clone(), &self.view, clouds, bp.as_ref(), None, 700));
-        self.scene_coarse = Some(render3d::build_scene(&hm, tex, &self.view, clouds, bp.as_ref(), None, 180));
+        let view = &self.view;
+        let (fine, coarse) = crate::threads::blocking(|| {
+            (render3d::build_scene(&hm, tex.clone(), view, clouds, bp.as_ref(), None, 700), render3d::build_scene(&hm, tex, view, clouds, bp.as_ref(), None, 180))
+        });
+        self.scene_fine = Some(fine);
+        self.scene_coarse = Some(coarse);
         self.coarse_key = Some(key.clone());
         self.scene_key = Some(key);
         self.scene_gen += 1;
@@ -3024,7 +3036,7 @@ impl JApp {
             let mut gif_frames = Vec::new();
             let mut err = None;
             for i in 0..frames {
-                *status.lock().unwrap() = format!("Rendering turntable frame {} of {frames}", i + 1);
+                *crate::threads::PLock::plock(&*status) = format!("Rendering turntable frame {} of {frames}", i + 1);
                 let mut c = cam;
                 let t = i as f32 / frames as f32;
                 let moved;
@@ -3059,11 +3071,11 @@ impl JApp {
             if err.is_none() {
                 match kind {
                     "gif" => {
-                        *status.lock().unwrap() = "Writing the GIF".into();
+                        *crate::threads::PLock::plock(&*status) = "Writing the GIF".into();
                         err = crate::hq::save_gif(&gif_frames, &target, fps).err();
                     }
                     "mp4" => {
-                        *status.lock().unwrap() = "Writing the MP4 video (through R)".into();
+                        *crate::threads::PLock::plock(&*status) = "Writing the MP4 video (through R)".into();
                         err = crate::hq::save_mp4_with_r(&frame_dir, &target, fps).err();
                         // the temporary frames are no longer needed
                         if let Ok(rd) = crate::vfs::read_dir(&frame_dir) {
@@ -3076,7 +3088,7 @@ impl JApp {
                     _ => {}
                 }
             }
-            status.lock().unwrap().clear();
+            crate::threads::PLock::plock(&*status).clear();
             if err.is_none() && open_after {
                 crate::export::open_in_viewer(&target);
             }
@@ -3113,7 +3125,7 @@ impl JApp {
             }
             if running {
                 ui.spinner();
-                let s = self.script_worker.stage.lock().unwrap().clone();
+                let s = self.script_worker.stage_text();
                 ui.small(s);
             }
             if self.custom_tex.is_some() || self.map_override.is_some() {
@@ -3214,9 +3226,9 @@ impl JApp {
             ui.separator();
             if self.map_worker.busy() || self.cloud_worker.busy() {
                 ui.spinner();
-                let mut s = self.map_worker.stage.lock().unwrap().clone();
+                let mut s = self.map_worker.stage_text();
                 if s.is_empty() {
-                    s = self.cloud_worker.stage.lock().unwrap().clone();
+                    s = self.cloud_worker.stage_text();
                 }
                 ui.label(if s.is_empty() { "Working…".to_string() } else { format!("{s}…") });
             } else {
@@ -3230,7 +3242,7 @@ impl JApp {
                 ui.small(hint).on_hover_text(format!("Map {} ms · 3D frame {} ms", self.map_ms, self.render_ms));
             }
             // an export running in the background (renders, films)
-            let st = self.export_status.lock().unwrap().clone();
+            let st = crate::threads::PLock::plock(&*self.export_status).clone();
             if !st.is_empty() {
                 ui.separator();
                 ui.spinner();
@@ -3425,7 +3437,8 @@ impl JApp {
             if let Some(scene) = scene {
                 let t = Instant::now();
                 let (rw, rh, ss) = if interacting { (w / 2, h / 2, 1) } else { (w, h, self.smooth.clamp(1, 4)) };
-                let img = render3d::render(scene, &self.cam, rw.max(8), rh.max(8), ss);
+                let cam = self.cam;
+                let img = crate::threads::blocking(|| render3d::render(scene, &cam, rw.max(8), rh.max(8), ss));
                 self.render_ms = t.elapsed().as_millis();
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &render3d::to_srgb_bytes(&img));
                 match &mut self.view_tex {

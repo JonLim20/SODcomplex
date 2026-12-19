@@ -129,33 +129,50 @@ DATA_AND_FORMATS.md). To add or replace a sample:
 
 The same program also runs in a web browser, compiled to WebAssembly with
 [trunk](https://trunkrs.dev). `index.html` and `Trunk.toml` at the top of the repository
-describe the page.
+describe the page, and `web/build.sh` builds the site into `dist/` in two versions:
+
+- **threaded** (the top of the site): Web Workers share the program's memory, so the
+  background jobs run off the page's own thread and use every CPU core, as on the desktop.
+  Browsers allow shared memory only on "cross-origin isolated" pages. GitHub Pages can't send
+  the two headers that need, so `web/coi-sw.js`, a small service worker, adds them: the first
+  visit registers it and reloads once. This build needs a nightly toolchain, because the
+  standard library is rebuilt with atomics.
+- **single-threaded** (`st/`): for browsers where that doesn't work (no service workers, for
+  example in some private windows). The page switches to it by itself. Here background jobs
+  run on the page's own thread, so the page pauses while a big job works.
 
 ```text
 rustup target add wasm32-unknown-unknown
-cargo install --locked trunk     # or download trunk from its GitHub releases
-trunk serve --release            # try it at http://127.0.0.1:8080
-trunk build --release            # the site, in dist/
+rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
+cargo install --locked trunk          # or download trunk from its GitHub releases
+web/build.sh                          # the site, in dist/ (serve it with any static server)
+trunk serve --release                 # quick single-threaded try-out at http://127.0.0.1:8080
 ```
 
-The workflow `.github/workflows/pages.yml` builds the site and publishes it on GitHub Pages at
-every push to `main`. Turn it on once in the repository's Settings > Pages > Build and
-deployment > Source: "GitHub Actions".
+The workflow `.github/workflows/pages.yml` runs `web/build.sh` and publishes the site on
+GitHub Pages at every push to `main`. Turn it on once in the repository's Settings > Pages >
+Build and deployment > Source: "GitHub Actions".
 
 What differs in the browser:
 
 - **Files.** The browser has no file system, so `vfs.rs` keeps files in memory with the same
   functions as `std::fs`. Files the person opens (with a button or by dropping them on the
-  page) go under `/uploads/`. Anything written under `/downloads/` is also handed to the
-  browser as a download. The autosave goes under `/local/` and is kept in the browser's local
-  storage. `dialog.rs` stands in for `rfd`: save dialogs answer with a `/downloads/` path at
-  once, and open dialogs show the browser's file chooser. Because the browser hands the file
-  over later, the app collects it on a later frame (`take_picked`) and does what the button
-  would have done, matched on the dialog's title or first filter name (`JApp::picked`). A new
-  open dialog needs a line there.
-- **One thread.** Background jobs (`pipeline::Worker`, `vfs::spawn`) run on the page's own
-  thread for now, so the page pauses while a big render or export works. Rayon falls back to
-  the current thread.
+  page) go under `/uploads/`. Anything written under `/downloads/`, or to any path outside
+  the four folders (`/uploads/`, `/downloads/`, `/local/`, `/tmp/`), such as
+  `save_png(map, "map.png")` in code, is handed to the browser as a download. The autosave goes
+  under `/local/` and is kept in the browser's local storage. `dialog.rs` stands in for
+  `rfd`: save dialogs answer with a `/downloads/` path at once, and open dialogs show the
+  browser's file chooser. Because the browser hands the file over later, the app collects it
+  on a later frame (`take_picked`) and does what the button would have done, matched on the
+  dialog's title or first filter name (`JApp::picked`). A new open dialog needs a line there.
+- **Threads** (`threads.rs`). In the threaded build, `pipeline::Worker` runs each worker on its
+  own Web Worker, `vfs::spawn` runs exports on a task worker, and both use a rayon pool of one
+  worker per core. The heavy steps the page itself waits for (terrain details, raised layers,
+  building and drawing the 3D view) go through `threads::blocking`, which runs them on a
+  second pool while the main thread waits. The browser doesn't let the main thread block, so
+  locks shared with workers are taken with `PLock::plock` (it spins instead), and workers are
+  woken with `threads::Signal`. Workers can't reach the page, so their downloads wait in
+  `vfs` until the page hands them over on its next frame.
 - **Not yet in the browser:** Get data (the downloader calls `curl.exe`, and the tile servers'
   CORS rules would need checking), MP4 turntables (they need R), and opening exported files
   in a viewer. Turntable frames and website folders download one file at a time.

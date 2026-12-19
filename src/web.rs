@@ -19,6 +19,15 @@ pub fn repaint() {
 pub fn start() {
     eframe::WebLogger::init(log::LevelFilter::Warn).ok();
     console_panic_messages();
+    #[cfg(target_feature = "atomics")]
+    {
+        // not isolated yet: the page is about to reload, or to go to the single-threaded build
+        let isolated = js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into()).map(|v| v.is_truthy()).unwrap_or(false);
+        if !isolated {
+            return;
+        }
+        crate::threads::init();
+    }
     wasm_bindgen_futures::spawn_local(async {
         let document = web_sys::window().expect("no window").document().expect("no document");
         let canvas = document
@@ -123,4 +132,15 @@ pub fn choose_files(accept: &str, multiple: bool, done: impl FnOnce(Vec<(String,
     input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
     on_change.forget();
     input.click();
+}
+
+/// Put "working…" in the tab's title while SODcomplex works (and take it off after).
+pub fn show_busy(busy: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    if SHOWN.swap(busy, Ordering::Relaxed) != busy {
+        if let Some(d) = web_sys::window().and_then(|w| w.document()) {
+            d.set_title(if busy { "SODcomplex (working…)" } else { "SODcomplex" });
+        }
+    }
 }

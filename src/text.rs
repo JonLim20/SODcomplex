@@ -1,5 +1,6 @@
 //! A tiny 5x7 bitmap font for scale bar labels, drawn straight into images so the text is part
 //! of saved maps, snapshots and turntable frames.
+use crate::threads::PLock;
 
 fn glyph(c: char) -> Option<[u8; 7]> {
     let g: [u8; 7] = match c {
@@ -123,7 +124,7 @@ pub fn font(name: &str) -> Option<ab_glyph::FontArc> {
     if name == "Pixel" || name.is_empty() {
         return None;
     }
-    let mut cache = font_cache().lock().unwrap();
+    let mut cache = font_cache().plock();
     if let Some(f) = cache.get(name) {
         return f.clone();
     }
