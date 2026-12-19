@@ -198,7 +198,9 @@ The parts of the scene:
   layers are mirrored too.
 - **Clouds**: one textured quad per layer.
 - **Scale bar** (rayshader `render_scalebar`): alternating prisms beside the model with end
-  labels. **North arrow** (`render_compass`): a bevelled disc with an arrow and "N".
+  labels; `shift_y` raises or lowers it. **North arrow** (`render_compass`): a bevelled disc
+  with an arrow and "N"; `shift_x` slides it left or right. Both shifts are shares of the
+  model's longer side.
   **Legend** on the ground: the key's picture laid flat beside the model.
 - **Points**: UV spheres (fewer facets when there are thousands). **Floating labels**: a
   leader line from the ground or point up to the label's height, then the text as a

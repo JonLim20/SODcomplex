@@ -585,7 +585,7 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
             None => String::new(),
         };
         o += &format!(
-            "render_scalebar({limits}position = {}, segments = {}, scale_length = {}, label_unit = {},\n  color_first = {}, color_second = {}, color_text = {}, text_size = {})\n",
+            "render_scalebar({limits}position = {}, segments = {}, scale_length = {}, label_unit = {},\n  color_first = {}, color_second = {}, color_text = {}, text_size = {}{})\n",
             q(&v.sb_position),
             v.sb_segments,
             n(v.sb_scale_length),
@@ -593,7 +593,8 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
             q(&v.sb_color_first),
             q(&v.sb_color_second),
             q(&v.sb_color_text),
-            n(v.sb_text_size)
+            n(v.sb_text_size),
+            if v.sb_shift_y != 0.0 { format!(", shift_y = {}", n(v.sb_shift_y)) } else { String::new() }
         );
     }
     if v.compass {
@@ -602,14 +603,15 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
             None => String::new(),
         };
         o += &format!(
-            "render_compass(position = {}, angle = {}, scale_distance = {}, {rad}\n  color_n = {}, color_arrow = {}, color_background = {}, color_bevel = {})\n",
+            "render_compass(position = {}, angle = {}, scale_distance = {}, {rad}\n  color_n = {}, color_arrow = {}, color_background = {}, color_bevel = {}{})\n",
             q(&v.compass_position),
             n(v.compass_angle),
             n(v.compass_scale_distance),
             q(&v.compass_color_n),
             q(&v.compass_color_arrow),
             q(&v.compass_color_background),
-            q(&v.compass_color_bevel)
+            q(&v.compass_color_bevel),
+            if v.compass_shift_x != 0.0 { format!(", shift_x = {}", n(v.compass_shift_x)) } else { String::new() }
         );
     }
     if clouds3d {
