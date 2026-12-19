@@ -411,25 +411,52 @@ impl JApp {
 
     /// Tilt-shift (miniature) look for the high-quality render.
     fn tilt_shift_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(RichText::new("Tilt-shift").strong()).id_salt("ex_tilt").default_open(self.tilt_shift.enabled).show(ui, |ui| {
-            let t = &mut self.tilt_shift;
-            ui.checkbox(&mut t.enabled, "Use tilt-shift").on_hover_text(
-                "Make the landscape look like a small model: one band across the picture stays sharp, the rest blurs away from it, and colours get a little richer",
-            );
-            if t.enabled {
-                ui.add(egui::Slider::new(&mut t.center, 0.0..=1.0).text("Band position")).on_hover_text("Where the sharp band runs: 0 = top of the picture, 1 = bottom");
-                ui.add(egui::Slider::new(&mut t.band, 0.0..=0.6).text("Sharp band height")).on_hover_text("How tall the fully sharp band is, as a share of the picture height");
-                ui.add(egui::Slider::new(&mut t.falloff, 0.02..=1.0).text("Blur fade")).on_hover_text("How gradually the blur grows past the band: small = a sudden change");
-                ui.add(egui::Slider::new(&mut t.angle, -90.0..=90.0).text("Band angle").suffix("°")).on_hover_text("Tilt the band: 0 = level across the picture");
-                ui.add(egui::Slider::new(&mut t.blur, 0.0..=1.0).text("Blur amount")).on_hover_text("How blurry the picture gets far from the band");
-                ui.add(egui::Slider::new(&mut t.saturation, 0.5..=2.5).text("Colour boost")).on_hover_text("1 = colours unchanged; above 1 gives the bright toy-like colours of tilt-shift photos");
-                ui.add(egui::Slider::new(&mut t.contrast, 0.5..=2.0).text("Contrast")).on_hover_text("1 = unchanged");
-                if ui.small_button("Reset tilt-shift").clicked() {
-                    *t = crate::hq::TiltShiftSettings { enabled: true, ..Default::default() };
+        egui::CollapsingHeader::new(RichText::new("Tilt-shift").strong())
+            .id_salt("ex_tilt")
+            .default_open(self.tilt_shift.enabled)
+            .show(ui, |ui| {
+                let t = &mut self.tilt_shift;
+                ui.checkbox(&mut t.enabled, "Use tilt-shift").on_hover_text(
+                    "Make the landscape look like a small model (the \"miniature\" look of tilt-shift photos).\n\
+                     One band across the picture stays sharp, the rest blurs more and more away from it, and colours get a little richer.\n\
+                     Works best looking down on the terrain at an angle, with the band over the part you want people to look at.\n\
+                     Applied after depth of field; titles and the vignette stay sharp.",
+                );
+                if t.enabled {
+                    ui.add(egui::Slider::new(&mut t.center, 0.0..=1.0).text("Band position")).on_hover_text(
+                        "Where the sharp band runs across the picture.\n0 = along the top edge, 0.5 = through the middle, 1 = along the bottom edge.\n\
+                         Tip: put it a little below the middle, over the main subject, for the strongest miniature effect.",
+                    );
+                    ui.add(egui::Slider::new(&mut t.band, 0.0..=0.6).text("Sharp band height")).on_hover_text(
+                        "How tall the fully sharp strip is, as a share of the picture height.\n0 = only a thin line is fully sharp, 0.6 = most of the picture stays sharp.\n\
+                         Narrower bands make the scene look smaller.",
+                    );
+                    ui.add(egui::Slider::new(&mut t.falloff, 0.02..=1.0).text("Blur fade")).on_hover_text(
+                        "How gradually the blur builds up beyond the sharp band, as a share of the picture height.\n\
+                         Small = sharp and blurred parts meet suddenly; large = a long, gentle change, like a real lens.",
+                    );
+                    ui.add(egui::Slider::new(&mut t.angle, -90.0..=90.0).text("Band angle").suffix("°")).on_hover_text(
+                        "Tilt the sharp band.\n0° = level, straight across the picture; positive turns it anticlockwise, negative clockwise; ±90° = upright.\n\
+                         Useful to follow a ridge, river or road that runs diagonally.",
+                    );
+                    ui.add(egui::Slider::new(&mut t.blur, 0.0..=1.0).text("Blur amount")).on_hover_text(
+                        "How blurry the picture gets furthest from the band.\n0 = no blur (only the colour and contrast changes), 1 = very soft.\n\
+                         The blur scales with the picture size, so it looks the same at any resolution.",
+                    );
+                    ui.add(egui::Slider::new(&mut t.saturation, 0.5..=2.5).text("Colour boost")).on_hover_text(
+                        "How strong the colours are.\n1 = unchanged, below 1 = more muted, above 1 = brighter, toy-like colours typical of tilt-shift photos (1.2 to 1.5 works well).",
+                    );
+                    ui.add(egui::Slider::new(&mut t.contrast, 0.5..=2.0).text("Contrast")).on_hover_text(
+                        "Difference between light and dark parts.\n1 = unchanged, below 1 = flatter, above 1 = punchier. A small lift (about 1.1) helps the miniature look.",
+                    );
+                    if ui.small_button("Reset tilt-shift").on_hover_text("Put every tilt-shift slider back to its starting value (tilt-shift stays on)").clicked() {
+                        *t = crate::hq::TiltShiftSettings { enabled: true, ..Default::default() };
+                    }
+                    ui.small("The preview shows the effect once the camera stops moving.");
                 }
-                ui.small("The preview shows the effect once the camera stops moving.");
-            }
-        });
+            })
+            .header_response
+            .on_hover_text("Optional miniature-model look for the high-quality render: a sharp band with blur either side and richer colours. Click to show or hide the settings.");
     }
 
     /// The high-quality render's light, quality and size.
