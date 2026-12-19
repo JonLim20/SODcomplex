@@ -47,6 +47,8 @@ pub struct View3D {
     pub sb_unit: String,
     /// how far the scale bar sits from the model (1 = rayshader's 1/10 of the side)
     pub sb_distance: f32,
+    /// moves the scale bar up (+) or down (−), as a share of the model's longer side
+    pub sb_shift_y: f32,
     /// font for scale bar and compass labels (text::FONT_CHOICES)
     pub label_font: String,
     /// rayshader render_compass: a north arrow on a disc beside the model
@@ -55,6 +57,8 @@ pub struct View3D {
     /// degrees the arrow is turned from map north (rayshader angle)
     pub compass_angle: f32,
     pub compass_scale_distance: f32,
+    /// moves the compass right/east (+) or left/west (−), as a share of the model's longer side
+    pub compass_shift_x: f32,
     /// None = 1/10 of the map width (rayshader default)
     pub compass_radius: Option<f32>,
     pub compass_color_n: String,
@@ -178,11 +182,13 @@ impl Default for View3D {
             sb_limits: None,
             sb_unit: "auto".into(),
             sb_distance: 1.0,
+            sb_shift_y: 0.0,
             label_font: "Arial".into(),
             compass: false,
             compass_position: "SE".into(),
             compass_angle: 0.0,
             compass_scale_distance: 1.0,
+            compass_shift_x: 0.0,
             compass_radius: None,
             compass_color_n: "darkred".into(),
             compass_color_arrow: "grey90".into(),
@@ -1284,7 +1290,7 @@ pub fn build_scene(
     // how far the compass reaches from the centre (x, z), so the view frames it like rgl does
     let mut reach = (0.0f32, 0.0f32);
     if v.scalebar {
-        let top_y = mx / zs;
+        let top_y = mx / zs + v.sb_shift_y * (2.0 * ox).max(2.0 * oy);
         let along_x = v.sb_position == "N" || v.sb_position == "S";
         let base_offset = if along_x { 2.0 * ox / 10.0 } else { 2.0 * oy / 10.0 };
         let r = (base_offset / 8.0).max(0.5);
@@ -1360,6 +1366,7 @@ pub fn build_scene(
             "NW" => (xmin - r, zmin - r),
             _ => (xmax + r, zmax + r),
         };
+        let cx = cx + v.compass_shift_x * maxwidth;
         reach = (cx.abs() + r * 1.3, cz.abs() + r * 1.3);
         let lift = r * 0.03;
         let a = v.compass_angle.to_radians();
