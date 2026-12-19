@@ -1,9 +1,10 @@
 # Builds and tests SODcomplex on every push and pull request.
 # - windows: runs the unit tests and builds the release .exe, kept as a downloadable
 #   artifact on the run's page for 30 days.
-# - web: checks that the code compiles for the browser (wasm32). It is allowed to fail
-#   until the web version is finished, so it shows the state of the port without
-#   blocking anything.
+# - web: checks that the code compiles for the browser (wasm32). Until the web version
+#   is finished, compile errors don't fail the job: it stays green and writes the
+#   error count to the run summary and as a warning. Set WASM_MUST_PASS to "true" once
+#   the port compiles, so a regression fails CI.
 name: CI
 
 on:
@@ -49,7 +50,8 @@ jobs:
   web:
     name: Web (wasm32) compile check
     runs-on: ubuntu-latest
-    continue-on-error: true
+    env:
+      WASM_MUST_PASS: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -57,4 +59,17 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: cargo check (wasm32)
-        run: cargo check --locked --target wasm32-unknown-unknown
+        shell: bash
+        run: |
+          set +e
+          cargo check --locked --target wasm32-unknown-unknown 2>&1 | tee wasm-check.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "### Web (wasm32): compiles" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          errors=$(grep -c '^error' wasm-check.log || true)
+          echo "### Web (wasm32): does not compile yet ($errors error lines)" >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning title=Web build::wasm32 check has $errors error lines; the web port is not finished"
+          [ "$WASM_MUST_PASS" = "true" ] && exit "$status" || exit 0
