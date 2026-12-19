@@ -1254,6 +1254,7 @@ impl JApp {
                 };
                 self.output.push((format!("Raster {}: {}; {note}.", r.name, r.info), false));
                 let style = crate::raster::RasterStyle::for_raster(&r);
+                crate::credits::note_file(p, crate::credits::Role::Imagery);
                 self.map.raster = Some(crate::raster::RasterLayer { data: Arc::new(r), style });
             }
             Err(e) => {
@@ -1320,6 +1321,7 @@ impl JApp {
                     msg.push_str(&format!(" Map position: {}.", g.describe()));
                 }
                 self.set_data(l.grid, l.name, l.info, l.suggested_zscale, l.geo);
+                crate::credits::note_file(p, crate::credits::Role::Elevation);
                 self.data_path = Some(full_path(p));
                 self.output.push((msg, false));
                 if let Some(z) = l.suggested_zscale {
@@ -1621,6 +1623,14 @@ impl JApp {
         crate::export::save_png(&img, path)
     }
 
+    /// After an export: give the data credit its sources ask for (and save it beside the file on
+    /// the desktop), when the scene uses downloaded data.
+    fn credit_note(&mut self, p: &Path, folder: bool) {
+        if let Some(m) = crate::credits::after_export(p, folder) {
+            self.output.push((m, false));
+        }
+    }
+
     /// Open a just-saved picture in the computer's viewer (if that option is on; never during
     /// automatic checks).
     fn show_saved(&self, path: &Path) {
@@ -1705,8 +1715,9 @@ impl JApp {
             if r.is_ok() && open_after {
                 crate::export::open_in_viewer(&path);
             }
+            let credit = if r.is_ok() { crate::credits::after_export(&path, false).map(|c| format!("\n{c}")).unwrap_or_default() } else { String::new() };
             let _ = tx.send(match r {
-                Ok(()) => (format!("Saved high-quality render {} ({} x {} px at {} dpi)", path.display(), w, h, dpi), false),
+                Ok(()) => (format!("Saved high-quality render {} ({} x {} px at {} dpi){credit}", path.display(), w, h, dpi), false),
                 Err(e) => (format!("High-quality render failed: {e}"), true),
             });
         });
@@ -1745,6 +1756,7 @@ impl JApp {
                     (Some(f), None) => match self.snapshot(Path::new(&f), extras.as_ref(), dof.as_ref(), size) {
                         Ok(()) => {
                             self.output.push((format!("Saved snapshot {f}"), false));
+                            self.credit_note(Path::new(&f), false);
                             self.show_saved(Path::new(&f));
                         }
                         Err(e) => self.output.push((format!("Snapshot failed: {e}"), true)),
@@ -1770,7 +1782,10 @@ impl JApp {
         let Some(tex) = self.scene_tex() else { return };
         let d = render3d::depths(&hm, &self.view);
         match crate::export::save_obj(&hm, &tex, self.view.zscale, d.solid, p) {
-            Ok(()) => self.output.push((format!("Saved 3D model {}", p.display()), false)),
+            Ok(()) => {
+                self.output.push((format!("Saved 3D model {}", p.display()), false));
+                self.credit_note(p, false);
+            }
             Err(e) => self.output.push((format!("Could not save the model: {e}"), true)),
         }
     }
@@ -1834,6 +1849,7 @@ impl JApp {
                     format!("Saved web page {} ({:.1} MB). Double-click it to open it in a browser.", p.display(), bytes as f64 / 1.0e6)
                 };
                 self.output.push((what, false));
+                self.credit_note(p, set.folder);
                 if self.open_after_save && self.shot.is_none() {
                     crate::export::open_in_viewer(&page);
                 }
@@ -1846,7 +1862,10 @@ impl JApp {
         let hm = self.scene_hm();
         let d = render3d::depths(&hm, &self.view);
         match crate::export::save_stl(&hm, self.view.zscale, d.solid, width_mm, p) {
-            Ok(()) => self.output.push((format!("Saved 3D print file {}", p.display()), false)),
+            Ok(()) => {
+                self.output.push((format!("Saved 3D print file {}", p.display()), false));
+                self.credit_note(p, false);
+            }
             Err(e) => self.output.push((format!("Could not save the print file: {e}"), true)),
         }
     }
@@ -2158,6 +2177,7 @@ impl JApp {
         self.sample_kind = kind.to_string();
         let info = crate::terrain::sample_info(kind);
         self.set_data(g, format!("Sample: {}", label.to_lowercase()), info, Some(zs), crate::terrain::sample_geo(kind));
+        crate::credits::note_sample(kind);
         // real sample datasets are recorded with use_heightmap's defaults, as their code leaves size and seed out
         let real = crate::terrain::SAMPLES.iter().any(|(s, _)| *s == kind);
         self.data_sample = Some((kind.to_string(), if real { 400 } else { self.sample_size }, if real { 1 } else { self.sample_seed }));
@@ -2171,6 +2191,7 @@ impl JApp {
             match self.snapshot(&p, None, None, None) {
                 Ok(()) => {
                     self.output.push((format!("Saved snapshot {}", p.display()), false));
+                    self.credit_note(&p, false);
                     self.show_saved(&p);
                 }
                 Err(e) => self.output.push((format!("Snapshot failed: {e}"), true)),
@@ -3116,9 +3137,10 @@ impl JApp {
             if err.is_none() && open_after {
                 crate::export::open_in_viewer(&target);
             }
+            let credit = if err.is_none() { crate::credits::after_export(&target, kind == "frames").map(|c| format!("\n{c}")).unwrap_or_default() } else { String::new() };
             let _ = tx.send(match err {
-                None if kind == "frames" => (format!("Saved {frames} turntable frames in {}", target.display()), false),
-                None => (format!("Saved turntable video {}", target.display()), false),
+                None if kind == "frames" => (format!("Saved {frames} turntable frames in {}{credit}", target.display()), false),
+                None => (format!("Saved turntable video {}{credit}", target.display()), false),
                 Some(e) => (format!("Turntable stopped: {e}"), true),
             });
         });

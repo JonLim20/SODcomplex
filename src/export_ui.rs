@@ -560,6 +560,15 @@ impl JApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(kind.about());
+                let credit = crate::credits::lines();
+                if !credit.is_empty() {
+                    let nc = if crate::credits::non_commercial() { " Non-commercial use only." } else { "" };
+                    ui.small(RichText::new(format!("Data credit: {}.{nc}", credit.join("; "))).color(Color32::from_rgb(40, 90, 140))).on_hover_text(
+                        "This scene uses downloaded data whose providers ask to be credited. Give this credit wherever you show or share the result. \
+                         On the desktop it is also saved beside the export as a _credits.txt file (CREDITS.txt in a folder). \
+                         Work made with the 2024 satellite imagery may only be used non-commercially, and must be shared under the same licence (CC BY-NC-SA 4.0).",
+                    );
+                }
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                     // white value boxes, so the numbers to type stand out
@@ -689,6 +698,7 @@ impl JApp {
                         match crate::export::save_png_dpi(&img, &p, self.map_dpi) {
                             Ok(()) => {
                                 self.output.push((format!("Saved map {}", p.display()), false));
+                                self.credit_note(&p, false);
                                 self.show_saved(&p);
                             }
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
