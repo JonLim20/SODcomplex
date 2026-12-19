@@ -130,8 +130,9 @@ DATA_AND_FORMATS.md). To add or replace a sample:
 - **CI** (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request. On
   Windows it runs `cargo test` and builds the release `.exe`; the zipped `SODcomplex` folder
   can be downloaded from the run's page for 30 days. A second job checks that the code
-  compiles for the web (`wasm32-unknown-unknown`). That job is allowed to fail until the web
-  version is finished.
+  compiles for the web (`wasm32-unknown-unknown`). Until the web version is finished, compile errors
+  only show as a warning and an error count in the run summary; set `WASM_MUST_PASS` to
+  `"true"` in `ci.yml` once it compiles.
 - **Release** (`.github/workflows/release.yml`) runs when a tag starting with `v` is pushed,
   for example `git tag v1.28 && git push origin v1.28`, or by hand from the Actions tab with a
   tag name. It runs the tests, builds the `.exe`, and attaches `SODcomplex-<tag>-windows.zip`
