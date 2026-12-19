@@ -157,8 +157,29 @@ mod web {
         }
     }
 
+    /// Files that are also written to a file the person chose on their computer (by its number).
+    static CHOSEN: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+    /// From now on, whatever is written to `p` is also saved to the chosen file `id`.
+    pub fn link_chosen_file(p: &Path, id: u32) {
+        let k = key(p);
+        let mut c = CHOSEN.plock();
+        c.retain(|(q, _)| *q != k);
+        c.push((k, id));
+    }
+
+    /// Whether `p` is also saved to a file the person chose.
+    pub fn has_chosen_file(p: &Path) -> bool {
+        let k = key(p);
+        CHOSEN.plock().iter().any(|(q, _)| *q == k)
+    }
+
     fn to_browser(p: &Path, bytes: &[u8]) {
         let k = key(p);
+        let chosen = CHOSEN.plock().iter().find(|(q, _)| *q == k).map(|(_, id)| *id);
+        if let Some(id) = chosen {
+            crate::web::write_chosen_file(id, bytes);
+        }
         if k.starts_with("/downloads/") {
             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
             crate::web::download(&name, bytes);

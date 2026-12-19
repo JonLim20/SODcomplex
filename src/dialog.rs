@@ -36,6 +36,11 @@ mod web {
         std::mem::take(&mut *PICKED.plock())
     }
 
+    /// Queue paths for `take_picked`, as if a dialog with this key had answered.
+    pub fn queue_picked(key: &str, paths: Vec<PathBuf>) {
+        PICKED.plock().push((key.to_string(), paths));
+    }
+
     #[derive(Default)]
     pub struct FileDialog {
         title: Option<String>,

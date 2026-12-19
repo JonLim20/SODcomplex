@@ -144,3 +144,65 @@ pub fn show_busy(busy: bool) {
         }
     }
 }
+
+// Saving to a file the person chooses on their computer, and writing it again as it changes
+// (Chrome and Edge: the File System Access API). Each chosen file is kept as a handle by number.
+#[wasm_bindgen(inline_js = r#"
+const handles = new Map();
+const queues = new Map();
+let next = 1;
+export function sod_can_save_picker() { return typeof globalThis.showSaveFilePicker === 'function'; }
+export async function sod_save_picker(name) {
+  try {
+    const h = await globalThis.showSaveFilePicker({ suggestedName: name, types: [{ description: 'GeoJSON points', accept: { 'application/geo+json': ['.geojson'] } }] });
+    const id = next++;
+    handles.set(id, h);
+    return [id, h.name];
+  } catch (e) {
+    return null;
+  }
+}
+export function sod_write_handle(id, bytes) {
+  const h = handles.get(id);
+  if (!h) return;
+  const copy = bytes.slice();
+  const prev = queues.get(id) || Promise.resolve();
+  const p = prev.then(async () => {
+    const w = await h.createWritable();
+    await w.write(copy);
+    await w.close();
+  }).catch((e) => console.error('SODcomplex: could not save to the chosen file', e));
+  queues.set(id, p);
+}
+"#)]
+extern "C" {
+    fn sod_can_save_picker() -> bool;
+    async fn sod_save_picker(name: &str) -> JsValue;
+    fn sod_write_handle(id: u32, bytes: &[u8]);
+}
+
+/// Whether this browser can save to a file the person chooses (Chrome, Edge) and keep it updated.
+pub fn can_pick_save_file() -> bool {
+    sod_can_save_picker()
+}
+
+/// Ask where to save (the browser's own Save dialog); `done` gets the chosen file's number and
+/// name, or `None` if the person cancelled.
+pub fn pick_save_file(suggested: &str, done: impl FnOnce(Option<(u32, String)>) + 'static) {
+    let suggested = suggested.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let v = sod_save_picker(&suggested).await;
+        let got = js_sys::Array::try_from(v).ok().and_then(|a| {
+            let id = a.get(0).as_f64()? as u32;
+            let name = a.get(1).as_string()?;
+            Some((id, name))
+        });
+        done(got);
+        repaint();
+    });
+}
+
+/// Write the whole file chosen with `pick_save_file` again.
+pub fn write_chosen_file(id: u32, bytes: &[u8]) {
+    sod_write_handle(id, bytes);
+}
