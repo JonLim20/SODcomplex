@@ -33,6 +33,7 @@ mod web {
     pub fn take_picked() -> Vec<(String, Vec<PathBuf>)> {
         // the page also hands over the downloads that workers saved since the last frame
         crate::vfs::flush();
+        crate::web::show_waiting_files();
         std::mem::take(&mut *PICKED.plock())
     }
 
