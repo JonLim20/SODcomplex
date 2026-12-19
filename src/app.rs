@@ -730,9 +730,10 @@ impl JApp {
             if crate::vector::is_vector_file(p) {
                 vectors.push(p.clone());
             } else if crate::vector::is_shapefile_part(p) {
-                // read with its .shp; on its own it is not a layer
-                let has_shp = paths.iter().any(|q| q.with_extension("").eq(&p.with_extension("")) && crate::vector::is_vector_file(q));
-                if !has_shp {
+                // read with its .shp (or, for a .prj, with the elevation file of the same name);
+                // on its own it is not a layer
+                let has_main = paths.iter().any(|q| q != p && q.with_extension("").eq(&p.with_extension("")) && !crate::vector::is_shapefile_part(q));
+                if !has_main {
                     self.output.push((format!("{}: drop the shapefile's .shp file (its .dbf and .prj are read with it).", p.display()), true));
                 }
             } else {
@@ -3831,6 +3832,8 @@ impl JApp {
             let (hlo, hhi) = self.hm.min_max();
             let span = (hhi - hlo).abs().max(1.0);
             let mut action: Option<(usize, i32)> = None;
+            #[allow(unused_mut)]
+            let mut download: Option<String> = None;
             let mut delete: Option<(usize, usize)> = None;
             let editing = self.editing_file();
             for i in 0..n {
@@ -3857,6 +3860,11 @@ impl JApp {
                             }
                         });
                         ui.small(format!("{np} points, {nl} lines, {npg} polygons; {}", note));
+                        // in the browser, point layers made there live in its storage: save a copy
+                        #[cfg(target_arch = "wasm32")]
+                        if data.path.starts_with("/local/") && ui.small_button("Download points").on_hover_text("Save a copy of these points as a GeoJSON file").clicked() {
+                            download = Some(data.path.clone());
+                        }
                         // a GeoJSON point file can be edited: points added by clicking, wrong ones deleted
                         if nl == 0 && npg == 0 && data.path.to_ascii_lowercase().ends_with(".geojson") {
                             if editing.as_deref() == Some(data.path.as_str()) {
@@ -4127,6 +4135,12 @@ impl JApp {
             if let Some((i, k)) = delete {
                 self.delete_point(i, k);
             }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(p) = download {
+                self.download_points(&p);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = download;
             if let Some((i, d)) = action {
                 match d {
                     0 => {
