@@ -1,5 +1,7 @@
 // the shared (release) build opens only its window, no console window behind it
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// the threaded browser build (nightly): atomic wait/notify for waking workers
+#![cfg_attr(all(target_arch = "wasm32", target_feature = "atomics"), feature(stdarch_wasm_atomic_wait))]
 
 mod app;
 mod beta;
@@ -18,6 +20,7 @@ mod objects;
 mod render3d;
 mod scalebar;
 mod text;
+mod threads;
 mod script;
 mod shade;
 mod terrain;
@@ -29,6 +32,10 @@ mod web;
 /// The browser version starts here (trunk builds it; see docs/BUILDING.md).
 #[cfg(target_arch = "wasm32")]
 fn main() {
+    // the threaded build also runs this in each worker it starts: only the page starts the app
+    if web_sys::window().is_none() {
+        return;
+    }
     web::start();
 }
 

@@ -5,8 +5,31 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SODcomplex</title>
   <meta name="description" content="SODcomplex: shaded 2D and 3D maps from elevation data, in your browser. Free and open.">
-  <link data-trunk rel="rust" data-wasm-opt="s" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" data-bin="sodcomplex">
+  <link data-trunk rel="rust" data-wasm-opt="s" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-threads" data-bin="sodcomplex">
   <link data-trunk rel="icon" href="assets/sodsymbol.png">
+  <!--threaded-->
+  <link data-trunk rel="copy-file" href="web/coi-sw.js">
+  <script>
+    // The threaded build needs a cross-origin isolated page (see web/coi-sw.js). If this one
+    // isn't, register the service worker that makes it so and reload once; if that can't work,
+    // go to the single-threaded build.
+    if (!self.crossOriginIsolated) {
+      window.sodNotIsolated = true;
+      const fallback = () => location.replace('st/' + location.hash);
+      if ('serviceWorker' in navigator && window.isSecureContext && !sessionStorage.getItem('sod-coi')) {
+        sessionStorage.setItem('sod-coi', '1');
+        navigator.serviceWorker.register('coi-sw.js').then(
+          () => navigator.serviceWorker.ready.then(() => location.reload()),
+          fallback
+        );
+        // a service worker that never starts (blocked by the browser): don't wait for it
+        setTimeout(fallback, 5000);
+      } else {
+        fallback();
+      }
+    }
+  </script>
+  <!--/threaded-->
   <style>
     html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1b1b1b; }
     canvas#sodcomplex_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }

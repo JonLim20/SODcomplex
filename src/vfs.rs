@@ -62,17 +62,21 @@ pub fn pid() -> u32 {
     return 0;
 }
 
-/// Run `f` in the background. The browser build runs one thread for now, so there it runs
-/// straight away and the caller gets its result on the next frame as usual.
+/// Run `f` in the background: a thread on the desktop, the task worker in the threaded browser
+/// build. The single-threaded browser build runs it straight away, and the caller gets its
+/// result on the next frame as usual.
 pub fn spawn<F: FnOnce() + Send + 'static>(f: F) {
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(f);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+    crate::threads::run_task(f);
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
     f();
 }
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use crate::threads::PLock;
     use std::collections::HashMap;
     use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
@@ -83,9 +87,18 @@ mod web {
         F.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
+    const ROOTS: [&str; 4] = ["/uploads/", "/downloads/", "/local/", "/tmp/"];
+
+    /// Where a path lives in the browser: the four folders above as they are; any other path
+    /// (a relative one from code such as `save_png(map, "map.png")`, or a desktop path in a
+    /// project) is a download, under its file name.
     fn key(p: &Path) -> String {
         let s = p.to_string_lossy().replace('\\', "/");
-        if s.starts_with('/') { s } else { format!("/{s}") }
+        if ROOTS.iter().any(|r| s.starts_with(r)) {
+            return s;
+        }
+        let name = s.rsplit('/').next().unwrap_or("download");
+        format!("/downloads/{}", if name.is_empty() { "download" } else { name })
     }
 
     fn not_found(p: &Path) -> io::Error {
@@ -100,14 +113,20 @@ mod web {
     pub fn add_upload(name: &str, bytes: Vec<u8>) -> PathBuf {
         let name = name.replace(['/', '\\'], "_");
         let p = PathBuf::from(format!("/uploads/{name}"));
-        files().lock().unwrap().insert(key(&p), Arc::new(bytes));
+        files().plock().insert(key(&p), Arc::new(bytes));
         p
     }
 
     fn get(p: &Path) -> io::Result<Arc<Vec<u8>>> {
         let k = key(p);
-        if let Some(b) = files().lock().unwrap().get(&k) {
+        if let Some(b) = files().plock().get(&k) {
             return Ok(b.clone());
+        }
+        // a file named in code or a project: the person may have opened it with that name
+        if let Some(name) = k.strip_prefix("/downloads/") {
+            if let Some(b) = files().plock().get(&format!("/uploads/{name}")) {
+                return Ok(b.clone());
+            }
         }
         if k.starts_with("/local/") {
             if let Some(s) = storage().and_then(|s| s.get_item(&format!("sodcomplex:{k}")).ok().flatten()) {
@@ -117,18 +136,38 @@ mod web {
         Err(not_found(p))
     }
 
+    /// Downloads and local-storage saves made on a worker, waiting for the page (only the page
+    /// can reach them); `flush` hands them over each frame.
+    static WAITING: Mutex<Vec<(PathBuf, Arc<Vec<u8>>)>> = Mutex::new(Vec::new());
+
+    pub fn flush() {
+        let w = std::mem::take(&mut *WAITING.plock());
+        for (p, b) in w {
+            to_browser(&p, &b);
+        }
+    }
+
     fn put(p: &Path, bytes: Vec<u8>) {
+        let bytes = Arc::new(bytes);
+        files().plock().insert(key(p), bytes.clone());
+        if web_sys::window().is_some() {
+            to_browser(p, &bytes);
+        } else {
+            WAITING.plock().push((p.to_path_buf(), bytes));
+        }
+    }
+
+    fn to_browser(p: &Path, bytes: &[u8]) {
         let k = key(p);
         if k.starts_with("/downloads/") {
             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
-            crate::web::download(&name, &bytes);
+            crate::web::download(&name, bytes);
         }
         if k.starts_with("/local/") {
-            if let (Some(st), Ok(s)) = (storage(), std::str::from_utf8(&bytes)) {
+            if let (Some(st), Ok(s)) = (storage(), std::str::from_utf8(bytes)) {
                 let _ = st.set_item(&format!("sodcomplex:{k}"), s);
             }
         }
-        files().lock().unwrap().insert(k, Arc::new(bytes));
     }
 
     pub fn read<P: AsRef<Path>>(p: P) -> io::Result<Vec<u8>> {
@@ -145,14 +184,14 @@ mod web {
         Ok(())
     }
     pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
-        files().lock().unwrap().remove(&key(p.as_ref()));
+        files().plock().remove(&key(p.as_ref()));
         Ok(())
     }
     pub fn remove_dir<P: AsRef<Path>>(_: P) -> io::Result<()> {
         Ok(())
     }
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(a: P, b: Q) -> io::Result<()> {
-        let v = files().lock().unwrap().remove(&key(a.as_ref())).ok_or_else(|| not_found(a.as_ref()))?;
+        let v = files().plock().remove(&key(a.as_ref())).ok_or_else(|| not_found(a.as_ref()))?;
         put(b.as_ref(), v.to_vec());
         Ok(())
     }
