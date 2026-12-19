@@ -107,7 +107,6 @@ eframe's window, graphics and platform layers). Nothing else is linked in.
 | Program | When | Needed? |
 |---|---|---|
 | Windows' `curl.exe` (part of Windows 10/11) | Get data: downloading tiles, GMRT grids and place searches | Only for Get data |
-| R (`Rscript`) with the `av` package | Saving turntable films as MP4 | Only for MP4; GIF and PNG frames need nothing |
 | The computer's default viewer (`cmd /C start`) | "Open it after saving" | Optional |
 
 ## Data and services

@@ -70,8 +70,9 @@ Environment variables used by the automatic checks:
 | `JT_PREVIEW=1` | Open the Export preview window at start-up |
 | `JT_TRACE=1` | Print start-up progress to the console |
 
-Optional runtime extra: turntable films saved as **MP4** are encoded by calling R
-(`Rscript`) with the `av` package. GIFs and PNG frames need nothing extra.
+Turntable films saved as **MP4** are encoded inside the program (H.264 by the pure-Rust
+`rusty_h264-encoder` crate, wrapped in an .mp4 by `mp4.rs`), on the desktop and in the browser
+alike. Nothing extra needs to be installed.
 
 ## Tests
 

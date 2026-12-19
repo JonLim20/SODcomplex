@@ -182,8 +182,11 @@ scene taken apart for the HTML export).
 
 ### `hq.rs`
 `render_highquality` (ray-traced lighting), depth of field (`apply_dof`), titles,
-overlays and vignettes (`apply_extras`), GIF writing and MP4 through R
-(`save_gif`, `find_rscript`, `save_mp4_with_r`), and their settings.
+overlays and vignettes (`apply_extras`), GIF writing (`save_gif`), and their settings.
+
+### `mp4.rs`
+MP4 video with nothing installed: `Mp4Writer` converts frames to YUV, encodes them as H.264
+with the pure-Rust `rusty_h264-encoder` crate and writes the .mp4 boxes (moov first).
 
 ### `export.rs`
 PNG with DPI, opening files in the system viewer, CSV, OBJ (+ MTL + texture), STL.
