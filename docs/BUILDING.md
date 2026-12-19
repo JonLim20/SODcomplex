@@ -174,8 +174,13 @@ What differs in the browser:
   locks shared with workers are taken with `PLock::plock` (it spins instead), and workers are
   woken with `threads::Signal`. Workers can't reach the page, so their downloads wait in
   `vfs` until the page hands them over on its next frame.
-- **Not yet in the browser:** Get data (the downloader calls `curl.exe`, and the tile servers'
-  CORS rules would need checking), MP4 turntables (they need R), and opening exported files
+- **Get data in the browser:** the page fetches the tiles (or the GMRT grid) itself with the
+  browser's `fetch` (`web::fetch_all`, from `fetch::wanted`) into the in-memory cache under
+  `/tmp/`, then the usual download steps run over them in the background; `fetch_one` there
+  only checks what arrived. Map tiles and the place search are fetched the same way. Each
+  source must allow cross-origin requests (CORS); a source that refuses the page shows as
+  "couldn't be fetched".
+- **Not yet in the browser:** MP4 turntables (they need R), and opening exported files
   in a viewer. Turntable frames and website folders download one file at a time.
 
 ## Automatic builds (GitHub Actions)

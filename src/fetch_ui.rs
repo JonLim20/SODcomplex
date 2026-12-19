@@ -44,6 +44,10 @@ pub struct FetchUi {
     tiles: HashMap<TileKey, TileState>,
     want: Option<Sender<TileKey>>,
     got: Option<Receiver<(TileKey, Option<egui::ColorImage>)>>,
+    /// in the browser: the tiles asked for, where they go when fetched, and how many are on
+    /// their way
+    #[cfg(target_arch = "wasm32")]
+    web: Option<(Receiver<TileKey>, Sender<(TileKey, Option<egui::ColorImage>)>, std::rc::Rc<std::cell::Cell<usize>>)>,
 }
 
 impl Default for FetchUi {
@@ -69,6 +73,8 @@ impl Default for FetchUi {
             tiles: HashMap::new(),
             want: None,
             got: None,
+            #[cfg(target_arch = "wasm32")]
+            web: None,
         }
     }
 }
@@ -81,6 +87,16 @@ impl FetchUi {
         }
         let (tx, rx) = std::sync::mpsc::channel::<TileKey>();
         let (gtx, grx) = std::sync::mpsc::channel();
+        // in the browser the page fetches them itself (`web_tiles`)
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            self.web = Some((rx, gtx, Default::default()));
+            self.want = Some(tx);
+            self.got = Some(grx);
+            return;
+        }
+        #[allow(unreachable_code)]
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..6 {
             let (rx, gtx, ctx) = (rx.clone(), gtx.clone(), ctx.clone());
@@ -88,7 +104,7 @@ impl FetchUi {
                 let Ok(k) = rx.lock().unwrap().recv() else { return };
                 let (src, z, x, y) = k;
                 let path = fetch::tile_path(src, z, x, y);
-                if !path.exists() {
+                if !fetch::have(&path) {
                     let _ = fetch::fetch_one(&src.url(z, x, y), &path) || src.fallback_url(z, x, y).map(|u| fetch::fetch_one(&u, &path)).unwrap_or(false);
                 }
                 let img = fetch::read_tile(src, z, x, y).map(|px| egui::ColorImage::from_rgba_unmultiplied([256, 256], &px));
@@ -100,6 +116,30 @@ impl FetchUi {
         }
         self.want = Some(tx);
         self.got = Some(grx);
+    }
+
+    /// In the browser: start fetching asked-for map tiles, eight at a time (each frame).
+    #[cfg(target_arch = "wasm32")]
+    fn web_tiles(&mut self) {
+        let Some((rx, gtx, busy)) = &self.web else { return };
+        while busy.get() < 8 {
+            let Ok(k) = rx.try_recv() else { return };
+            busy.set(busy.get() + 1);
+            let (gtx, busy) = (gtx.clone(), busy.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let (src, z, x, y) = k;
+                let mut got = crate::web::get(&src.url(z, x, y)).await;
+                if got.is_none() {
+                    if let Some(u) = src.fallback_url(z, x, y) {
+                        got = crate::web::get(&u).await;
+                    }
+                }
+                let img = got.and_then(|b| fetch::decode_tile(&b)).map(|px| egui::ColorImage::from_rgba_unmultiplied([256, 256], &px));
+                let _ = gtx.send((k, img));
+                busy.set(busy.get() - 1);
+                crate::web::repaint();
+            });
+        }
     }
 
     fn square(&self) -> Option<Square> {
@@ -125,23 +165,10 @@ impl JApp {
 
     /// The Get data view.
     pub(super) fn fetch_view(&mut self, ui: &mut egui::Ui) {
-        // the downloader is not in the browser version yet
-        #[cfg(target_arch = "wasm32")]
-        {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| {
-                ui.heading("Get data is in the Windows version only, for now");
-                ui.add_space(8.0);
-                ui.label("The browser version can't download elevation tiles yet. Download the Windows version from the GitHub Releases page,");
-                ui.label("or open your own elevation file (GeoTIFF, .asc, CSV or greyscale PNG) with \"Open elevation file…\" or by dropping it on the page.");
-                ui.add_space(8.0);
-                ui.hyperlink_to("SODcomplex on GitHub", "https://github.com/JonLim20/SODcomplex/releases");
-            });
-            return;
-        }
-        #[allow(unreachable_code)]
         let ctx = ui.ctx().clone();
         self.fetch.loaders(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.fetch.web_tiles();
         // first visit: the map opens over the current elevation data, if it has a map position
         if !self.fetch.started {
             self.fetch.started = true;
@@ -232,10 +259,28 @@ impl JApp {
             if go && f.searching.is_none() && !f.search.trim().is_empty() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (q, ctx) = (f.search.clone(), ui.ctx().clone());
+                #[cfg(not(target_arch = "wasm32"))]
                 std::thread::spawn(move || {
                     let _ = tx.send(fetch::find_place(&q));
                     ctx.request_repaint();
                 });
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = ctx;
+                    match fetch::lat_lon_typed(&q) {
+                        Some(p) => {
+                            let _ = tx.send(Ok(vec![p]));
+                        }
+                        None => wasm_bindgen_futures::spawn_local(async move {
+                            let r = match crate::web::get(&fetch::place_url(&q)).await {
+                                Some(b) => Ok(crate::vector::place_results(&String::from_utf8_lossy(&b))),
+                                None => Err(fetch::SEARCH_FAILED.to_string()),
+                            };
+                            let _ = tx.send(r);
+                            crate::web::repaint();
+                        }),
+                    }
+                }
                 f.searching = Some(rx);
                 f.results.clear();
             }
@@ -361,7 +406,7 @@ impl JApp {
         // ---- progress
         if let Some(r) = &f.running {
             let (done, total) = (r.prog.done.load(std::sync::atomic::Ordering::Relaxed), r.prog.total.load(std::sync::atomic::Ordering::Relaxed).max(1));
-            ui.label(r.prog.stage.lock().unwrap().clone());
+            ui.label(crate::threads::PLock::plock(&r.prog.stage).clone());
             ui.add(egui::ProgressBar::new(done as f32 / total as f32).show_percentage().desired_width(260.0));
             if ui.button("Cancel").clicked() {
                 r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);

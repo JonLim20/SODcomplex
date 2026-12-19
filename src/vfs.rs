@@ -211,6 +211,7 @@ mod web {
     pub fn remove_dir<P: AsRef<Path>>(_: P) -> io::Result<()> {
         Ok(())
     }
+    #[allow(dead_code)]
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(a: P, b: Q) -> io::Result<()> {
         let v = files().plock().remove(&key(a.as_ref())).ok_or_else(|| not_found(a.as_ref()))?;
         put(b.as_ref(), v.to_vec());
