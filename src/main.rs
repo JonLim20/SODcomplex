@@ -16,6 +16,7 @@ mod pipeline;
 mod raster;
 mod hq;
 mod layers;
+mod mp4;
 mod objects;
 mod render3d;
 mod scalebar;

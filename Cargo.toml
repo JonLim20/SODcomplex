@@ -20,6 +20,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # already used by tiff and png; read directly for TIFFs the tiff decoder refuses
 weezl = "=0.1.12"
 flate2 = "=1.1.11"
+# MP4 turntables without R or ffmpeg: a pure-Rust H.264 encoder (no C, works in the browser).
+# Default features off: its "global-alloc" would replace the program's memory allocator.
+rusty_h264-encoder = { version = "0.17", default-features = false, features = ["std", "asm"] }
+rusty_h264-common = { version = "0.17", default-features = false, features = ["std", "asm"] }
 
 # the desktop build only: native file dialogs (the browser build has its own, in dialog.rs)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
