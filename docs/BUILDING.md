@@ -125,7 +125,19 @@ DATA_AND_FORMATS.md). To add or replace a sample:
 4. To make it a preset, add `assets/presets/<name>.R` (a project using
    `use_heightmap(sample = "<name>")`) and a line in `PRESETS`.
 
-## Packaging a release
+## Automatic builds (GitHub Actions)
+
+- **CI** (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request. On
+  Windows it runs `cargo test` and builds the release `.exe`; the zipped `SODcomplex` folder
+  can be downloaded from the run's page for 30 days. A second job checks that the code
+  compiles for the web (`wasm32-unknown-unknown`). That job is allowed to fail until the web
+  version is finished.
+- **Release** (`.github/workflows/release.yml`) runs when a tag starting with `v` is pushed,
+  for example `git tag v1.28 && git push origin v1.28`, or by hand from the Actions tab with a
+  tag name. It runs the tests, builds the `.exe`, and attaches `SODcomplex-<tag>-windows.zip`
+  and `SODcomplex-<tag>.exe` to the GitHub Release for that tag, creating it if needed.
+
+## Packaging a release by hand
 
 1. `cargo build --release`
 2. Copy `target\release\sodcomplex.exe` to `SODcomplex\SODcomplex.exe` and add a README for
