@@ -1,0 +1,52 @@
+# Publishes a Windows release. Push a tag such as v1.28 (or run this workflow by hand
+# with a tag name) and it builds SODcomplex.exe, zips it as SODcomplex/SODcomplex.exe
+# with the README and licence, and attaches the zip and the bare .exe to a GitHub
+# Release for that tag. The release is created if it doesn't exist yet.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (created on the current commit if missing), e.g. v1.28"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Build and publish Windows release
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unit tests
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force SODcomplex | Out-Null
+          Copy-Item target/release/sodcomplex.exe SODcomplex/SODcomplex.exe
+          Copy-Item README.md, LICENSE SODcomplex/
+          # tar.exe ships with Windows and writes forward-slash paths in the zip
+          tar.exe -a -c -f "SODcomplex-$env:TAG-windows.zip" SODcomplex
+          Copy-Item SODcomplex/SODcomplex.exe "SODcomplex-$env:TAG.exe"
+      - name: Publish
+        shell: pwsh
+        run: |
+          gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --target $env:GITHUB_SHA --title "SODcomplex $env:TAG" --generate-notes
+          }
+          gh release upload $env:TAG "SODcomplex-$env:TAG-windows.zip" "SODcomplex-$env:TAG.exe" --clobber
