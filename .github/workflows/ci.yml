@@ -1,8 +1,8 @@
 # Builds and tests SODcomplex on every push and pull request.
 # - windows: runs the unit tests and builds the release .exe, kept as a downloadable
 #   artifact on the run's page for 30 days.
-# - web: checks that the code compiles for the browser (wasm32); with WASM_MUST_PASS
-#   "true" a compile error fails the job. (The site itself is built by pages.yml.)
+# - web: checks that the code compiles for the browser (wasm32), single-threaded and threaded;
+#   with WASM_MUST_PASS "true" a compile error fails the job. (pages.yml builds the site.)
 name: CI
 
 on:
@@ -71,3 +71,8 @@ jobs:
           echo "### Web (wasm32): does not compile yet ($errors error lines)" >> "$GITHUB_STEP_SUMMARY"
           echo "::warning title=Web build::wasm32 check has $errors error lines; the web port is not finished"
           [ "$WASM_MUST_PASS" = "true" ] && exit "$status" || exit 0
+      - name: cargo check (wasm32, threaded build)
+        run: |
+          rustup toolchain install nightly --profile minimal --target wasm32-unknown-unknown --component rust-src
+          RUSTFLAGS="-C target-feature=+atomics,+bulk-memory" \
+            cargo +nightly check -Z build-std=panic_abort,std --target wasm32-unknown-unknown --target-dir target/threaded

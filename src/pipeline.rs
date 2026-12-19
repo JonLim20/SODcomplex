@@ -623,25 +623,61 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
 
 /// A background thread that always works on the most recent job only.
 ///
-/// In the browser (one thread for now) the job runs on the next frame instead, inside
-/// `try_recv`, so the "working" state still shows for a frame before the page waits for it.
+/// - Desktop: a `std::thread`.
+/// - Threaded browser build: a Web Worker (see `threads.rs`); the job runs inside the worker
+///   pool, and the main thread only hands jobs over (it never waits for the worker).
+/// - Single-threaded browser build: the job runs on the next frame, inside `try_recv`, so the
+///   "working" state still shows for a frame before the page waits for it.
 pub struct Worker<J: Send + 'static, R: Send + 'static> {
     slot: Arc<(Mutex<Option<J>>, Condvar)>,
     rx: Receiver<R>,
     busy: Arc<AtomicBool>,
     pub stage: Arc<Mutex<String>>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
     run: Mutex<(Box<dyn FnMut(J, &dyn Fn(&str)) -> R + Send>, std::sync::mpsc::Sender<R>)>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
     ctx: eframe::egui::Context,
+    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+    signal: Arc<crate::threads::Signal>,
 }
 
 impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
     pub fn new(ctx: eframe::egui::Context, f: impl FnMut(J, &dyn Fn(&str)) -> R + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let slot: Arc<(Mutex<Option<J>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
         Worker { slot, rx, busy: Arc::new(AtomicBool::new(false)), stage: Arc::new(Mutex::new(String::new())), run: Mutex::new((Box::new(f), tx)), ctx }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+    pub fn new(_ctx: eframe::egui::Context, mut f: impl FnMut(J, &dyn Fn(&str)) -> R + Send + 'static) -> Self {
+        use crate::threads::PLock;
+        let slot: Arc<(Mutex<Option<J>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
+        let (tx, rx) = channel();
+        let busy = Arc::new(AtomicBool::new(false));
+        let stage = Arc::new(Mutex::new(String::new()));
+        let signal = Arc::new(crate::threads::Signal::default());
+        let (s2, b2, st2, sig2) = (slot.clone(), busy.clone(), stage.clone(), signal.clone());
+        // the page redraws every 100 ms while a worker is busy (`JApp::pump`), so the worker
+        // doesn't need to wake it (and so never touches egui's locks)
+        crate::threads::spawn(move || loop {
+            let seen = sig2.current();
+            let job = s2.0.plock().take();
+            let Some(job) = job else {
+                sig2.wait(seen);
+                continue;
+            };
+            b2.store(true, Ordering::SeqCst);
+            let st3 = st2.clone();
+            let set_stage = move |s: &str| *st3.plock() = s.to_string();
+            let r = crate::threads::pool().install(|| f(job, &set_stage));
+            if tx.send(r).is_err() {
+                break;
+            }
+            if s2.0.plock().is_none() {
+                b2.store(false, Ordering::SeqCst);
+            }
+        });
+        Worker { slot, rx, busy, stage, signal }
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(ctx: eframe::egui::Context, mut f: impl FnMut(J, &dyn Fn(&str)) -> R + Send + 'static) -> Self {
@@ -679,15 +715,23 @@ impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
         Worker { slot, rx, busy, stage }
     }
     pub fn submit(&self, j: J) {
+        use crate::threads::PLock;
         let (m, cv) = &*self.slot;
-        *m.lock().unwrap() = Some(j);
+        *m.plock() = Some(j);
         self.busy.store(true, Ordering::SeqCst);
         cv.notify_one();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+        self.signal.notify();
+        #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         self.ctx.request_repaint();
     }
+    /// What the worker is doing now (for the status line).
+    pub fn stage_text(&self) -> String {
+        use crate::threads::PLock;
+        self.stage.plock().clone()
+    }
     pub fn try_recv(&self) -> Option<R> {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         {
             let job = self.slot.0.lock().unwrap().take();
             if let Some(job) = job {
