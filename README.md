@@ -70,17 +70,6 @@ assets/sodsymbol.png      the SODcomplex logo (256 px), compiled in as the windo
 docs/                     the documentation
 ```
 
-## Built-in sample presets
-
-| Preset | Data |
-|---|---|
-| Kayira (Starting Scene) | Kayira, Zambia: 500 × 500 cells of 30 m at true proportions. The plain template the program opens on |
-| Kayira, Zambia | The same data, finished as an example project |
-| Ben MacDhui, Scotland | 30 m, UTM |
-| Tasik Kenyir, Malaysia | 30 m, UTM |
-| Red Lake, Qikertaq | Kodiak Island, Alaska, Web Mercator |
-| Suungaaciq, Alaska | Prince William Sound: 100 km of land and sea floor from GMRT v4.5 at about 60 m |
-
 ## External packages compiled into the program
 
 These Rust crates (from crates.io, at the versions pinned in `Cargo.lock`) are the only
@@ -126,17 +115,6 @@ eframe's window, graphics and platform layers). Nothing else is linked in.
   Suungaaciq from GMRT v4.5.
 
 Every download writes an attribution file beside the data with the full citation.
-
-## Software used to make SODcomplex
-
-| Software | How it was used |
-|---|---|
-| Rust (rustc, cargo), stable | The language and build tool |
-| Claude (Anthropic), working inside Craft Anything | Wrote and tested the code at the person's direction; Craft Anything's tools were used to study the reference software listed below, run the checks and take screenshots |
-| R 4.5.2 with rayshader 0.41.2 (and its `ambient` and `av` packages) | Reference: the same inputs were shaded in R and in SODcomplex, and the results compared (see "Inspiration" below); `av` encodes the MP4 films |
-| Ghidra | Decompiling the installed rayshader.dll to read how its C++ ray-shading routines work |
-| Microsoft Edge (headless) | Screenshots of exported web pages, to check the HTML viewer |
-| GitHub Desktop | Version control |
 
 ## Inspiration, and how far it goes
 
