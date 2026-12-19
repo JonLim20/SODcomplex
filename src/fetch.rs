@@ -161,6 +161,8 @@ pub enum Source {
 }
 
 impl Source {
+    /// Every source, for looking one up by name.
+    pub const ALL: [Source; 6] = [Source::Terrarium, Source::S2_2024, Source::S2_2016, Source::Usgs, Source::Topo, Source::Gmrt];
     pub fn url(self, z: u32, x: u32, y: u32) -> String {
         match self {
             Source::Terrarium => format!("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"),
@@ -200,10 +202,10 @@ impl Source {
     pub fn about(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Source::Terrarium => ("AWS Terrain Tiles", "open data", "Terrain Tiles: Mapzen, AWS Open Data (SRTM, ASTER GDEM, ETOPO1, NED and others)"),
-            Source::S2_2024 => ("Sentinel-2 cloudless 2024", "CC BY-NC-SA 4.0 (non-commercial)", "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)"),
-            Source::S2_2016 => ("Sentinel-2 cloudless 2016", "CC BY 4.0", "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)"),
+            Source::S2_2024 => ("Sentinel-2 cloudless 2024", "CC BY-NC-SA 4.0 (non-commercial)", "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)"),
+            Source::S2_2016 => ("Sentinel-2 cloudless 2016", "CC BY 4.0", "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 & 2017)"),
             Source::Usgs => ("USGS orthoimagery (USA)", "US public domain", "USDA, USGS The National Map: Orthoimagery"),
-            Source::Topo => ("OpenTopoMap", "CC-BY-SA", "Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA)"),
+            Source::Topo => ("OpenTopoMap", "CC-BY-SA", "Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA) | Backup map: data © OpenStreetMap contributors and others, rendering © EOX"),
             Source::Gmrt => ("GMRT v4.5 (land and sea floor)", "CC BY 4.0", "Global Multi-Resolution Topography (GMRT) synthesis, Ryan et al. (2009), CC BY 4.0"),
         }
     }
@@ -760,15 +762,17 @@ Attribution required by the data's providers:\n\
 * Norway terrain data (c) Kartverket;\n\
 * United Kingdom terrain data (c) Environment Agency copyright and/or database right 2015. All rights reserved;\n\
 * United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.",
-        Source::S2_2024 => "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)\n\
+        Source::S2_2024 => "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)\n\
+Where the 2024 mosaic has gaps, tiles come from the 2023 mosaic (Contains modified Copernicus Sentinel data 2023).\n\
 Licence: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0), https://creativecommons.org/licenses/by-nc-sa/4.0/\n\
 Free for non-commercial use with this credit; work made from it must be shared under the same licence.",
-        Source::S2_2016 => "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)\n\
+        Source::S2_2016 => "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 & 2017)\n\
 Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/\n\
 Free for any use with this credit.",
         Source::Usgs => "USDA, USGS The National Map: Orthoimagery. U.S. Geological Survey, https://www.usgs.gov/programs/national-geospatial-program/national-map\n\
 U.S. public domain; credit requested. Terms outside the United States may differ.",
-        Source::Topo => "Map data: (c) OpenStreetMap contributors, SRTM | Map style: (c) OpenTopoMap (CC-BY-SA)",
+        Source::Topo => "Map data: (c) OpenStreetMap contributors, SRTM | Map style: (c) OpenTopoMap (CC-BY-SA)\n\
+Backup map (when OpenTopoMap has no tile): Terrain by EOX::Maps (https://maps.eox.at). Data (c) OpenStreetMap contributors and others, Rendering (c) EOX",
         Source::Gmrt => "Ryan, W. B. F., S.M. Carbotte, J. Coplan, S. O'Hara, A. Melkonian, R. Arko, R.A. Weissel, V. Ferrini, A. Goodwillie, F. Nitsche, J. Bonczkowski, and R. Zemsky (2009), Global Multi-Resolution Topography (GMRT) synthesis data set, Geochem. Geophys. Geosyst., 10, Q03014, doi:10.1029/2008GC002332.\n\
 Data obtained from the GMRT GridServer (GMRT v4.5, https://www.gmrt.org), Lamont-Doherty Earth Observatory, Columbia University.\n\
 Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/\n\
