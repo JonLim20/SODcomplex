@@ -272,13 +272,18 @@ impl JApp {
                     ph = ((ph as f32 * k) as usize).max(16);
                 }
                 if pw >= 16 && ph >= 16 {
-                    let key = (self.cam, [pw, ph], interacting, self.scene_gen, self.extras.clone(), self.dof.clone());
+                    // the tilt-shift look belongs to the high-quality render only
+                    let tilt = (self.export_dialog == Some(ExportKind::HighQuality) && self.tilt_shift.enabled).then(|| self.tilt_shift.clone());
+                    let key = (self.cam, [pw, ph], interacting, self.scene_gen, self.extras.clone(), self.dof.clone(), tilt.clone());
                     if self.preview_key.as_ref() != Some(&key) {
                         let scene = if interacting { self.scene_coarse.as_ref() } else { self.scene_fine.as_ref() };
                         if let Some(scene) = scene {
                             let (mut img, depth) = crate::render3d::render_with_depth(scene, &self.cam, pw, ph, if interacting { 1 } else { 2 });
                             if !interacting && self.dof.enabled {
                                 img = crate::hq::apply_dof(&img, &depth, &self.dof);
+                            }
+                            if let Some(t) = tilt.as_ref().filter(|_| !interacting) {
+                                img = crate::hq::apply_tilt_shift(&img, t);
                             }
                             // titles and vignettes scale with the picture, so they show as saved
                             crate::hq::apply_extras(&mut img, &self.extras);
@@ -400,6 +405,29 @@ impl JApp {
                 ui.add(egui::Slider::new(&mut d.bokeh_intensity, 0.0..=5.0).text("Bokeh brightness"))
                     .on_hover_text("How strongly bright spots bloom into soft discs");
                 ui.add(egui::Slider::new(&mut d.bokeh_limit, 0.3..=0.99).text("Bokeh threshold")).on_hover_text("Only spots brighter than this bloom");
+            }
+        });
+    }
+
+    /// Tilt-shift (miniature) look for the high-quality render.
+    fn tilt_shift_ui(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new(RichText::new("Tilt-shift").strong()).id_salt("ex_tilt").default_open(self.tilt_shift.enabled).show(ui, |ui| {
+            let t = &mut self.tilt_shift;
+            ui.checkbox(&mut t.enabled, "Use tilt-shift").on_hover_text(
+                "Make the landscape look like a small model: one band across the picture stays sharp, the rest blurs away from it, and colours get a little richer",
+            );
+            if t.enabled {
+                ui.add(egui::Slider::new(&mut t.center, 0.0..=1.0).text("Band position")).on_hover_text("Where the sharp band runs: 0 = top of the picture, 1 = bottom");
+                ui.add(egui::Slider::new(&mut t.band, 0.0..=0.6).text("Sharp band height")).on_hover_text("How tall the fully sharp band is, as a share of the picture height");
+                ui.add(egui::Slider::new(&mut t.falloff, 0.02..=1.0).text("Blur fade")).on_hover_text("How gradually the blur grows past the band: small = a sudden change");
+                ui.add(egui::Slider::new(&mut t.angle, -90.0..=90.0).text("Band angle").suffix("°")).on_hover_text("Tilt the band: 0 = level across the picture");
+                ui.add(egui::Slider::new(&mut t.blur, 0.0..=1.0).text("Blur amount")).on_hover_text("How blurry the picture gets far from the band");
+                ui.add(egui::Slider::new(&mut t.saturation, 0.5..=2.5).text("Colour boost")).on_hover_text("1 = colours unchanged; above 1 gives the bright toy-like colours of tilt-shift photos");
+                ui.add(egui::Slider::new(&mut t.contrast, 0.5..=2.0).text("Contrast")).on_hover_text("1 = unchanged");
+                if ui.small_button("Reset tilt-shift").clicked() {
+                    *t = crate::hq::TiltShiftSettings { enabled: true, ..Default::default() };
+                }
+                ui.small("The preview shows the effect once the camera stops moving.");
             }
         });
     }
@@ -548,6 +576,7 @@ impl JApp {
                             self.hq_ui(ui);
                             self.extras_ui(ui);
                             self.dof_ui(ui);
+                            self.tilt_shift_ui(ui);
                             self.open_after_row(ui);
                         }
                         ExportKind::Turntable => {
