@@ -212,7 +212,7 @@ pub struct JApp {
     /// the Export preview window: open, its picture and what it was made from
     preview_open: bool,
     preview_tex: Option<egui::TextureHandle>,
-    preview_key: Option<(Camera, [usize; 2], bool, u64, crate::hq::SnapshotExtras, crate::hq::DofSettings)>,
+    preview_key: Option<(Camera, [usize; 2], bool, u64, crate::hq::SnapshotExtras, crate::hq::DofSettings, Option<crate::hq::TiltShiftSettings>)>,
     /// 3D print width (mm), 2D map DPI and snapshot edge smoothing (export options)
     stl_width_mm: f32,
     /// Export as HTML: the page's detail, picture size, title
@@ -221,6 +221,8 @@ pub struct JApp {
     snap_smooth: usize,
     hq_settings: crate::hq::HqSettings,
     dof: crate::hq::DofSettings,
+    /// tilt-shift (miniature) look for the high-quality render
+    tilt_shift: crate::hq::TiltShiftSettings,
     extras: crate::hq::SnapshotExtras,
     export_status: Arc<std::sync::Mutex<String>>,
     export_rx: Option<std::sync::mpsc::Receiver<(String, bool)>>,
@@ -462,6 +464,7 @@ impl JApp {
             snap_smooth: 3,
             hq_settings: crate::hq::HqSettings::default(),
             dof: crate::hq::DofSettings::default(),
+            tilt_shift: crate::hq::TiltShiftSettings::default(),
             extras: crate::hq::SnapshotExtras::default(),
             export_status: Arc::new(std::sync::Mutex::new(String::new())),
             export_rx: None,
@@ -1675,6 +1678,7 @@ impl JApp {
         let open_after = self.open_after_save && self.shot.is_none();
         let extras = extras.unwrap_or_else(|| self.extras.clone());
         let dof = dof.unwrap_or_else(|| self.dof.clone());
+        let tilt = self.tilt_shift.clone();
         let status = self.export_status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
@@ -1690,6 +1694,10 @@ impl JApp {
             if dof.enabled {
                 st("High quality: depth of field");
                 img = crate::hq::apply_dof(&img, &depth, &dof);
+            }
+            if tilt.enabled {
+                st("High quality: tilt-shift");
+                img = crate::hq::apply_tilt_shift(&img, &tilt);
             }
             crate::hq::apply_extras(&mut img, &extras);
             let r = crate::export::save_png_dpi(&img, &path, dpi);
@@ -5197,6 +5205,7 @@ impl JApp {
                 self.movie_oscillate = false;
                 self.hq_settings = crate::hq::HqSettings::default();
                 self.dof = crate::hq::DofSettings::default();
+                self.tilt_shift = crate::hq::TiltShiftSettings::default();
                 self.extras = crate::hq::SnapshotExtras::default();
             }
             _ => {}
