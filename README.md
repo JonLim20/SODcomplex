@@ -22,7 +22,16 @@ The program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF rea
 writing, the vector readers (GeoJSON, shapefile, KML, GPX), the terrain filters, the 3D object
 models, the script interpreter and the WebGL viewer of Export as HTML are all its own code.
 
-## Quick start
+## Use it
+
+- **In your browser:** <https://jonlim20.github.io/SODcomplex/> (nothing to install; the
+  first visit downloads about 10 MB). Get data and MP4 films are in the Windows version only,
+  for now.
+- **On Windows:** download `SODcomplex.exe` from the
+  [Releases](https://github.com/JonLim20/SODcomplex/releases) page and run it. It works
+  offline.
+
+## Quick start (building it yourself)
 
 ```text
 1. Install Rust:      https://rustup.rs  (on Windows, the default MSVC toolchain)

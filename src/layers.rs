@@ -704,13 +704,13 @@ impl PaintMask {
         let px: Vec<u8> = self.data.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         let img = image::GrayImage::from_raw(self.w as u32, self.h as u32, px).ok_or("bad paint size")?;
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::vfs::create_dir_all(dir);
         }
-        img.save(path).map_err(|e| e.to_string())
+        crate::vfs::save_image_buffer(path, img.as_raw(), img.width(), img.height(), image::ColorType::L8).map_err(|e| e.to_string())
     }
 
     pub fn load_png(path: &std::path::Path) -> Result<PaintMask, String> {
-        let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?.to_luma8();
+        let img = crate::vfs::open_image(path).map_err(|e| format!("{}: {e}", path.display()))?.to_luma8();
         let (w, h) = (img.width() as usize, img.height() as usize);
         let data: Vec<f32> = img.into_raw().into_iter().map(|b| b as f32 / 255.0).collect();
         Ok(PaintMask { w, h, data: std::sync::Arc::new(data), path: path.display().to_string() })

@@ -209,7 +209,7 @@ impl Source {
 
 /// Where tiles are kept between runs.
 pub fn cache_dir() -> PathBuf {
-    std::env::temp_dir().join("sodcomplex_tiles")
+    crate::vfs::temp_dir().join("sodcomplex_tiles")
 }
 
 pub fn tile_path(src: Source, z: u32, x: u32, y: u32) -> PathBuf {
@@ -231,7 +231,7 @@ fn curl() -> std::process::Command {
 /// Fetch one address to a file (true when it arrived).
 pub fn fetch_one(url: &str, out: &Path) -> bool {
     if let Some(d) = out.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = crate::vfs::create_dir_all(d);
     }
     let part = out.with_extension("part");
     let ok = curl()
@@ -241,10 +241,10 @@ pub fn fetch_one(url: &str, out: &Path) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if ok && std::fs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false) {
-        std::fs::rename(&part, out).is_ok()
+    if ok && crate::vfs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false) {
+        crate::vfs::rename(&part, out).is_ok()
     } else {
-        let _ = std::fs::remove_file(&part);
+        let _ = crate::vfs::remove_file(&part);
         false
     }
 }
@@ -281,7 +281,7 @@ pub fn fetch_tiles(src: Source, tiles: &[(u32, u32, u32)], done: &AtomicUsize, c
 
 /// A cached tile as 256 x 256 RGBA.
 pub fn read_tile(src: Source, z: u32, x: u32, y: u32) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(tile_path(src, z, x, y)).ok()?;
+    let bytes = crate::vfs::read(tile_path(src, z, x, y)).ok()?;
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let img = if img.width() != 256 || img.height() != 256 { image::imageops::resize(&img, 256, 256, image::imageops::FilterType::Triangle) } else { img };
     Some(img.into_raw())
@@ -438,7 +438,7 @@ pub fn fetch_gmrt(sq: &Square, prog: &Progress, cancel: &AtomicBool) -> Result<(
     let (cells, res) = gmrt_grid(sq);
     prog.total.store(2, Ordering::Relaxed);
     *prog.stage.lock().unwrap() = format!("Fetching GMRT for {:.0} km (large squares take a minute)", sq.km);
-    let tmp = std::env::temp_dir().join(format!("sodcomplex_gmrt_{}_{}.tif", std::process::id(), sq.slug()));
+    let tmp = crate::vfs::temp_dir().join(format!("sodcomplex_gmrt_{}_{}.tif", crate::vfs::pid(), sq.slug()));
     let ok = curl()
         .args(["-s", "-f", "-L", "--connect-timeout", "20", "--max-time", "600", "-A", USER_AGENT, "-o"])
         .arg(&tmp)
@@ -448,15 +448,15 @@ pub fn fetch_gmrt(sq: &Square, prog: &Progress, cancel: &AtomicBool) -> Result<(
         .unwrap_or(false);
     prog.done.store(1, Ordering::Relaxed);
     if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::vfs::remove_file(&tmp);
         return Err("Cancelled.".into());
     }
     if !ok {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::vfs::remove_file(&tmp);
         return Err("GMRT couldn't be reached (gmrt.org). Check the internet connection, or try the 30 m source.".into());
     }
     let l = crate::terrain::load(&tmp);
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::vfs::remove_file(&tmp);
     let l = l.map_err(|e| format!("GMRT sent something that isn't elevation data: {e}"))?;
     let g = l.geo.ok_or("GMRT's file has no map position.")?;
     *prog.stage.lock().unwrap() = format!("Laying out {cells} x {cells} cells of {res:.0} m");
@@ -517,12 +517,12 @@ pub fn find_place(q: &str) -> Result<Vec<(String, f64, f64)>, String> {
             _ => format!("%{b:02X}"),
         })
         .collect();
-    let out = std::env::temp_dir().join(format!("sodcomplex_search_{}.json", std::process::id()));
+    let out = crate::vfs::temp_dir().join(format!("sodcomplex_search_{}.json", crate::vfs::pid()));
     if !fetch_one(&format!("https://nominatim.openstreetmap.org/search?format=json&limit=6&q={enc}"), &out) {
         return Err("The place search couldn't be reached. Type a latitude and longitude instead (e.g. -15.744, 29.199).".into());
     }
-    let text = std::fs::read_to_string(&out).unwrap_or_default();
-    let _ = std::fs::remove_file(&out);
+    let text = crate::vfs::read_to_string(&out).unwrap_or_default();
+    let _ = crate::vfs::remove_file(&out);
     Ok(crate::vector::place_results(&text))
 }
 
@@ -608,7 +608,7 @@ pub fn write_geotiff(path: &Path, sq: &Square, side: usize, res: f64, data: GeoD
     }
     out.extend_from_slice(&0u32.to_le_bytes());
     out[4..8].copy_from_slice(&dir.to_le_bytes());
-    std::fs::write(path, out).map_err(|e| e.to_string())
+    crate::vfs::write(path, out).map_err(|e| e.to_string())
 }
 
 pub enum GeoData<'a> {
@@ -658,7 +658,7 @@ pub fn attribution_path(path: &Path) -> PathBuf {
 
 /// Today's date (UTC) as YYYY-MM-DD.
 fn today() -> String {
-    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0) as i64;
+    let days = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0) as i64;
     // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -741,7 +741,7 @@ pub fn write_attribution(path: &Path, sq: &Square, src: Source, side: usize, res
         n = sq.max_n,
         cite = citation(src).replace('\n', "\r\n"),
     );
-    std::fs::write(attribution_path(path), text).map_err(|e| format!("The data was saved, but its attributions file couldn't be: {e}"))
+    crate::vfs::write(attribution_path(path), text).map_err(|e| format!("The data was saved, but its attributions file couldn't be: {e}"))
 }
 
 /// A running download as the window sees it.
@@ -794,13 +794,13 @@ mod tests {
     fn gmrt_large_square() {
         let sq = Square::new(-16.5, 28.5, 150.0);
         let prog = Progress::default();
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let (v, cells, res) = fetch_gmrt(&sq, &prog, &AtomicBool::new(false)).expect("gmrt");
         let valid: Vec<f32> = v.iter().cloned().filter(|z| *z != NODATA).collect();
         let (lo, hi) = valid.iter().fold((f32::MAX, f32::MIN), |(a, b), z| (a.min(*z), b.max(*z)));
         eprintln!("GMRT {cells}x{cells} of {res:.1} m in {:?}; heights {lo}..{hi}; {} of {} valid", t.elapsed(), valid.len(), v.len());
         assert!(valid.len() == v.len() && lo > 200.0 && hi < 2500.0);
-        let out = std::env::temp_dir().join("sod_gmrt_test.tif");
+        let out = crate::vfs::temp_dir().join("sod_gmrt_test.tif");
         write_geotiff(&out, &sq, cells, res, GeoData::Elevation(&v)).unwrap();
         let l = crate::terrain::load(&out).unwrap();
         assert_eq!(l.grid.w, cells);
@@ -813,7 +813,7 @@ mod tests {
     fn kayira_matches_the_workbench() {
         let sq = Square::new(-15.744, 29.199, 15.0);
         let prog = Progress::default();
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let dem = fetch_elevation(&sq, &prog, &AtomicBool::new(false)).expect("elevation");
         eprintln!("elevation: {} tiles in {:?}", prog.total.load(Ordering::Relaxed), t.elapsed());
         let (want, _) = crate::terrain::sample("kayira", 400, 1);
@@ -824,27 +824,27 @@ mod tests {
         eprintln!("difference from the workbench's: median {med} m, 99th percentile {p99} m");
         assert!(med < 2.0 && p99 < 25.0);
         let prog = Progress::default();
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let img = fetch_imagery(&sq, Source::S2_2024, &prog, &AtomicBool::new(false)).expect("imagery");
         eprintln!("imagery: {} tiles in {:?}", prog.total.load(Ordering::Relaxed), t.elapsed());
         let mean: f64 = img.iter().map(|v| *v as f64).sum::<f64>() / img.len() as f64;
         assert!(mean > 20.0 && mean < 235.0, "mean {mean}");
-        let out = std::env::temp_dir().join("sod_kayira_test.tif");
+        let out = crate::vfs::temp_dir().join("sod_kayira_test.tif");
         write_geotiff(&out, &sq, sq.img_px, sq.img_res, GeoData::Rgb(&img)).unwrap();
         eprintln!("imagery saved to {}", out.display());
     }
 
     #[test]
     fn every_download_gets_its_attribution_file() {
-        let dir = std::env::temp_dir().join(format!("sod_attr_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::vfs::temp_dir().join(format!("sod_attr_test_{}", std::process::id()));
+        let _ = crate::vfs::create_dir_all(&dir);
         let sq = Square::new(-15.744, 29.199, 15.0);
         for (src, side, res) in [(Source::Terrarium, sq.dem_cells, DEM_RES), (Source::S2_2024, sq.img_px, sq.img_res), (Source::S2_2016, sq.img_px, sq.img_res), (Source::Usgs, sq.img_px, sq.img_res)] {
             let tif = dir.join(format!("{}_{:?}.tif", sq.slug(), src));
             write_attribution(&tif, &sq, src, side, res).unwrap();
             let a = attribution_path(&tif);
             assert_eq!(a.file_name().unwrap().to_string_lossy(), format!("{}_{:?}_attribution.txt", sq.slug(), src));
-            let text = std::fs::read_to_string(&a).unwrap();
+            let text = crate::vfs::read_to_string(&a).unwrap();
             assert!(text.contains("EPSG:32735") && text.contains(citation(src).lines().next().unwrap()), "{text}");
             let date = text.lines().find(|l| l.starts_with("Downloaded with SODcomplex on ")).unwrap();
             assert!(date.len() == "Downloaded with SODcomplex on ".len() + 10 && date.contains("-20") || date.contains(" 20"), "{date}");
@@ -853,8 +853,8 @@ mod tests {
 
     #[test]
     fn written_geotiffs_open_lined_up() {
-        let dir = std::env::temp_dir().join(format!("sod_fetch_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::vfs::temp_dir().join(format!("sod_fetch_test_{}", std::process::id()));
+        let _ = crate::vfs::create_dir_all(&dir);
         let sq = Square::new(57.06, -3.69, 1.0);
         let n = sq.dem_cells;
         let dem: Vec<f32> = (0..n * n).map(|i| 400.0 + (i % n) as f32).collect();
@@ -881,7 +881,7 @@ mod gmrt_probe {
     #[ignore]
     fn probe() {
         for r in ["max", "med"] {
-            let p = std::env::temp_dir().join("gmrt_probe").join(format!("{r}.tif"));
+            let p = crate::vfs::temp_dir().join("gmrt_probe").join(format!("{r}.tif"));
             match crate::terrain::load(&p) {
                 Ok(l) => { let (lo, hi) = l.grid.min_max(); eprintln!("{r}: {}x{} {:?} range {lo}..{hi} | {}", l.grid.w, l.grid.h, l.geo, l.info) }
                 Err(e) => eprintln!("{r}: {e}"),
