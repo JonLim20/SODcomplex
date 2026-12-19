@@ -2992,8 +2992,8 @@ impl JApp {
     }
 
     /// render_movie-style turntable: one full turn rendered on a background thread.
-    /// render_movie: an orbit (or a back-and-forth swing) saved as an .mp4 (through R's av
-    /// package), an animated .gif, or a folder of numbered PNG frames. Snapshot extras and depth
+    /// render_movie: an orbit (or a back-and-forth swing) saved as an .mp4 (H.264, encoded
+    /// in the program), an animated .gif, or a folder of numbered PNG frames. Snapshot extras and depth
     /// of field from the panel apply to every frame.
     fn start_movie(&mut self, target: PathBuf, frames: usize, fps: f32, oscillate: bool) {
         let Some(tex) = self.scene_tex() else { return };
@@ -3028,15 +3028,25 @@ impl JApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
         crate::vfs::spawn(move || {
-            let frame_dir = match kind {
-                "frames" => target.clone(),
-                _ => crate::vfs::temp_dir().join(format!("sodcomplex_frames_{}", crate::vfs::pid())),
-            };
-            let _ = crate::vfs::create_dir_all(&frame_dir);
+            let mut err = None;
+            let frame_dir = target.clone();
+            if kind == "frames" {
+                let _ = crate::vfs::create_dir_all(&frame_dir);
+            }
+            // MP4 frames go straight into the video encoder (built in: no R, no ffmpeg)
+            let mut video = None;
+            if kind == "mp4" {
+                match crate::mp4::Mp4Writer::new(w, h, fps) {
+                    Ok(v) => video = Some(v),
+                    Err(e) => err = Some(e),
+                }
+            }
             let still = render3d::build_scene(&hm, tex.clone(), &view, &clouds, bp.as_ref(), None, 700);
             let mut gif_frames = Vec::new();
-            let mut err = None;
             for i in 0..frames {
+                if err.is_some() {
+                    break;
+                }
                 *crate::threads::PLock::plock(&*status) = format!("Rendering turntable frame {} of {frames}", i + 1);
                 let mut c = cam;
                 let t = i as f32 / frames as f32;
@@ -3064,6 +3074,11 @@ impl JApp {
                 crate::hq::apply_extras(&mut img, &extras);
                 if kind == "gif" {
                     gif_frames.push(img);
+                } else if let Some(v) = video.as_mut() {
+                    if let Err(e) = v.push(&img) {
+                        err = Some(e);
+                        break;
+                    }
                 } else if let Err(e) = crate::export::save_png(&img, &frame_dir.join(format!("frame_{:05}.png", i + 1))) {
                     err = Some(e);
                     break;
@@ -3076,15 +3091,10 @@ impl JApp {
                         err = crate::hq::save_gif(&gif_frames, &target, fps).err();
                     }
                     "mp4" => {
-                        *crate::threads::PLock::plock(&*status) = "Writing the MP4 video (through R)".into();
-                        err = crate::hq::save_mp4_with_r(&frame_dir, &target, fps).err();
-                        // the temporary frames are no longer needed
-                        if let Ok(rd) = crate::vfs::read_dir(&frame_dir) {
-                            for e in rd.flatten() {
-                                let _ = crate::vfs::remove_file(e.path());
-                            }
+                        *crate::threads::PLock::plock(&*status) = "Writing the MP4 video".into();
+                        if let Some(v) = video.take() {
+                            err = v.save(&target).err();
                         }
-                        let _ = crate::vfs::remove_dir(&frame_dir);
                     }
                     _ => {}
                 }

@@ -151,7 +151,7 @@ Every download writes `<name>_attribution.txt` beside `<name>.tif`. It holds:
 | Export | Format |
 |---|---|
 | Map / snapshot / render | PNG (sRGB 8-bit) with a pHYs chunk carrying the DPI |
-| Turntable | GIF (≤ 800 px wide), numbered PNG frames, or MP4 (H.264 through R's `av` package) |
+| Turntable | GIF (≤ 800 px wide), numbered PNG frames, or MP4 (H.264, encoded in the program; no R or ffmpeg needed) |
 | OBJ | `model.obj` (terrain grid, up to 1024 cells a side, with UVs), `model.mtl`, `model.png` (the map) |
 | STL | Binary STL of a closed solid (surface, walls and bottom), scaled to the print width in mm |
 | HTML | See below |
