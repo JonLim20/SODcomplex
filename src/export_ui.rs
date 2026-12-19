@@ -56,23 +56,30 @@ impl ExportKind {
 impl JApp {
     /// File → Open project: load a saved project into the code box and run it.
     pub(super) fn open_project_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex project", &["R", "r", "txt"]).pick_file() {
-            match std::fs::read_to_string(&p) {
-                Ok(code) => {
-                    self.output.push((format!("Opened project {}", p.display()), false));
-                    self.project_path = Some(p.clone());
-                    self.last_saved_code = String::new();
-                    self.code = code;
-                    self.run_code();
+        if let Some(p) = crate::dialog::FileDialog::new().add_filter("SODcomplex project", &["R", "r", "txt"]).pick_file() {
+            self.open_project_path(&p);
+        }
+    }
+
+    pub(super) fn open_project_path(&mut self, p: &std::path::Path) {
+        match crate::vfs::read_to_string(p) {
+            Ok(code) => {
+                self.output.push((format!("Opened project {}", p.display()), false));
+                // in the browser, saving goes to a download rather than back over the opened file
+                if !cfg!(target_arch = "wasm32") {
+                    self.project_path = Some(p.to_path_buf());
                 }
-                Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
+                self.last_saved_code = String::new();
+                self.code = code;
+                self.run_code();
             }
+            Err(e) => self.output.push((format!("Could not open {}: {e}", p.display()), true)),
         }
     }
 
     pub(super) fn open_last_autosave(&mut self) {
         let p = Self::autosave_file();
-        match std::fs::read_to_string(&p) {
+        match crate::vfs::read_to_string(&p) {
             Ok(code) => {
                 self.output.push((format!("Opened the autosave {}", p.display()), false));
                 self.code = code;
@@ -355,7 +362,7 @@ impl JApp {
             }
             ui.horizontal(|ui| {
                 if ui.button("Picture on top…").on_hover_text("Lay a picture (e.g. a PNG logo or frame with transparency) over the whole picture").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
+                    if let Some(p) = crate::dialog::FileDialog::new().set_title("Picture on top").add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
                         x.overlay_path = Some(p.display().to_string());
                     }
                 }
@@ -622,7 +629,7 @@ impl JApp {
             ExportKind::Map => {
                 let img = self.map_override.clone().or_else(|| self.map_img.clone());
                 if let Some(img) = img {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_map.png").save_file() {
+                    if let Some(p) = crate::dialog::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_map.png").save_file() {
                         match crate::export::save_png_dpi(&img, &p, self.map_dpi) {
                             Ok(()) => {
                                 self.output.push((format!("Saved map {}", p.display()), false));
@@ -637,27 +644,27 @@ impl JApp {
             }
             ExportKind::Snapshot => self.snapshot_dialog(),
             ExportKind::HighQuality => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_highquality.png").save_file() {
+                if let Some(p) = crate::dialog::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_highquality.png").save_file() {
                     self.start_highquality(p, None, None, self.hq_settings.clone(), None);
                 }
             }
             ExportKind::Turntable => {
                 let target = match self.movie_kind.as_str() {
-                    "MP4 video" => rfd::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("sodcomplex_turntable.mp4").save_file(),
-                    "Animated GIF" => rfd::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("sodcomplex_turntable.gif").save_file(),
-                    _ => rfd::FileDialog::new().set_title("Folder for the animation frames").pick_folder(),
+                    "MP4 video" => crate::dialog::FileDialog::new().add_filter("MP4 video", &["mp4"]).set_file_name("sodcomplex_turntable.mp4").save_file(),
+                    "Animated GIF" => crate::dialog::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name("sodcomplex_turntable.gif").save_file(),
+                    _ => crate::dialog::FileDialog::new().set_title("Folder for the animation frames").pick_folder(),
                 };
                 if let Some(t) = target {
                     self.start_movie(t, self.movie_frames, self.movie_fps, self.movie_oscillate);
                 }
             }
             ExportKind::Obj => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("sodcomplex_model.obj").save_file() {
+                if let Some(p) = crate::dialog::FileDialog::new().add_filter("OBJ model", &["obj"]).set_file_name("sodcomplex_model.obj").save_file() {
                     self.save_obj(&p);
                 }
             }
             ExportKind::Stl => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("sodcomplex_print.stl").save_file() {
+                if let Some(p) = crate::dialog::FileDialog::new().add_filter("STL", &["stl"]).set_file_name("sodcomplex_print.stl").save_file() {
                     self.save_stl(&p, self.stl_width_mm);
                 }
             }
@@ -666,16 +673,16 @@ impl JApp {
                 let name = crate::export_html::slug(&title);
                 if self.html_settings.folder {
                     // a new folder named after the scene, inside the folder chosen
-                    if let Some(parent) = rfd::FileDialog::new().set_title("Choose where to make the website folder").pick_folder() {
+                    if let Some(parent) = crate::dialog::FileDialog::new().set_title("Choose where to make the website folder").pick_folder() {
                         let mut dir = parent.join(format!("{name}_3d"));
                         let mut k = 2;
-                        while dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
+                        while dir.exists() && crate::vfs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
                             dir = parent.join(format!("{name}_3d_{k}"));
                             k += 1;
                         }
                         self.save_html(&dir);
                     }
-                } else if let Some(p) = rfd::FileDialog::new().add_filter("Web page", &["html", "htm"]).set_file_name(format!("{name}_3d.html")).save_file() {
+                } else if let Some(p) = crate::dialog::FileDialog::new().add_filter("Web page", &["html", "htm"]).set_file_name(format!("{name}_3d.html")).save_file() {
                     self.save_html(&p);
                 }
             }

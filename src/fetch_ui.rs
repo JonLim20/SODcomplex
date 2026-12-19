@@ -111,7 +111,7 @@ impl JApp {
     /// For checks (JT_FETCH_TEST=<folder>): download the elevation of a 15 km square over Ben
     /// MacDhui into that folder and open it, through the same steps as the buttons.
     pub(super) fn fetch_test(&mut self, dir: std::path::PathBuf) {
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::vfs::create_dir_all(&dir);
         let sq = Square::new(57.07, -3.67, 15.0);
         let path = dir.join(format!("{}_dem_30m.tif", sq.slug()));
         self.fetch.centre = Some((sq.lat, sq.lon));
@@ -125,6 +125,21 @@ impl JApp {
 
     /// The Get data view.
     pub(super) fn fetch_view(&mut self, ui: &mut egui::Ui) {
+        // the downloader is not in the browser version yet
+        #[cfg(target_arch = "wasm32")]
+        {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.heading("Get data is in the Windows version only, for now");
+                ui.add_space(8.0);
+                ui.label("The browser version can't download elevation tiles yet. Download the Windows version from the GitHub Releases page,");
+                ui.label("or open your own elevation file (GeoTIFF, .asc, CSV or greyscale PNG) with \"Open elevation file…\" or by dropping it on the page.");
+                ui.add_space(8.0);
+                ui.hyperlink_to("SODcomplex on GitHub", "https://github.com/JonLim20/SODcomplex/releases");
+            });
+            return;
+        }
+        #[allow(unreachable_code)]
         let ctx = ui.ctx().clone();
         self.fetch.loaders(&ctx);
         // first visit: the map opens over the current elevation data, if it has a map position
@@ -377,7 +392,7 @@ impl JApp {
                 };
                 (format!("{}_{tag}_{:.0}m_rgb.tif", sq.slug(), sq.img_res), "Imagery GeoTIFF")
             };
-            if let Some(mut path) = rfd::FileDialog::new().add_filter(filter, &["tif", "tiff"]).set_file_name(&name).save_file() {
+            if let Some(mut path) = crate::dialog::FileDialog::new().add_filter(filter, &["tif", "tiff"]).set_file_name(&name).save_file() {
                 if path.extension().is_none() {
                     path.set_extension("tif");
                 }

@@ -514,7 +514,7 @@ pub fn apply_extras(img: &mut Img, ex: &SnapshotExtras) {
 /// Write frames as an animated GIF (loops forever).
 pub fn save_gif(frames: &[Img], path: &Path, fps: f32) -> Result<(), String> {
     use image::codecs::gif::{GifEncoder, Repeat};
-    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let f = crate::vfs::File::create(path).map_err(|e| e.to_string())?;
     let mut enc = GifEncoder::new_with_speed(std::io::BufWriter::new(f), 10);
     enc.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
     let ms = (1000.0 / fps.max(1.0)).round() as u32;
@@ -540,7 +540,7 @@ pub fn find_rscript() -> Option<std::path::PathBuf> {
         }
     }
     for root in ["C:/Program Files/R", "C:/Program Files (x86)/R"] {
-        if let Ok(rd) = std::fs::read_dir(root) {
+        if let Ok(rd) = crate::vfs::read_dir(root) {
             let mut v: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path().join("bin").join("Rscript.exe")).filter(|p| p.exists()).collect();
             v.sort();
             if let Some(p) = v.pop() {
