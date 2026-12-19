@@ -144,3 +144,72 @@ pub fn show_busy(busy: bool) {
         }
     }
 }
+
+// ------------------------------------------------------------------ fetching from the web
+
+#[wasm_bindgen(inline_js = r#"
+export async function sod_fetch(url) {
+  try {
+    const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!r.ok) return null;
+    return new Uint8Array(await r.arrayBuffer());
+  } catch (e) {
+    return null;
+  }
+}
+"#)]
+extern "C" {
+    fn sod_fetch(url: &str) -> js_sys::Promise;
+}
+
+/// Fetch an address with the browser (None when it fails, or the site refuses the page).
+/// Only from the page's main thread.
+pub async fn get(url: &str) -> Option<Vec<u8>> {
+    let v = wasm_bindgen_futures::JsFuture::from(sod_fetch(url)).await.ok()?;
+    if v.is_null() || v.is_undefined() {
+        return None;
+    }
+    let bytes = js_sys::Uint8Array::new(&v).to_vec();
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// Fetch a list of (address, second address, file) into the in-memory files, eight at a time,
+/// counting each one finished in `prog.done`; then call `then` (also when cancelled).
+pub fn fetch_all(list: Vec<(String, Option<String>, std::path::PathBuf)>, prog: std::sync::Arc<crate::fetch::Progress>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, then: impl FnOnce() + 'static) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::atomic::Ordering;
+    let n = list.len().clamp(1, 8);
+    let queue = Rc::new(RefCell::new(std::collections::VecDeque::from(list)));
+    let left = Rc::new(std::cell::Cell::new(n));
+    let then: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::new(RefCell::new(Some(Box::new(then))));
+    for _ in 0..n {
+        let (queue, left, then, prog, cancel) = (queue.clone(), left.clone(), then.clone(), prog.clone(), cancel.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Some((url, second, path)) = queue.borrow_mut().pop_front() else { break };
+                let mut got = get(&url).await;
+                if got.is_none() {
+                    if let Some(u) = second {
+                        got = get(&u).await;
+                    }
+                }
+                if let Some(b) = got {
+                    let _ = crate::vfs::write(&path, b);
+                }
+                prog.done.fetch_add(1, Ordering::Relaxed);
+                repaint();
+            }
+            left.set(left.get() - 1);
+            if left.get() == 0 {
+                if let Some(f) = then.borrow_mut().take() {
+                    f();
+                }
+                repaint();
+            }
+        });
+    }
+}
