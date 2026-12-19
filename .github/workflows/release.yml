@@ -1,17 +1,22 @@
-# Publishes a Windows release. Push a tag such as v1.28 (or run this workflow by hand
-# with a tag name) and it builds SODcomplex.exe, zips it as SODcomplex/SODcomplex.exe
-# with the README and licence, and attaches the zip and the bare .exe to a GitHub
-# Release for that tag. The release is created if it doesn't exist yet.
+# Publishes a Windows release: builds SODcomplex.exe, zips it as SODcomplex/SODcomplex.exe
+# with the README and licence, and attaches the zip and the bare .exe to a GitHub Release.
+# It runs by itself whenever the program changes on main (tag v1.28.<run number>,
+# e.g. v1.28.4; change 1.28 in TAG below for a bigger step). Pushing a tag such as v1.30, or running
+# it by hand with a tag name, releases under that tag instead. The release is created if it
+# doesn't exist yet.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    # only changes to the program itself make a new release (not docs or workflows)
+    paths: ["src/**", "assets/**", "Cargo.toml", "Cargo.lock"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (created on the current commit if missing), e.g. v1.28"
-        required: true
+        description: "Tag to release, e.g. v1.30 (leave empty for the next automatic number)"
+        required: false
 
 permissions:
   contents: write
@@ -24,7 +29,7 @@ jobs:
     name: Build and publish Windows release
     runs-on: windows-latest
     env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      TAG: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('v1.28.{0}', github.run_number) }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4

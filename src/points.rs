@@ -41,8 +41,36 @@ impl JApp {
 
     /// Vector layers → New point layer…: choose the file, then start adding points.
     pub(super) fn new_point_layer(&mut self) {
+        // the browser keeps the points in its own storage (a download for every point added
+        // would leave a new file on the computer each time); "Download points" saves a copy
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut k = 1;
+            let p = loop {
+                let name = if k == 1 { "my_points.geojson".to_string() } else { format!("my_points_{k}.geojson") };
+                let p = PathBuf::from(format!("/local/points/{name}"));
+                let taken = crate::vfs::metadata(&p).is_ok() || self.map.vectors.iter().any(|l| l.data.path == p.display().to_string());
+                if !taken {
+                    break p;
+                }
+                k += 1;
+            };
+            self.start_point_layer(p);
+            return;
+        }
+        #[allow(unreachable_code)]
         let Some(p) = crate::dialog::FileDialog::new().add_filter("GeoJSON points", &["geojson"]).set_file_name("my_points.geojson").save_file() else { return };
         self.start_point_layer(p);
+    }
+
+    /// The browser's "Download points": a copy of a point layer's file, as a download.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn download_points(&mut self, path: &str) {
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "points.geojson".into());
+        match crate::vfs::read(path).and_then(|b| crate::vfs::write(format!("/downloads/{name}"), b)) {
+            Ok(()) => self.output.push((format!("Downloaded the points as {name}"), false)),
+            Err(e) => self.output.push((format!("Could not download the points: {e}"), true)),
+        }
     }
 
     /// For checking point layers without clicking (JT_POINT_TEST=<file.geojson>): make the layer,
@@ -84,6 +112,8 @@ impl JApp {
         let data = l.data.clone();
         l.style.refresh_categories(&data);
         self.output.push((format!("New point layer {}: click the 2D map or the 3D model to add points; Stop editing when done.", p.display()), false));
+        #[cfg(target_arch = "wasm32")]
+        self.output.push(("The points are kept in this browser. Use \"Download points\" on the layer to save a copy as a GeoJSON file.".into(), false));
         self.point_edit = Some(PointEdit { path: p, pending: None, name: String::new(), class: String::new(), focus: false });
         self.tab = super::Tab::Map;
         // the new layer shows in the panel straight away, on the panel's map
