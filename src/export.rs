@@ -41,9 +41,13 @@ pub fn open_in_viewer(path: &Path) {
     let r = std::process::Command::new("open").arg(&p).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(&p).spawn();
-    // the browser already shows the download
+    // the browser shows it over the program (and has downloaded it)
     #[cfg(target_arch = "wasm32")]
-    let r: Result<(), ()> = { let _ = &p; Ok(()) };
+    let r: Result<(), ()> = {
+        let _ = &p;
+        crate::web::show_file(path);
+        Ok(())
+    };
     let _ = r;
 }
 
