@@ -104,11 +104,16 @@ eframe's window, graphics and platform layers). Nothing else is linked in.
 - GMRT (Global Multi-Resolution Topography): Ryan et al. (2009), *Geochem. Geophys. Geosyst.*
   10, Q03014, doi:10.1029/2008GC002332. From the Lamont-Doherty Earth Observatory, under
   CC BY 4.0. Not for marine navigation.
-- Sentinel-2 cloudless by EOX IT Services GmbH (2024: CC BY-NC-SA 4.0; 2016: CC BY 4.0),
-  containing modified Copernicus Sentinel data.
+- EOxCloudless (Sentinel-2 cloudless) by EOX IT Services GmbH, https://cloudless.eox.at
+  (2024: CC BY-NC-SA 4.0, non-commercial only; 2016: CC BY 4.0), containing modified
+  Copernicus Sentinel data.
 - USGS The National Map orthoimagery: US public domain.
-- Downloader map tiles: OpenTopoMap (CC-BY-SA, © OpenStreetMap contributors). Place search:
-  OpenStreetMap Nominatim.
+- Downloader map tiles: OpenTopoMap (CC-BY-SA, © OpenStreetMap contributors), with EOX::Maps
+  Terrain (data © OpenStreetMap contributors and others, rendering © EOX) as the backup map.
+  Place search: OpenStreetMap Nominatim (© OpenStreetMap contributors, ODbL).
+- Credits travel with your work: every Get data download has an `_attribution.txt` file, and
+  pictures, videos, web pages and 3D models made from downloaded data get a `_credits.txt` file
+  (shown in the Output panel in the browser). Give that credit wherever you share the result.
 - Scientific colour maps: Fabio Crameri (https://www.fabiocrameri.ch/colourmaps/), version 7.0:
   the 35 maps' colour stops are built in.
 - Sample elevation: Kayira, Ben MacDhui, Tasik Kenyir and Red Lake, supplied with the project;

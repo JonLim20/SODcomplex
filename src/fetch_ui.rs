@@ -285,6 +285,10 @@ impl JApp {
                 f.results.clear();
             }
         });
+        ui.small(RichText::new("Place search: © OpenStreetMap contributors (Nominatim)").weak()).on_hover_text(
+            "Place names come from OpenStreetMap's Nominatim search service. The data is © OpenStreetMap contributors, under the Open Database License (ODbL). \
+             The app searches only when you press Search or Enter, as Nominatim's usage policy asks.",
+        );
         if f.searching.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -307,8 +311,12 @@ impl JApp {
         // ---- map and square
         ui.horizontal(|ui| {
             ui.label("Basemap:");
-            ui.selectable_value(&mut f.basemap, Source::Topo, "Topographic");
-            ui.selectable_value(&mut f.basemap, Source::S2_2024, "Satellite");
+            ui.selectable_value(&mut f.basemap, Source::Topo, "Topographic").on_hover_text(
+                "OpenTopoMap's topographic map (CC-BY-SA, map data © OpenStreetMap contributors). Where it has no tile, EOX's terrain map stands in. Their credit is shown in the map's corner.",
+            );
+            ui.selectable_value(&mut f.basemap, Source::S2_2024, "Satellite").on_hover_text(
+                "EOxCloudless Sentinel-2 cloud-free satellite mosaic, 2024, by EOX IT Services GmbH (CC BY-NC-SA 4.0: non-commercial use only). Its credit is shown in the map's corner.",
+            );
         });
         ui.add_space(4.0);
         ui.label(RichText::new("Sampling square").strong());
