@@ -3,6 +3,7 @@
 //! Each placed object has a position on the map (as a share of its width and height, so it
 //! stays put when the grid is made finer), a size in metres, a turn, a height above the ground
 //! and an optional colour. render3d turns them into triangles standing on the ground.
+use crate::threads::PLock;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -557,12 +558,12 @@ pub fn mesh_for_detail(o: &Object3D, low: bool) -> Arc<Mesh> {
     static CACHE: OnceLock<Mutex<HashMap<String, Arc<Mesh>>>> = OnceLock::new();
     let key = if o.kind == "file" { format!("file:{}", o.file) } else if low { format!("{}:low", o.kind) } else { o.kind.clone() };
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(m) = cache.lock().unwrap().get(&key) {
+    if let Some(m) = cache.plock().get(&key) {
         return m.clone();
     }
     let mesh = if o.kind == "file" { load_obj(&o.file).unwrap_or_else(|_| sample_mesh("rock")) } else { sample_mesh_detail(&o.kind, low) };
     let mesh = Arc::new(mesh);
-    cache.lock().unwrap().insert(key, mesh.clone());
+    cache.plock().insert(key, mesh.clone());
     mesh
 }
 

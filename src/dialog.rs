@@ -24,13 +24,16 @@ pub use web::*;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use crate::threads::PLock;
     use std::path::PathBuf;
     use std::sync::Mutex;
 
     static PICKED: Mutex<Vec<(String, Vec<PathBuf>)>> = Mutex::new(Vec::new());
 
     pub fn take_picked() -> Vec<(String, Vec<PathBuf>)> {
-        std::mem::take(&mut *PICKED.lock().unwrap())
+        // the page also hands over the downloads that workers saved since the last frame
+        crate::vfs::flush();
+        std::mem::take(&mut *PICKED.plock())
     }
 
     #[derive(Default)]
@@ -84,7 +87,7 @@ mod web {
             crate::web::choose_files(&accept.join(","), multiple, move |got| {
                 let paths: Vec<PathBuf> = got.into_iter().map(|(name, bytes)| crate::vfs::add_upload(&name, bytes)).collect();
                 if !paths.is_empty() {
-                    PICKED.lock().unwrap().push((key, paths));
+                    PICKED.plock().push((key, paths));
                 }
             });
         }

@@ -24,18 +24,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Rust with the WebAssembly target
+      - name: Rust (stable and nightly) with the WebAssembly target
+        # nightly rebuilds the standard library with threads for the threaded build
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install nightly --profile minimal --target wasm32-unknown-unknown --component rust-src
           rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Install trunk
         run: |
           curl -sSL "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C /usr/local/bin
           trunk --version
-      - name: Build
+      - name: Build (threaded at the top, single-threaded fallback in st/)
         # the site lives at https://<owner>.github.io/<repository>/
-        run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
+        run: web/build.sh "/${{ github.event.repository.name }}/"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

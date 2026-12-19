@@ -43,7 +43,7 @@ pub fn open_in_viewer(path: &Path) {
     let r = std::process::Command::new("xdg-open").arg(&p).spawn();
     // the browser already shows the download
     #[cfg(target_arch = "wasm32")]
-    let r: Result<(), ()> = Ok(());
+    let r: Result<(), ()> = { let _ = &p; Ok(()) };
     let _ = r;
 }
 
