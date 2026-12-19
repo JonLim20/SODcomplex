@@ -12,13 +12,26 @@ path = "src/main.rs"
 eframe = "0.29"
 rayon = "1.10"
 ab_glyph = "0.2"
-rfd = "0.15"
+# std::time::Instant panics in the browser; this is the same type on the desktop
+web-time = "1"
 tiff = "0.9"
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 # already used by tiff and png; read directly for TIFFs the tiff decoder refuses
 weezl = "=0.1.12"
 flate2 = "=1.1.11"
+
+# the desktop build only: native file dialogs (the browser build has its own, in dialog.rs)
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rfd = "0.15"
+
+# the browser build (see docs/BUILDING.md, "Web version")
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Storage", "Location", "HtmlInputElement", "FileList", "File"] }
+log = "0.4"
 
 [profile.dev]
 opt-level = 2

@@ -1,0 +1,235 @@
+//! Files, on the desktop and in the browser.
+//!
+//! On the desktop this is simply `std::fs`. In the browser there is no file system, so this
+//! keeps files in memory instead, with the same function names and signatures:
+//!
+//! - files the person opens (with a file dialog or by dropping them on the page) are put under
+//!   `/uploads/`, and the program then reads them by path as it does on the desktop;
+//! - a file written under `/downloads/` (where the web "save" dialog points) is also handed to
+//!   the browser as a download;
+//! - a file written under `/local/` is also kept in the browser's local storage, so it is still
+//!   there next visit (used for the autosave).
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use std::fs::*;
+
+#[cfg(target_arch = "wasm32")]
+pub use web::*;
+
+/// `image::open`, reading through this module (so uploads open in the browser).
+pub fn open_image<P: AsRef<std::path::Path>>(p: P) -> image::ImageResult<image::DynamicImage> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return image::open(p);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let bytes = read(p.as_ref()).map_err(image::ImageError::IoError)?;
+        let fmt = image::ImageFormat::from_path(p.as_ref()).ok();
+        let mut r = image::ImageReader::new(std::io::Cursor::new(bytes));
+        match fmt {
+            Some(f) => r.set_format(f),
+            None => r = r.with_guessed_format().map_err(image::ImageError::IoError)?,
+        }
+        r.decode()
+    }
+}
+
+/// `image::save_buffer`, writing through this module (so saves download in the browser).
+pub fn save_image_buffer<P: AsRef<std::path::Path>>(p: P, buf: &[u8], w: u32, h: u32, color: image::ColorType) -> image::ImageResult<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return image::save_buffer(p, buf, w, h, color);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let fmt = image::ImageFormat::from_path(p.as_ref())?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::write_buffer_with_format(&mut out, buf, w, h, color, fmt)?;
+        write(p, out.into_inner()).map_err(image::ImageError::IoError)
+    }
+}
+
+/// A folder for temporary files (kept in memory in the browser).
+pub fn temp_dir() -> std::path::PathBuf {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::env::temp_dir();
+    #[cfg(target_arch = "wasm32")]
+    return std::path::PathBuf::from("/tmp");
+}
+
+/// This program's process id (the browser has none: 0).
+pub fn pid() -> u32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::process::id();
+    #[cfg(target_arch = "wasm32")]
+    return 0;
+}
+
+/// Run `f` in the background. The browser build runs one thread for now, so there it runs
+/// straight away and the caller gets its result on the next frame as usual.
+pub fn spawn<F: FnOnce() + Send + 'static>(f: F) {
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(f);
+    #[cfg(target_arch = "wasm32")]
+    f();
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::collections::HashMap;
+    use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    fn files() -> &'static Mutex<HashMap<String, Arc<Vec<u8>>>> {
+        static F: OnceLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> = OnceLock::new();
+        F.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn key(p: &Path) -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') { s } else { format!("/{s}") }
+    }
+
+    fn not_found(p: &Path) -> io::Error {
+        io::Error::new(io::ErrorKind::NotFound, format!("{} is not open in this browser tab", p.display()))
+    }
+
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok()?
+    }
+
+    /// Put a file the person gave us (upload or drop) where the program can read it.
+    pub fn add_upload(name: &str, bytes: Vec<u8>) -> PathBuf {
+        let name = name.replace(['/', '\\'], "_");
+        let p = PathBuf::from(format!("/uploads/{name}"));
+        files().lock().unwrap().insert(key(&p), Arc::new(bytes));
+        p
+    }
+
+    fn get(p: &Path) -> io::Result<Arc<Vec<u8>>> {
+        let k = key(p);
+        if let Some(b) = files().lock().unwrap().get(&k) {
+            return Ok(b.clone());
+        }
+        if k.starts_with("/local/") {
+            if let Some(s) = storage().and_then(|s| s.get_item(&format!("sodcomplex:{k}")).ok().flatten()) {
+                return Ok(Arc::new(s.into_bytes()));
+            }
+        }
+        Err(not_found(p))
+    }
+
+    fn put(p: &Path, bytes: Vec<u8>) {
+        let k = key(p);
+        if k.starts_with("/downloads/") {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
+            crate::web::download(&name, &bytes);
+        }
+        if k.starts_with("/local/") {
+            if let (Some(st), Ok(s)) = (storage(), std::str::from_utf8(&bytes)) {
+                let _ = st.set_item(&format!("sodcomplex:{k}"), s);
+            }
+        }
+        files().lock().unwrap().insert(k, Arc::new(bytes));
+    }
+
+    pub fn read<P: AsRef<Path>>(p: P) -> io::Result<Vec<u8>> {
+        get(p.as_ref()).map(|b| b.to_vec())
+    }
+    pub fn read_to_string<P: AsRef<Path>>(p: P) -> io::Result<String> {
+        String::from_utf8(read(p)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+    pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, c: C) -> io::Result<()> {
+        put(p.as_ref(), c.as_ref().to_vec());
+        Ok(())
+    }
+    pub fn create_dir_all<P: AsRef<Path>>(_: P) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
+        files().lock().unwrap().remove(&key(p.as_ref()));
+        Ok(())
+    }
+    pub fn remove_dir<P: AsRef<Path>>(_: P) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(a: P, b: Q) -> io::Result<()> {
+        let v = files().lock().unwrap().remove(&key(a.as_ref())).ok_or_else(|| not_found(a.as_ref()))?;
+        put(b.as_ref(), v.to_vec());
+        Ok(())
+    }
+    pub fn canonicalize<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
+        Ok(PathBuf::from(key(p.as_ref())))
+    }
+
+    pub struct Metadata(u64);
+    impl Metadata {
+        pub fn len(&self) -> u64 {
+            self.0
+        }
+    }
+    pub fn metadata<P: AsRef<Path>>(p: P) -> io::Result<Metadata> {
+        get(p.as_ref()).map(|b| Metadata(b.len() as u64))
+    }
+
+    pub struct DirEntry(PathBuf);
+    impl DirEntry {
+        pub fn path(&self) -> PathBuf {
+            self.0.clone()
+        }
+    }
+    pub type ReadDir = std::vec::IntoIter<io::Result<DirEntry>>;
+    pub fn read_dir<P: AsRef<Path>>(p: P) -> io::Result<ReadDir> {
+        let mut dir = key(p.as_ref());
+        if !dir.ends_with('/') {
+            dir.push('/');
+        }
+        let v: Vec<io::Result<DirEntry>> = files()
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with(&dir) && !k[dir.len()..].contains('/'))
+            .map(|k| Ok(DirEntry(PathBuf::from(k))))
+            .collect();
+        Ok(v.into_iter())
+    }
+
+    /// A file being read or written; a written one is stored when it is dropped.
+    pub struct File {
+        path: PathBuf,
+        buf: Cursor<Vec<u8>>,
+        writing: bool,
+    }
+    impl File {
+        pub fn create<P: AsRef<Path>>(p: P) -> io::Result<File> {
+            Ok(File { path: p.as_ref().to_path_buf(), buf: Cursor::new(Vec::new()), writing: true })
+        }
+        pub fn open<P: AsRef<Path>>(p: P) -> io::Result<File> {
+            let b = get(p.as_ref())?;
+            Ok(File { path: p.as_ref().to_path_buf(), buf: Cursor::new(b.to_vec()), writing: false })
+        }
+    }
+    impl Read for File {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.buf.read(out)
+        }
+    }
+    impl Write for File {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.buf.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Seek for File {
+        fn seek(&mut self, s: SeekFrom) -> io::Result<u64> {
+            self.buf.seek(s)
+        }
+    }
+    impl Drop for File {
+        fn drop(&mut self) {
+            if self.writing {
+                put(&self.path, std::mem::take(self.buf.get_mut()));
+            }
+        }
+    }
+}

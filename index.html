@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SODcomplex</title>
+  <meta name="description" content="SODcomplex: shaded 2D and 3D maps from elevation data, in your browser. Free and open.">
+  <link data-trunk rel="rust" data-wasm-opt="s" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" data-bin="sodcomplex">
+  <link data-trunk rel="icon" href="assets/sodsymbol.png">
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1b1b1b; }
+    canvas#sodcomplex_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #loading, #crash { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      font: 16px system-ui, sans-serif; color: #ddd; text-align: center; padding: 24px; box-sizing: border-box; }
+    #crash { display: none; white-space: pre-wrap; background: #2a1414; color: #fcc; z-index: 10; font-family: monospace; }
+  </style>
+</head>
+<body>
+  <canvas id="sodcomplex_canvas"></canvas>
+  <div id="loading"><p>Loading SODcomplex…<br><small>The first visit downloads about 10 MB.</small></p></div>
+  <div id="crash"></div>
+</body>
+</html>

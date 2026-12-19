@@ -125,14 +125,48 @@ DATA_AND_FORMATS.md). To add or replace a sample:
 4. To make it a preset, add `assets/presets/<name>.R` (a project using
    `use_heightmap(sample = "<name>")`) and a line in `PRESETS`.
 
+## Web version
+
+The same program also runs in a web browser, compiled to WebAssembly with
+[trunk](https://trunkrs.dev). `index.html` and `Trunk.toml` at the top of the repository
+describe the page.
+
+```text
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk     # or download trunk from its GitHub releases
+trunk serve --release            # try it at http://127.0.0.1:8080
+trunk build --release            # the site, in dist/
+```
+
+The workflow `.github/workflows/pages.yml` builds the site and publishes it on GitHub Pages at
+every push to `main`. Turn it on once in the repository's Settings > Pages > Build and
+deployment > Source: "GitHub Actions".
+
+What differs in the browser:
+
+- **Files.** The browser has no file system, so `vfs.rs` keeps files in memory with the same
+  functions as `std::fs`. Files the person opens (with a button or by dropping them on the
+  page) go under `/uploads/`. Anything written under `/downloads/` is also handed to the
+  browser as a download. The autosave goes under `/local/` and is kept in the browser's local
+  storage. `dialog.rs` stands in for `rfd`: save dialogs answer with a `/downloads/` path at
+  once, and open dialogs show the browser's file chooser. Because the browser hands the file
+  over later, the app collects it on a later frame (`take_picked`) and does what the button
+  would have done, matched on the dialog's title or first filter name (`JApp::picked`). A new
+  open dialog needs a line there.
+- **One thread.** Background jobs (`pipeline::Worker`, `vfs::spawn`) run on the page's own
+  thread for now, so the page pauses while a big render or export works. Rayon falls back to
+  the current thread.
+- **Not yet in the browser:** Get data (the downloader calls `curl.exe`, and the tile servers'
+  CORS rules would need checking), MP4 turntables (they need R), and opening exported files
+  in a viewer. Turntable frames and website folders download one file at a time.
+
 ## Automatic builds (GitHub Actions)
 
 - **CI** (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request. On
   Windows it runs `cargo test` and builds the release `.exe`; the zipped `SODcomplex` folder
   can be downloaded from the run's page for 30 days. A second job checks that the code
-  compiles for the web (`wasm32-unknown-unknown`). Until the web version is finished, compile errors
-  only show as a warning and an error count in the run summary; set `WASM_MUST_PASS` to
-  `"true"` in `ci.yml` once it compiles.
+  compiles for the web (`wasm32-unknown-unknown`) and fails if it doesn't
+  (`WASM_MUST_PASS` in `ci.yml`).
 - **Release** (`.github/workflows/release.yml`) runs when a tag starting with `v` is pushed,
   for example `git tag v1.28 && git push origin v1.28`, or by hand from the Actions tab with a
   tag name. It runs the tests, builds the `.exe`, and attaches `SODcomplex-<tag>-windows.zip`
