@@ -5,6 +5,7 @@ mod app;
 mod beta;
 mod clouds;
 mod detail;
+mod dialog;
 mod export;
 mod export_html;
 mod fetch;
@@ -21,11 +22,20 @@ mod script;
 mod shade;
 mod terrain;
 mod vector;
+mod vfs;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
-use eframe::egui;
-use std::path::PathBuf;
+/// The browser version starts here (trunk builds it; see docs/BUILDING.md).
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    web::start();
+}
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
+    use eframe::egui;
+    use std::path::PathBuf;
     let args: Vec<String> = std::env::args().collect();
     let mut screenshot: Option<PathBuf> = None;
     let mut open: Vec<PathBuf> = Vec::new();

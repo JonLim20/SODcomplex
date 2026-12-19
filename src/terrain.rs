@@ -16,7 +16,7 @@ pub struct Loaded {
 /// The coordinate system from a .prj file beside the data, if there is one.
 fn prj_crs(path: &Path) -> Option<crate::vector::Crs> {
     for e in ["prj", "PRJ"] {
-        if let Ok(t) = std::fs::read_to_string(path.with_extension(e)) {
+        if let Ok(t) = crate::vfs::read_to_string(path.with_extension(e)) {
             return Some(crate::vector::Crs::from_wkt(&t));
         }
     }
@@ -48,7 +48,7 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
 }
 
 fn load_picture(path: &Path) -> Result<Loaded, String> {
-    let img = image::open(path).map_err(|e| e.to_string())?;
+    let img = crate::vfs::open_image(path).map_err(|e| e.to_string())?;
     let g16 = img.to_luma16();
     let (w, h) = g16.dimensions();
     let deep = matches!(img.color(), image::ColorType::L16 | image::ColorType::La16 | image::ColorType::Rgb16 | image::ColorType::Rgba16);
@@ -64,7 +64,7 @@ fn load_picture(path: &Path) -> Result<Loaded, String> {
 }
 
 fn load_asc(path: &Path) -> Result<Loaded, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::vfs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut ncols = 0usize;
     let mut nrows = 0usize;
     let mut cellsize = None;
@@ -134,7 +134,7 @@ fn cell_to_zscale(c: f32) -> f32 {
 }
 
 fn load_text(path: &Path) -> Result<Loaded, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::vfs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut rows: Vec<Vec<f32>> = Vec::new();
     for line in text.lines() {
         let vals: Vec<f32> = line
@@ -173,7 +173,7 @@ fn load_text(path: &Path) -> Result<Loaded, String> {
 }
 
 fn load_tiff(path: &Path) -> Result<Loaded, String> {
-    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let f = crate::vfs::File::open(path).map_err(|e| e.to_string())?;
     tiff_from(std::io::BufReader::new(f))
 }
 
@@ -673,7 +673,7 @@ mod pack_tests {
     fn original(kind: &str) -> Option<Loaded> {
         use std::io::Read;
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(format!("{kind}.tif.gz"));
-        let f = std::fs::File::open(&p).ok()?;
+        let f = crate::vfs::File::open(&p).ok()?;
         let mut raw = Vec::new();
         flate2::read::GzDecoder::new(f).read_to_end(&mut raw).unwrap();
         Some(tiff_from(std::io::Cursor::new(raw)).unwrap())
@@ -688,7 +688,7 @@ mod pack_tests {
             let Some(l) = original(k) else { continue };
             let packed = pack(&l);
             let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(format!("{k}.sodem.gz"));
-            std::fs::write(&out, &packed).unwrap();
+            crate::vfs::write(&out, &packed).unwrap();
             eprintln!("{k}: {} bytes", packed.len());
         }
     }

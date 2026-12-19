@@ -9,7 +9,7 @@ use crate::shade;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 #[path = "export_ui.rs"]
 mod export_ui;
@@ -302,7 +302,7 @@ impl JApp {
                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             ] {
-                if let Ok(bytes) = std::fs::read(p) {
+                if let Ok(bytes) = crate::vfs::read(p) {
                     fonts.font_data.insert("bold".into(), egui::FontData::from_owned(bytes));
                     fonts.families.insert(egui::FontFamily::Name("bold".into()), vec!["bold".into(), "Ubuntu-Light".into()]);
                     bold_font = true;
@@ -499,7 +499,7 @@ impl JApp {
             app.open_preset("kayira_start");
         }
         if let Some(s) = script {
-            match std::fs::read_to_string(&s) {
+            match crate::vfs::read_to_string(&s) {
                 Ok(code) => {
                     app.code = code;
                     app.run_code();
@@ -689,6 +689,30 @@ impl JApp {
     /// New elevation data the person chose (opened, dropped or downloaded): the project starts
     /// afresh around it, every setting back to its start. (A project opening its own data keeps
     /// its settings; that goes through open_file directly.)
+    /// Files the browser's file chooser handed over: do what the button that asked would have.
+    fn picked(&mut self, key: &str, paths: Vec<PathBuf>) {
+        let Some(first) = paths.first().cloned() else { return };
+        match key {
+            "Elevation data" => self.open_new_data(&first),
+            "SODcomplex / R script" => {
+                if let Ok(s) = crate::vfs::read_to_string(&first) {
+                    self.code = s;
+                }
+            }
+            "SODcomplex project" => self.open_project_path(&first),
+            "Raster" => self.load_raster(&first),
+            "Picture on the sides" => self.load_base_picture(&first),
+            "Picture on top" => self.extras.overlay_path = Some(first.display().to_string()),
+            "Vector data" => {
+                for p in &paths {
+                    self.add_vector_file(p);
+                }
+            }
+            "OBJ model" => self.load_obj_file(&first),
+            _ => self.open_many(&paths),
+        }
+    }
+
     fn open_new_data(&mut self, p: &Path) {
         self.reset_project();
         self.code_snapshot.clear();
@@ -934,7 +958,7 @@ impl JApp {
     /// Export graphics and save project → Save project as: choose a file, then save there.
     fn save_project_dialog(&mut self) {
         let name = Path::new(&self.data_name).file_stem().map(|s| s.to_string_lossy().replace(':', "").replace(' ', "_")).unwrap_or_else(|| "project".into());
-        if let Some(p) = rfd::FileDialog::new()
+        if let Some(p) = crate::dialog::FileDialog::new()
             .add_filter("SODcomplex project (R-style code)", &["R"])
             .add_filter("Text", &["txt"])
             .set_file_name(format!("{name}_sodcomplex.R"))
@@ -955,7 +979,11 @@ impl JApp {
 
     /// Where unsaved work is autosaved: Documents\SODcomplex\autosave_sodcomplex.R.
     fn autosave_file() -> PathBuf {
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        // the browser keeps it in its local storage
+        #[cfg(target_arch = "wasm32")]
+        return PathBuf::from("/local/autosave_sodcomplex.R");
+        #[allow(unreachable_code)]
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(crate::vfs::temp_dir);
         home.join("Documents").join("SODcomplex").join("autosave_sodcomplex.R")
     }
 
@@ -967,7 +995,7 @@ impl JApp {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
                 p.with_file_name(format!("{stem}_paint_{}.png", layer + 1))
             }
-            None => Self::autosave_file().with_file_name(format!("paint_{}_{}.png", std::process::id(), layer + 1)),
+            None => Self::autosave_file().with_file_name(format!("paint_{}_{}.png", crate::vfs::pid(), layer + 1)),
         }
     }
 
@@ -988,9 +1016,9 @@ impl JApp {
         }
         let code = self.make_code();
         if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::vfs::create_dir_all(dir);
         }
-        match std::fs::write(p, &code) {
+        match crate::vfs::write(p, &code) {
             Ok(()) => {
                 self.last_saved_code = code;
                 self.last_autosave = Instant::now();
@@ -1644,7 +1672,7 @@ impl JApp {
         let status = self.export_status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
-        std::thread::spawn(move || {
+        crate::vfs::spawn(move || {
             let st = |s: &str| *status.lock().unwrap() = s.to_string();
             if let Some((cp, sun_alt, darken, zs)) = cloud_job {
                 st("High quality: cloud shadows");
@@ -1938,7 +1966,7 @@ impl JApp {
                 ui.separator();
                 if ui.button("Open elevation file…").on_hover_text(tip("Open elevation file…")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new()
+                    if let Some(p) = crate::dialog::FileDialog::new()
                         .add_filter("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
                         .pick_file()
                     {
@@ -1955,7 +1983,7 @@ impl JApp {
                 });
                 if ui.button("Save elevation data (CSV)…").on_hover_text("The working elevation matrix as numbers").clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("sodcomplex_elevation.csv").save_file() {
+                    if let Some(p) = crate::dialog::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("sodcomplex_elevation.csv").save_file() {
                         match crate::export::save_csv(&self.hm, &p) {
                             Ok(()) => self.output.push((format!("Saved elevation {}", p.display()), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
@@ -1965,16 +1993,16 @@ impl JApp {
                 ui.separator();
                 if ui.button("Open code file…").on_hover_text(tip("Open code file…")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("SODcomplex / R script", &["r", "R", "txt"]).pick_file() {
-                        if let Ok(s) = std::fs::read_to_string(&p) {
+                    if let Some(p) = crate::dialog::FileDialog::new().add_filter("SODcomplex / R script", &["r", "R", "txt"]).pick_file() {
+                        if let Ok(s) = crate::vfs::read_to_string(&p) {
                             self.code = s;
                         }
                     }
                 }
                 if ui.button("Save code file…").on_hover_text("The code box, to keep or to run again later").clicked() {
                     ui.close_menu();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("R script", &["R"]).set_file_name("sodcomplex_script.R").save_file() {
-                        match std::fs::write(&p, &self.code) {
+                    if let Some(p) = crate::dialog::FileDialog::new().add_filter("R script", &["R"]).set_file_name("sodcomplex_script.R").save_file() {
+                        match crate::vfs::write(&p, &self.code) {
                             Ok(()) => self.output.push((format!("Saved code {}", p.display()), false)),
                             Err(e) => self.output.push((format!("Could not save: {e}"), true)),
                         }
@@ -2117,7 +2145,7 @@ impl JApp {
     }
 
     fn snapshot_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
+        if let Some(p) = crate::dialog::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
             match self.snapshot(&p, None, None, None) {
                 Ok(()) => {
                     self.output.push((format!("Saved snapshot {}", p.display()), false));
@@ -2142,7 +2170,7 @@ impl JApp {
                 .on_hover_text("Open your own elevation data: GeoTIFF, ESRI ASCII (.asc), CSV/TXT grid, or greyscale PNG. You can also drag files onto the window.")
                 .clicked()
             {
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::dialog::FileDialog::new()
                     .add_filter("Elevation data", &["tif", "tiff", "asc", "csv", "txt", "png", "jpg", "jpeg"])
                     .pick_file()
                 {
@@ -2283,7 +2311,7 @@ impl JApp {
                     .on_hover_text("A GeoTIFF or picture that colours the terrain: a satellite image, land cover, vegetation index... Single-band rasters are coloured with a palette.")
                     .clicked()
                 {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Raster", crate::raster::RASTER_EXTENSIONS).pick_file() {
+                    if let Some(p) = crate::dialog::FileDialog::new().add_filter("Raster", crate::raster::RASTER_EXTENSIONS).pick_file() {
                         self.load_raster(&p);
                     }
                 }
@@ -2691,7 +2719,7 @@ impl JApp {
                     color_row(ui, "Base colour", &mut self.view.solidcolor);
                     ui.horizontal(|ui| {
                         if ui.button("Picture on the sides…").on_hover_text("Cover the sides of the base with a PNG or JPEG picture").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
+                            if let Some(p) = crate::dialog::FileDialog::new().set_title("Picture on the sides").add_filter("Picture", &["png", "jpg", "jpeg"]).pick_file() {
                                 self.load_base_picture(&p);
                             }
                         }
@@ -2986,12 +3014,12 @@ impl JApp {
         let status = self.export_status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
-        std::thread::spawn(move || {
+        crate::vfs::spawn(move || {
             let frame_dir = match kind {
                 "frames" => target.clone(),
-                _ => std::env::temp_dir().join(format!("sodcomplex_frames_{}", std::process::id())),
+                _ => crate::vfs::temp_dir().join(format!("sodcomplex_frames_{}", crate::vfs::pid())),
             };
-            let _ = std::fs::create_dir_all(&frame_dir);
+            let _ = crate::vfs::create_dir_all(&frame_dir);
             let still = render3d::build_scene(&hm, tex.clone(), &view, &clouds, bp.as_ref(), None, 700);
             let mut gif_frames = Vec::new();
             let mut err = None;
@@ -3038,12 +3066,12 @@ impl JApp {
                         *status.lock().unwrap() = "Writing the MP4 video (through R)".into();
                         err = crate::hq::save_mp4_with_r(&frame_dir, &target, fps).err();
                         // the temporary frames are no longer needed
-                        if let Ok(rd) = std::fs::read_dir(&frame_dir) {
+                        if let Ok(rd) = crate::vfs::read_dir(&frame_dir) {
                             for e in rd.flatten() {
-                                let _ = std::fs::remove_file(e.path());
+                                let _ = crate::vfs::remove_file(e.path());
                             }
                         }
-                        let _ = std::fs::remove_dir(&frame_dir);
+                        let _ = crate::vfs::remove_dir(&frame_dir);
                     }
                     _ => {}
                 }
@@ -3505,16 +3533,16 @@ impl JApp {
         if let Some(img) = got {
             let path = shot.path.clone();
             if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
+                let _ = crate::vfs::create_dir_all(dir);
             }
             let [w, h] = img.size;
             let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-            if let Err(e) = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8) {
+            if let Err(e) = crate::vfs::save_image_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8) {
                 eprintln!("could not save screenshot: {e}");
             }
             // testing aid: also write the project's code from the current settings
             if let Ok(p) = std::env::var("JT_DUMP_CODE") {
-                let _ = std::fs::write(p, self.make_code());
+                let _ = crate::vfs::write(p, self.make_code());
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -3564,9 +3592,26 @@ impl eframe::App for JApp {
             }
         }
         // files dropped on the window
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| {
+                    // the browser hands over the file's bytes, not a path
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(b) = &f.bytes {
+                        return Some(crate::vfs::add_upload(&f.name, b.to_vec()));
+                    }
+                    f.path.clone()
+                })
+                .collect()
+        });
         if !dropped.is_empty() {
             self.open_many(&dropped);
+        }
+        // files the browser's file chooser handed over (the desktop dialogs answer at once)
+        for (key, paths) in crate::dialog::take_picked() {
+            self.picked(&key, paths);
         }
         self.drop_hint(ctx);
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu(ui));
@@ -3727,7 +3772,7 @@ impl JApp {
                     .on_hover_text("Points, lines or polygons from GeoJSON, a shapefile (.shp, read with its .dbf and .prj), KML or GPX")
                     .clicked()
                 {
-                    if let Some(ps) = rfd::FileDialog::new().add_filter("Vector data", crate::vector::VECTOR_EXTENSIONS).pick_files() {
+                    if let Some(ps) = crate::dialog::FileDialog::new().add_filter("Vector data", crate::vector::VECTOR_EXTENSIONS).pick_files() {
                         for p in ps {
                             self.add_vector_file(&p);
                         }
@@ -4385,7 +4430,7 @@ impl JApp {
                             // the copy keeps its painting in a file of its own, so painting one
                             // never changes the other
                             if let Some(pm) = &mut c.paint {
-                                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                                let stamp = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
                                 let file = self.paint_file(i).with_extension("").display().to_string();
                                 pm.path = format!("{file}_copy{stamp}.png");
                                 let _ = pm.save_png(Path::new(&pm.path.clone()));
@@ -4779,7 +4824,7 @@ fn same_grid(a: &Grid, b: &Grid) -> bool {
 
 /// A file's full path with forward slashes, for code that loads it again from anywhere.
 fn full_path(p: &Path) -> String {
-    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let abs = crate::vfs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let s = abs.display().to_string();
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
     s.replace('\\', "/")
