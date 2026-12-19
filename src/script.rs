@@ -862,7 +862,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "render_base_picture" => &["filename", "saturation", "contrast", "brightness", "tint", "tint_strength", "darken", "repeats", "remove", "keep_shape", "size", "fade"],
         "render_scalebar" => &[
             "limits", "position", "y", "segments", "scale_length", "label_unit", "offset", "radius", "color_first", "color_second", "color_text",
-            "text_switch_side", "text_x_offset", "text_y_offset", "text_z_offset", "clear_scalebar", "text_size",
+            "text_switch_side", "text_x_offset", "text_y_offset", "text_z_offset", "clear_scalebar", "text_size", "shift_y",
         ],
         "generate_scalebar_overlay" => &[
             "extent", "length", "x", "y", "latlong", "thickness", "bearing", "unit", "flip_ticks", "labels", "text_size", "decimals", "text_offset", "adj",
@@ -871,7 +871,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         ],
         "render_compass" => &[
             "angle", "position", "altitude", "zscale", "x", "y", "z", "compass_radius", "scale_distance", "color_n", "color_arrow", "color_background",
-            "color_bevel", "position_circular", "clear_compass",
+            "color_bevel", "position_circular", "clear_compass", "shift_x",
         ],
         "generate_compass_overlay" => &[
             "x", "y", "size", "text_size", "bearing", "heightmap", "width", "height", "resolution_multiply", "color1", "color2", "text_color",
@@ -2057,6 +2057,7 @@ impl<'a> Interp<'a> {
                 self.view.sb_color_second = a.text("color_second", &d.sb_color_second)?;
                 self.view.sb_color_text = a.text("color_text", &d.sb_color_text)?;
                 self.view.sb_text_size = a.f("text_size", 1.0)?.clamp(0.25, 10.0);
+                self.view.sb_shift_y = a.f("shift_y", 0.0)?.clamp(-5.0, 5.0);
                 self.out.effects.push(Effect::View(self.view.clone()));
                 Ok(Value::Null)
             }
@@ -2114,6 +2115,7 @@ impl<'a> Interp<'a> {
                 self.view.compass_position = pos;
                 self.view.compass_angle = a.f("angle", 0.0)?;
                 self.view.compass_scale_distance = a.f("scale_distance", 1.0)?.max(0.1);
+                self.view.compass_shift_x = a.f("shift_x", 0.0)?.clamp(-5.0, 5.0);
                 self.view.compass_radius = a.opt_f("compass_radius")?;
                 self.view.compass_color_n = a.text("color_n", &d.compass_color_n)?;
                 self.view.compass_color_arrow = a.text("color_arrow", &d.compass_color_arrow)?;
