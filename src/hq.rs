@@ -390,18 +390,72 @@ pub fn apply_dof(img: &Img, depth: &[f32], s: &DofSettings) -> Img {
             }
         }
     }
+    // negative depth marks flat things drawn on top (the legend): always sharp
+    let coc: Vec<f32> = depth.iter().map(|&d| if d < 0.0 { 0.0 } else { ((d - focus).abs() * 2.5).clamp(0.0, 1.0) * maxr }).collect();
+    blur_by_radius(img, &boosted, &coc, maxr)
+}
+
+// ----------------------------------------------------------------- tilt-shift
+
+/// Tilt-shift "miniature" look: a sharp band across the picture, blur growing smoothly away
+/// from it, and a lift in colour and contrast so the landscape reads like a small model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TiltShiftSettings {
+    pub enabled: bool,
+    /// where the sharp band runs, 0 = top of the picture, 1 = bottom
+    pub center: f32,
+    /// height of the fully sharp band, as a share of the picture height
+    pub band: f32,
+    /// how gradually the blur grows past the band, as a share of the picture height
+    pub falloff: f32,
+    /// tilt of the band, degrees (0 = level, positive turns it anticlockwise)
+    pub angle: f32,
+    /// 0..1: how blurry the picture gets far from the band
+    pub blur: f32,
+    /// colour boost, 1 = unchanged
+    pub saturation: f32,
+    /// contrast boost, 1 = unchanged
+    pub contrast: f32,
+}
+
+impl Default for TiltShiftSettings {
+    fn default() -> Self {
+        TiltShiftSettings { enabled: false, center: 0.55, band: 0.12, falloff: 0.3, angle: 0.0, blur: 0.6, saturation: 1.35, contrast: 1.1 }
+    }
+}
+
+/// How blurred each pixel should be, 0 = sharp, 1 = full blur, for a tilt-shift band.
+pub fn tilt_shift_mask(w: usize, h: usize, s: &TiltShiftSettings) -> Vec<f32> {
+    let (sa, ca) = s.angle.to_radians().sin_cos();
+    let (cx, cy) = (w as f32 * 0.5, s.center.clamp(0.0, 1.0) * h as f32);
+    let half = s.band.max(0.0) * h as f32 * 0.5;
+    let fall = (s.falloff.max(0.01) * h as f32).max(1.0);
+    let mut m = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            // distance across the band (the band's normal, turned by the angle)
+            let d = ((x as f32 + 0.5 - cx) * sa + (y as f32 + 0.5 - cy) * ca).abs();
+            let t = ((d - half) / fall).clamp(0.0, 1.0);
+            m[y * w + x] = t * t * (3.0 - 2.0 * t);
+        }
+    }
+    m
+}
+
+/// Blend between a stack of ever blurrier copies: `coc[i]` is the blur radius wanted at pixel i,
+/// in pixels, up to `maxr`. `src` is what gets blurred (it may be brightened for bokeh).
+fn blur_by_radius(img: &Img, src: &Img, coc: &[f32], maxr: f32) -> Img {
     let radii = [0.0, maxr / 8.0, maxr / 4.0, maxr / 2.0, maxr];
-    let levels: Vec<Img> = radii.iter().map(|r| box_blur(&boosted, (r / 1.7).round() as usize)).collect();
+    let levels: Vec<Img> = radii.iter().map(|r| box_blur(src, (r / 1.7).round() as usize)).collect();
     let mut out = img.clone();
-    for i in 0..w * h {
-        // negative depth marks flat things drawn on top (the legend): always sharp
-        let coc = if depth[i] < 0.0 { 0.0 } else { ((depth[i] - focus).abs() * 2.5).clamp(0.0, 1.0) * maxr };
+    for i in 0..img.w * img.h {
+        let c = coc[i];
         let mut k = 0;
-        while k + 1 < radii.len() - 1 && coc > radii[k + 1] {
+        while k + 1 < radii.len() - 1 && c > radii[k + 1] {
             k += 1;
         }
         let (r0, r1) = (radii[k], radii[k + 1]);
-        let t = if r1 > r0 { ((coc - r0) / (r1 - r0)).clamp(0.0, 1.0) } else { 0.0 };
+        let t = if r1 > r0 { ((c - r0) / (r1 - r0)).clamp(0.0, 1.0) } else { 0.0 };
         let a = if k == 0 { img.data[i] } else { levels[k].data[i] };
         let b = levels[k + 1].data[i];
         out.data[i] = [
@@ -412,6 +466,33 @@ pub fn apply_dof(img: &Img, depth: &[f32], s: &DofSettings) -> Img {
         ];
     }
     out
+}
+
+/// Tilt-shift: colour and contrast lift, then blur by distance from the sharp band.
+pub fn apply_tilt_shift(img: &Img, s: &TiltShiftSettings) -> Img {
+    let (w, h) = (img.w, img.h);
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let mut graded = img.clone();
+    let (sat, con) = (s.saturation.max(0.0), s.contrast.max(0.0));
+    if (sat - 1.0).abs() > 1e-3 || (con - 1.0).abs() > 1e-3 {
+        for p in graded.data.iter_mut() {
+            // colours are linear; grade in a perceptual-ish space so mid-tones stay put
+            let mut c = [p[0].max(0.0).powf(1.0 / 2.2), p[1].max(0.0).powf(1.0 / 2.2), p[2].max(0.0).powf(1.0 / 2.2)];
+            let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            for v in c.iter_mut() {
+                *v = ((l + (*v - l) * sat - 0.5) * con + 0.5).clamp(0.0, 1.0);
+            }
+            *p = [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), p[3]];
+        }
+    }
+    let maxr = s.blur.clamp(0.0, 1.0) * 0.02 * w.max(h) as f32;
+    if maxr < 0.5 {
+        return graded;
+    }
+    let coc: Vec<f32> = tilt_shift_mask(w, h, s).into_iter().map(|m| m * maxr).collect();
+    blur_by_radius(&graded, &graded, &coc, maxr)
 }
 
 // ----------------------------------------------------------------- snapshot extras
@@ -576,6 +657,28 @@ pub fn save_mp4_with_r(dir: &Path, out: &Path, fps: f32) -> Result<(), String> {
 }
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tilt_shift_keeps_band_sharp_and_blurs_edges() {
+        let (w, h) = (64, 64);
+        let mut img = Img::new(w, h, [0.0, 0.0, 0.0, 1.0]);
+        for y in 0..h {
+            for x in 0..w {
+                if (x / 2 + y / 2) % 2 == 0 {
+                    img.set(x, y, [1.0, 1.0, 1.0, 1.0]);
+                }
+            }
+        }
+        let s = TiltShiftSettings { enabled: true, center: 0.5, band: 0.2, falloff: 0.2, angle: 0.0, blur: 1.0, saturation: 1.0, contrast: 1.0 };
+        let m = tilt_shift_mask(w, h, &s);
+        assert_eq!(m[32 * w + 10], 0.0);
+        assert!(m[0] > 0.99 && m[(h - 1) * w] > 0.99);
+        let out = apply_tilt_shift(&img, &s);
+        // in the band: the checkerboard is untouched; at the top it is smeared towards grey
+        assert_eq!(out.data[32 * w + 10], img.data[32 * w + 10]);
+        let top = out.get(10, 1)[0];
+        assert!(top > 0.2 && top < 0.8, "top {top}");
+    }
     use super::*;
 
     /// The mean colour difference between two pictures (0-1 per channel).
