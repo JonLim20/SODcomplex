@@ -45,9 +45,27 @@ impl JApp {
         // would leave a new file on the computer each time); "Download points" saves a copy
         #[cfg(target_arch = "wasm32")]
         {
+            // Chrome and Edge: the person chooses the file's name and place on their computer
+            // once, and it is saved again there as each point is added
+            if crate::web::can_pick_save_file() {
+                crate::web::pick_save_file("my_points.geojson", |got| {
+                    let Some((id, name)) = got else { return };
+                    let p = PathBuf::from(format!("/local/points/{name}"));
+                    crate::vfs::link_chosen_file(&p, id);
+                    crate::dialog::queue_picked("New point layer", vec![p]);
+                });
+                return;
+            }
+            // other browsers (Safari, Firefox): ask for the file's name; the points are kept in
+            // the browser while they are added, and the file is downloaded once with that name
+            // when editing stops (or with "Download points" at any time)
+            let asked = web_sys::window().and_then(|w| w.prompt_with_message_and_default("Name for the points file (it is downloaded when you press Stop editing):", "my_points").ok().flatten());
+            let Some(asked) = asked else { return };
+            let stem: String = asked.trim().trim_end_matches(".geojson").chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+            let stem = if stem.is_empty() { "my_points".to_string() } else { stem };
             let mut k = 1;
             let p = loop {
-                let name = if k == 1 { "my_points.geojson".to_string() } else { format!("my_points_{k}.geojson") };
+                let name = if k == 1 { format!("{stem}.geojson") } else { format!("{stem}_{k}.geojson") };
                 let p = PathBuf::from(format!("/local/points/{name}"));
                 let taken = crate::vfs::metadata(&p).is_ok() || self.map.vectors.iter().any(|l| l.data.path == p.display().to_string());
                 if !taken {
@@ -88,13 +106,34 @@ impl JApp {
     }
 
     /// Tells the person the layer is ready for points (and, in the browser, where they are kept).
-    fn points_ready_note(&mut self) {
+    fn points_ready_note(&mut self, path: &std::path::Path) {
         #[cfg(target_arch = "wasm32")]
-        let msg = "Ready: click the map to add points. They are kept in this browser, so nothing is downloaded; use \"Download points\" on the layer for a copy.";
+        let msg = if crate::vfs::has_chosen_file(path) {
+            format!("Ready: click the map to add points. Each point is saved to {} on your computer.", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+        } else {
+            "Ready: click the map to add points. They are kept in this browser while you add them (nothing is downloaded per point); Stop editing downloads the file once, and \"Download points\" does at any time.".to_string()
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        let msg = "Ready: click the map to add points. Each point is saved to the layer's file.";
-        self.output.push((msg.into(), false));
-        self.toast = Some((msg.into(), web_time::Instant::now()));
+        let msg = {
+            let _ = path;
+            "Ready: click the map to add points. Each point is saved to the layer's file.".to_string()
+        };
+        self.output.push((msg.clone(), false));
+        self.toast = Some((msg, web_time::Instant::now()));
+    }
+
+    /// Stop placing points. In a browser that can't keep a chosen file up to date, the points
+    /// file is downloaded once now, so the person has it on their computer.
+    pub(super) fn stop_point_edit(&mut self) {
+        let Some(pe) = self.point_edit.take() else { return };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let p = pe.path.display().to_string();
+            if p.starts_with("/local/") && !crate::vfs::has_chosen_file(&pe.path) {
+                self.download_points(&p);
+            }
+        }
+        let _ = pe;
     }
 
     /// The browser's "Download points": a copy of a point layer's file, as a download.
@@ -146,8 +185,8 @@ impl JApp {
         let data = l.data.clone();
         l.style.refresh_categories(&data);
         self.output.push((format!("New point layer {}: click the 2D map or the 3D model to add points; Stop editing when done.", p.display()), false));
+        self.points_ready_note(&p);
         self.point_edit = Some(PointEdit { path: p, pending: None, name: String::new(), class: String::new(), focus: false });
-        self.points_ready_note();
         self.tab = super::Tab::Map;
         // the new layer shows in the panel straight away, on the panel's map
         self.tab_vectors_open = true;
@@ -159,8 +198,8 @@ impl JApp {
     pub(super) fn edit_point_layer(&mut self, path: &str) {
         #[cfg(target_arch = "wasm32")]
         let path = &self.keep_points_in_browser(path);
+        self.points_ready_note(std::path::Path::new(path));
         self.point_edit = Some(PointEdit { path: PathBuf::from(path), pending: None, name: String::new(), class: String::new(), focus: false });
-        self.points_ready_note();
         self.custom_tex = None;
         self.map_override = None;
     }

@@ -706,6 +706,7 @@ impl JApp {
             "Raster" => self.load_raster(&first),
             "Picture on the sides" => self.load_base_picture(&first),
             "Picture on top" => self.extras.overlay_path = Some(first.display().to_string()),
+            "New point layer" => self.start_point_layer(first),
             "Vector data" => {
                 for p in &paths {
                     self.add_vector_file(p);
@@ -3812,7 +3813,7 @@ impl JApp {
                         self.new_point_layer();
                     }
                 } else if ui.button(RichText::new("Stop editing points").strong()).on_hover_text("Stop placing points; they are already saved in their file. Start editing on the layer carries on.").clicked() {
-                    self.point_edit = None;
+                    self.stop_point_edit();
                 }
             });
             ui.small("Or drag elevation and vector files onto the window.");
@@ -4154,7 +4155,7 @@ impl JApp {
                         self.edit_point_layer(&path);
                         self.tab = Tab::Map;
                     }
-                    3 => self.point_edit = None,
+                    3 => self.stop_point_edit(),
                     -1 if i > 0 => self.map.vectors.swap(i, i - 1),
                     1 if i + 1 < self.map.vectors.len() => self.map.vectors.swap(i, i + 1),
                     _ => {}
