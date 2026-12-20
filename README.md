@@ -1,5 +1,5 @@
 # SODcomplex
-#### A tool for making easy Spatial Optical Dioramas (SOD) for any place on the beautiful blue marble 🌍 that we call home
+#### A tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
 
 Open SODcomplex here, on your browser: https://jonlim20.github.io/SODcomplex/
 
