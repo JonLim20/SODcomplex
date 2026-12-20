@@ -41,8 +41,6 @@ recipes such as
 `hm |> sphere_shade() |> add_shadow(ray_shade(hm), 0.5) |> plot_3d(hm, zscale = 30)` run as
 written.
 
-As mentioned above the program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF reading and
-writing, the vector readers (GeoJSON, shapefile, KML, GPX).
 
 ## Use it
 
@@ -51,6 +49,29 @@ writing, the vector readers (GeoJSON, shapefile, KML, GPX).
 - **On Windows:** download `SODcomplex.exe` from the
   [Releases](https://github.com/JonLim20/SODcomplex/releases) page and run it. It works
   offline.
+
+  ## Data and services, and how to credit data used in your scenes
+
+- AWS Terrain Tiles: open data from SRTM, ASTER GDEM, ETOPO1 and others.
+- GMRT (Global Multi-Resolution Topography): Ryan et al. (2009), *Geochem. Geophys. Geosyst.*
+  10, Q03014, doi:10.1029/2008GC002332. From the Lamont-Doherty Earth Observatory, under
+  CC BY 4.0. Not for marine navigation.
+- EOxCloudless (Sentinel-2 cloudless) by EOX IT Services GmbH, https://cloudless.eox.at
+  (2024: CC BY-NC-SA 4.0, non-commercial only; 2016: CC BY 4.0), containing modified
+  Copernicus Sentinel data.
+- USGS The National Map orthoimagery: US public domain.
+- Downloader map tiles: OpenTopoMap (CC-BY-SA, © OpenStreetMap contributors), with EOX::Maps
+  Terrain (data © OpenStreetMap contributors and others, rendering © EOX) as the backup map.
+  Place search: OpenStreetMap Nominatim (© OpenStreetMap contributors, ODbL).
+- Credits travel with your work: every Get data download has an `_attribution.txt` file, and
+  pictures, videos, web pages and 3D models made from downloaded data get a `_credits.txt` file
+  (shown in the Output panel in the browser). Give that credit wherever you share the result.
+- Scientific colour maps: Fabio Crameri (https://www.fabiocrameri.ch/colourmaps/), version 7.0:
+  the 35 maps' colour stops are built in.
+- Sample elevation: Kayira, Ben MacDhui, Tasik Kenyir and Red Lake, supplied with the project;
+  Suungaaciq from GMRT v4.5.
+
+Every download writes an attribution file beside the data with the full citation.
 
 ## Quick start (building it yourself)
 
@@ -119,45 +140,15 @@ eframe's window, graphics and platform layers). Nothing else is linked in.
 | Windows' `curl.exe` (part of Windows 10/11) | Get data: downloading tiles, GMRT grids and place searches | Only for Get data |
 | The computer's default viewer (`cmd /C start`) | "Open it after saving" | Optional |
 
-## Data and services
 
-- AWS Terrain Tiles: open data from SRTM, ASTER GDEM, ETOPO1 and others.
-- GMRT (Global Multi-Resolution Topography): Ryan et al. (2009), *Geochem. Geophys. Geosyst.*
-  10, Q03014, doi:10.1029/2008GC002332. From the Lamont-Doherty Earth Observatory, under
-  CC BY 4.0. Not for marine navigation.
-- EOxCloudless (Sentinel-2 cloudless) by EOX IT Services GmbH, https://cloudless.eox.at
-  (2024: CC BY-NC-SA 4.0, non-commercial only; 2016: CC BY 4.0), containing modified
-  Copernicus Sentinel data.
-- USGS The National Map orthoimagery: US public domain.
-- Downloader map tiles: OpenTopoMap (CC-BY-SA, © OpenStreetMap contributors), with EOX::Maps
-  Terrain (data © OpenStreetMap contributors and others, rendering © EOX) as the backup map.
-  Place search: OpenStreetMap Nominatim (© OpenStreetMap contributors, ODbL).
-- Credits travel with your work: every Get data download has an `_attribution.txt` file, and
-  pictures, videos, web pages and 3D models made from downloaded data get a `_credits.txt` file
-  (shown in the Output panel in the browser). Give that credit wherever you share the result.
-- Scientific colour maps: Fabio Crameri (https://www.fabiocrameri.ch/colourmaps/), version 7.0:
-  the 35 maps' colour stops are built in.
-- Sample elevation: Kayira, Ben MacDhui, Tasik Kenyir and Red Lake, supplied with the project;
-  Suungaaciq from GMRT v4.5.
 
-Every download writes an attribution file beside the data with the full citation.
+## Inspiration
 
-## Inspiration, and how far it goes
+This software would not have been possible without the open source R package, rayshader. I drew heavy inspiration from the UI and processes of other software that I have used regularly and in passing: Planetside Software's Terragen, BitetheByte's World Creator versions 2-4, ESRI's ArcGIS Pro, and Potree
 
-SODcomplex is its own program, written from scratch in Rust; no code from the projects below
-is copied into it. They shaped it to different degrees:
+## AI use statement
 
-| Source | What it gave SODcomplex | How far |
-|---|---|---|
-| **rayshader** (R package by Tyler Morgan-Wall, GPL-3) | The core idea and the code box's command names and arguments: `sphere_shade`, `height_shade`, `ray_shade`, `lamb_shade`, `ambient_shade`, `detect_water`, `add_water`, `add_shadow`, `plot_map`, `plot_3d`, `render_snapshot`, `render_highquality`, `render_movie`, `render_clouds`, labels and points, with rayshader's default values | **Closest.** Its R and C++ sources and its compiled DLL were studied, and the 2D shading rules re-implemented in Rust so that recipes give the same results: ray_shade, lamb_shade, sphere_shade, height_shade and water detection were checked pixel by pixel against rayshader 0.41.2 in R. Some rules were then changed on purpose (fully shadowed cells, the Lambert normal). The 3D view, high-quality render, clouds' shapes, colour layers, terrain filters, objects and everything else go beyond rayshader and are SODcomplex's own |
-| **rayrender** (rayshader's path tracer) | The idea of a slower, more realistic "high-quality render" | Name and purpose only. SODcomplex's renderer is not a path tracer: it traces sun and sky light over the height field with its own shadow and sky searches |
-| **Terragen 4** (Planetside Software) | The parameter set of its Surface Layer and Distribution Shader (coverage, fractal breakup, altitude and slope limits with fuzzy zones), its cloud layers and its water shader (waves, roughness, reflections) | Ideas and parameter names only. Its plug-in's parameter lists were read from the unpacked installer; the arithmetic of colour layers, clouds and water is SODcomplex's own |
-| **Classic Erosion for Terragen** | The settings of an erosion simulation (fluvial strength, softness, downcutting, talus) | Settings only; SODcomplex's erosion is its own method (priority-flood drainage and stream power) |
-| **World Creator 3** | The idea of a stack of quick terrain filters, each limited to where it works | Idea only. Its installer was not unpacked or run; every filter is SODcomplex's own |
-| **Potree** (web point-cloud viewer) | The look and feel of Export as HTML: a 3D scene in the browser with a side panel of settings | Inspiration for the layout only; the page and its WebGL 2 viewer are SODcomplex's own code |
-| **TerraSlice workbench** (the person's earlier tool) | The Get data view's sources, square sizes and grid layout | Followed closely, streamlined, so its downloads and SODcomplex's line up |
-| **blend_modes** (Python library) | The list of raster blend modes and their formulas (the W3C compositing formulas) | Formulas only |
-| Published methods | Improved Perlin noise (Ken Perlin), Catmull-Rom splines, Schlick's Fresnel approximation, priority-flood depression filling, Howard Hinnant's civil-date algorithm, CIE Lab colour, the UTM projection formulas | Standard methods, implemented from their published descriptions |
+I worked extensively with Anthropic's Claude Code to produce this software
 
 ## Licence
 
