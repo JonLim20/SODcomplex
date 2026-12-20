@@ -42,8 +42,8 @@ Main functions:
 | `apply_reset`, `reset_dialog` | the "Defaults" buttons of each section |
 | `screenshot_step` | `--screenshot` mode |
 
-`app.rs` declares three submodules that extend `JApp` in their own files (`export_ui`,
-`fetch_ui` and `points`):
+`app.rs` declares submodules that extend `JApp` in their own files (`export_ui`,
+`fetch_ui`, `autoscene`, `objects_ui` and `points`):
 
 ### `export_ui.rs`: the Export menu
 `ExportKind` (Map, Snapshot, HighQuality, Turntable, Html, Obj, Stl), each with a title,
@@ -55,6 +55,18 @@ A slippy map with tiles drawn from the cache, place search, the sampling square 
 sizes, unlock up to 200 km), the source choices (30 m or GMRT elevation; Basemap:
 topographic or satellite), the readout of cells and resolution, and the download buttons.
 It runs jobs from `fetch.rs` on a thread and shows their progress.
+
+### `autoscene.rs`: the Auto Generate Scene view
+A form (the person's data: the open elevation, a colour raster, vector files, OBJ models and
+reference photos; the look: colours, style, light, camera, height, and extras such as water,
+trees, labels, key, scale bar and north arrow) that makes an info packet for any LLM: a
+prompt describing the data (sizes, heights, location, raster bands, vector fields), the wishes,
+the current project's code, two worked examples and `help.txt`, saved with preview pictures
+(the elevation with a 0.1 position grid, the current colours, the raster, shrunken photos).
+The LLM's reply is pasted back: `extract_code` picks the code block out, `script::check`
+checks it without running it (commands, argument names, names used before they are made,
+files that don't exist), and Build runs it as a fresh project, keeping the scene before so it
+can be brought back. SODcomplex itself never contacts an LLM.
 
 ### `objects_ui.rs`: the 3D objects section
 The "3D objects" panel section (add sample models or OBJ files, the list with each object's

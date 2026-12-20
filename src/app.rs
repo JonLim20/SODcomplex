@@ -20,6 +20,8 @@ mod points;
 mod objects_ui;
 #[path = "fetch_ui.rs"]
 mod fetch_ui;
+#[path = "autoscene.rs"]
+mod autoscene;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -27,6 +29,8 @@ enum Tab {
     View3D,
     /// Get data: browse the earth and download elevation and imagery
     Fetch,
+    /// Auto Generate Scene: an info packet for an LLM, and its answer checked and built
+    AutoScene,
 }
 
 struct MapJob {
@@ -198,6 +202,8 @@ pub struct JApp {
     /// the Get data view (web map, sampling square, downloads)
     fetch: fetch_ui::FetchUi,
     fetch_ctx: egui::Context,
+    /// the Auto Generate Scene view
+    autoscene: autoscene::AutoScene,
     /// JT_FETCH_TEST: a download to run once the start-up project has run (checks only)
     fetch_test: Option<PathBuf>,
     sample_seed: u32,
@@ -452,6 +458,7 @@ impl JApp {
             preset_ask: None,
             point_test: std::env::var("JT_POINT_TEST").ok().map(PathBuf::from),
             fetch: fetch_ui::FetchUi::default(),
+            autoscene: autoscene::AutoScene::default(),
             fetch_ctx: ctx.clone(),
             fetch_test: std::env::var("JT_FETCH_TEST").ok().map(PathBuf::from),
             sample_seed: 1,
@@ -718,6 +725,9 @@ impl JApp {
     /// its settings; that goes through open_file directly.)
     /// Files the browser's file chooser handed over: do what the button that asked would have.
     fn picked(&mut self, key: &str, paths: Vec<PathBuf>) {
+        if key.starts_with("Auto scene") && self.auto_picked(key, paths.clone()) {
+            return;
+        }
         let Some(first) = paths.first().cloned() else { return };
         match key {
             "Elevation data" => self.open_new_data(&first),
@@ -3338,7 +3348,7 @@ impl JApp {
     }
 
     fn central(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.tab, Tab::View3D, RichText::new("  3D View  ").size(15.0));
             ui.selectable_value(&mut self.tab, Tab::Map, RichText::new("  2D Map  ").size(15.0));
             // Get data: a light green button, outlined while its view is open
@@ -3348,6 +3358,18 @@ impl JApp {
                 .stroke(if on { egui::Stroke::new(1.5, Color32::from_rgb(30, 110, 40)) } else { egui::Stroke::NONE });
             if ui.add(b).on_hover_text("Browse the earth and download 30 m elevation and satellite imagery for a square of it").clicked() {
                 self.tab = Tab::Fetch;
+            }
+            // Auto Generate Scene: a soft violet button, outlined while its view is open
+            let on = self.tab == Tab::AutoScene;
+            let b = egui::Button::new(RichText::new("  ✨ Auto Generate Scene  ").size(15.0).color(Color32::from_rgb(55, 30, 110)))
+                .fill(if on { Color32::from_rgb(178, 160, 235) } else { autoscene::AUTO_VIOLET })
+                .stroke(if on { egui::Stroke::new(1.5, Color32::from_rgb(90, 60, 170)) } else { egui::Stroke::NONE });
+            if ui
+                .add(b)
+                .on_hover_text("Let an AI chatbot of your choice (ChatGPT, Claude, Gemini, a local model...) build a scene for you: describe the look you want, give it the info packet, and paste its answer back to build the scene")
+                .clicked()
+            {
+                self.tab = Tab::AutoScene;
             }
             ui.separator();
             let label = if self.live_paused { RichText::new("⏸ Paused").strong().color(Color32::from_rgb(200, 120, 0)) } else { RichText::new("⏸ Pause live view") };
@@ -3395,6 +3417,7 @@ impl JApp {
                     Tab::View3D => "Drag to turn · Scroll to zoom · Right-drag for perspective · Ctrl + right-drag to move",
                     Tab::Map => "Point at the map for the elevation there",
                     Tab::Fetch => "Click to place the square · Drag to move · Scroll to zoom",
+                    Tab::AutoScene => "Fill in the form · Make the info packet · Paste the LLM's answer",
                 };
                 ui.small(hint).on_hover_text(format!("Map {} ms · 3D frame {} ms", self.map_ms, self.render_ms));
             }
@@ -3419,6 +3442,7 @@ impl JApp {
             Tab::Map => self.map_view(ui),
             Tab::View3D => self.view3d(ui),
             Tab::Fetch => self.fetch_view(ui),
+            Tab::AutoScene => self.autoscene_view(ui),
         }
     }
 
@@ -3750,6 +3774,13 @@ impl eframe::App for JApp {
         // start-up project has run; JT_FETCH_AT="lat,lon" places the square)
         if self.shot.is_some() && !self.script_worker.busy() && self.pending.is_empty() && std::env::var("JT_TAB").as_deref() == Ok("fetch") && self.tab != Tab::Fetch {
             self.tab = Tab::Fetch;
+        }
+        // (the same for the Auto Generate Scene view: JT_TAB=autoscene; JT_AUTO_REPLY=<file> pastes a reply)
+        if self.shot.is_some() && !self.script_worker.busy() && self.pending.is_empty() && std::env::var("JT_TAB").as_deref() == Ok("autoscene") && self.tab != Tab::AutoScene && !self.autoscene_seen() {
+            self.tab = Tab::AutoScene;
+            if let Ok(f) = std::env::var("JT_AUTO_REPLY") {
+                self.autoscene_test_reply(&f);
+            }
         }
         // downloads finish (and open) whichever view is showing
         self.fetch_ctx = ctx.clone();
