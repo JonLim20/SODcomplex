@@ -3,6 +3,11 @@
 
 Open SODcomplex here, on your browser: https://jonlim20.github.io/SODcomplex/
 
+3D models of landscapes are awesome. However, I have found that they are a hassle to create. I made SODcomplex to fix this. 
+
+<img width="800" height="400" alt="gif1" src="https://github.com/user-attachments/assets/5ca62fec-f2a3-4298-965b-5fb468a713df" />
+
+
 Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
 for making compelling graphics and animations. It's a standalone Windows program, a single
 executable with nothing to install. It turns an elevation grid into:
