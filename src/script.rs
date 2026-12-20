@@ -811,7 +811,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "generate_raster_overlay" => &["filename", "heightmap", "palette", "range", "stretch", "smooth", "color_stretch", "stretch_percent", "stddev", "gamma", "brightness", "contrast"],
         "render_vector_3d" => &[
             "filename", "heightmap", "zscale", "points", "point_size", "offset", "color", "color_field", "values", "colors", "palette", "label_field",
-            "height", "linecolor", "linewidth", "linealpha", "dashed", "textcolor", "textsize", "font", "halo_color", "background", "background_alpha",
+            "height", "linecolor", "linewidth", "linealpha", "dashed", "textcolor", "textsize", "font", "fonttype", "halo_color", "background", "background_alpha",
             "clear_previous", "fill_opacity", "classify_field", "method", "n_classes", "breaks", "ramp", "size_range",
         ],
         "render_label" => &[
@@ -827,7 +827,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "render_points" => &["extent", "lat", "long", "altitude", "zscale", "heightmap", "size", "color", "offset", "clear_previous", "x", "y", "alpha"],
         "generate_vector_overlay" | "add_vector_layer" => &[
             "filename", "heightmap", "color", "color_field", "values", "colors", "palette", "outline_color", "fill_opacity", "line_opacity",
-            "linewidth", "outline_width", "point_size", "point_shape", "fuzz", "fuzz_irregular", "label_field", "font", "text_size", "text_color",
+            "linewidth", "outline_width", "point_size", "point_shape", "fuzz", "fuzz_irregular", "label_field", "font", "fonttype", "text_size", "text_color",
             "halo", "halo_color", "avoid_overlap", "resolution_multiply", "draw_points", "classify_field", "method", "n_classes", "breaks", "ramp", "size_range",
             "point_mode", "point3d_size", "point3d_offset", "label_mode", "label_height", "legend_title", "visible", "legend_show",
             "label_linecolor", "label_linewidth", "label_linealpha", "label_dashed", "label_background", "label_background_alpha", "legend_keys",
@@ -1554,6 +1554,9 @@ impl<'a> Interp<'a> {
                     st.label_field = Some(f);
                 }
                 st.label_font = a.text("font", &st.label_font)?;
+                if let Some(t) = fonttype(a, name)? {
+                    (st.label_bold, st.label_italic) = (t.bold, t.italic);
+                }
                 st.label_size = a.f("text_size", st.label_size)?.max(0.1);
                 st.label_color = a.text("text_color", &st.label_color)?;
                 st.label_halo = a.boolean("halo", st.label_halo)?;
@@ -1673,6 +1676,9 @@ impl<'a> Interp<'a> {
                 st.label_color = a.text("textcolor", &st.label_color)?;
                 st.label_size = a.f("textsize", st.label_size)?.max(0.1);
                 st.label_font = a.text("font", &st.label_font)?;
+                if let Some(t) = fonttype(a, name)? {
+                    (st.label_bold, st.label_italic) = (t.bold, t.italic);
+                }
                 match a.raw("halo_color") {
                     Some(Value::Str(c)) => {
                         st.label_halo = true;
@@ -1787,6 +1793,7 @@ impl<'a> Interp<'a> {
                     }
                     let relative = a.boolean("relativez", true)?;
                     let z = a.f("z", if relative { (hi - lo).abs() * 0.25 } else { hi + (hi - lo).abs() * 0.25 })?;
+                    let tstyle = fonttype(a, name)?.unwrap_or_default();
                     for (i, s) in spots.into_iter().enumerate() {
                         let l = crate::render3d::FloatLabel {
                             text: texts[i.min(texts.len() - 1)].clone(),
@@ -1799,6 +1806,8 @@ impl<'a> Interp<'a> {
                             text_color: a.text("textcolor", "black")?,
                             text_size: a.f("textsize", 1.0)?.max(0.1),
                             font: a.text("font", "Arial")?,
+                            bold: tstyle.bold,
+                            italic: tstyle.italic,
                             halo: a.opt_text("halo_color")?,
                             background: a.opt_text("background")?.map(|c| (c, 0.85)),
                             avoid_overlap: a.boolean("avoid_overlap", true)?,
@@ -2413,6 +2422,16 @@ fn arith(op: &str, a: &Value, b: &Value) -> Result<Value, String> {
             Ok(Value::Matrix(Arc::new(Grid { w: g.w, h: g.h, data })))
         }
         (x, y) => Err(format!("cannot use '{op}' between {} and {}", x.type_name(), y.type_name())),
+    }
+}
+
+/// fonttype = "standard", "bold", "italic" or "bolditalic" (as in rayshader's render_label).
+fn fonttype(a: &Bound, name: &str) -> Result<Option<crate::text::TextStyle>, String> {
+    match a.opt_text("fonttype")? {
+        None => Ok(None),
+        Some(t) => crate::text::TextStyle::from_fonttype(&t)
+            .map(Some)
+            .ok_or_else(|| format!("{name}(): fonttype must be \"standard\", \"bold\", \"italic\" or \"bolditalic\" (got \"{t}\")")),
     }
 }
 

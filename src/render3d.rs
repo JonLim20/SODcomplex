@@ -139,6 +139,8 @@ pub struct FloatLabel {
     pub text_color: String,
     pub text_size: f32,
     pub font: String,
+    pub bold: bool,
+    pub italic: bool,
     pub halo: Option<String>,
     /// a billboard panel behind the text: (colour, opacity)
     pub background: Option<(String, f32)>,
@@ -464,11 +466,15 @@ struct Label3D {
     border: Option<[f32; 3]>,
     depth_test: bool,
     avoid_overlap: bool,
+    style: crate::text::TextStyle,
+    /// the leader line's look (colour, opacity, width in pixels, dash length; 0 = solid), so the
+    /// short line drawn up to a label that was raised clear of another matches it
+    line: Option<([f32; 3], f32, f32, f32)>,
 }
 
 impl Label3D {
     fn plain(pos: [f32; 3], text: String, color: [f32; 3], size: f32) -> Self {
-        Label3D { pos, text, color, size, font: None, halo: None, background: None, border: None, depth_test: false, avoid_overlap: false }
+        Label3D { pos, text, color, size, font: None, halo: None, background: None, border: None, depth_test: false, avoid_overlap: false, style: Default::default(), line: None }
     }
 }
 
@@ -1485,8 +1491,8 @@ pub fn build_scene(
             if let Some(l) = &m.label {
                 let top = if l.relative { (ground + l.height) / zs } else { l.height / zs };
                 let top = top.max(line_start);
+                let dash = if l.dashed { (l.line_width * 4.0).max(5.0) } else { 0.0 };
                 if l.line_width > 0.0 && top > line_start {
-                    let dash = if l.dashed { (l.line_width * 4.0).max(5.0) } else { 0.0 };
                     lines.push(Line {
                         a: [px, line_start, pz],
                         b: [px, top, pz],
@@ -1508,6 +1514,8 @@ pub fn build_scene(
                     border: if l.background.is_some() && l.line_width > 0.0 { Some(col(&l.line_color)) } else { None },
                     depth_test: true,
                     avoid_overlap: l.avoid_overlap,
+                    style: crate::text::TextStyle::new(l.bold, l.italic),
+                    line: if l.line_width > 0.0 { Some((col(&l.line_color), l.line_alpha.clamp(0.0, 1.0), l.line_width, dash)) } else { None },
                 });
                 marker_top = marker_top.max(top);
             }
@@ -2114,7 +2122,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
         // floating labels sit just above the top of their leader line, like billboards
         let (tx, mut by) = if lab.depth_test { (p.x, p.y - dot * 2.5) } else { (p.x, p.y) };
         {
-            let tw = crate::text::label_width(font, &lab.text, dot);
+            let tw = crate::text::label_width_styled(font, &lab.text, dot, lab.style);
             let th = dot * 7.0;
             let pad = dot * 2.0;
             let boxed = |by: f32| [tx - tw / 2.0 - pad, by - th - pad * 1.2, tx + tw / 2.0 + pad, by + pad * 0.9];
@@ -2132,22 +2140,33 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 if hits(&bx) || bx[1] < 0.0 {
                     continue;
                 }
-                // a thin line from where it was up to where it went
-                let lc = lab.border.unwrap_or(lab.color);
-                let x = tx.round() as isize;
-                let lw = (ss as isize).max(1);
-                for y in (by + pad * 0.9).max(0.0) as isize..(start.min(rh as f32)) as isize {
-                    for dx in 0..lw {
-                        let xx = x + dx;
-                        // (never across another label)
-                        let (fx, fy) = (xx as f32, y as f32);
-                        if taken.iter().any(|t| fx >= t[0] && fx <= t[2] && fy >= t[1] && fy <= t[3]) {
+                // a line from where it was up to where it went, in the leader line's colour,
+                // opacity, width and dashes, so it reads as the same line carried on up
+                if let Some((lc, la, lwidth, dash)) = lab.line {
+                    let wf = lwidth * ss as f32;
+                    let lw = wf.round().max(1.0) as isize;
+                    let thin = if wf < 1.0 { wf.max(0.05) } else { 1.0 };
+                    let al = (thin * la).clamp(0.0, 1.0);
+                    let x = tx.round() as isize;
+                    let r0 = -(lw - 1) / 2;
+                    let (y_top, y_end) = ((by + pad * 0.9).max(0.0) as isize, (start.min(rh as f32)) as isize);
+                    for y in y_top..y_end {
+                        // dashes counted down from the old spot, so they carry on the leader line's
+                        if dash > 0.0 && (((y_end - 1 - y) as f32 / ss as f32 / dash) as usize) % 2 == 1 {
                             continue;
                         }
-                        if xx >= 0 && xx < rw as isize && y >= 0 {
-                            let d = &mut color[y as usize * rw + xx as usize];
-                            for k in 0..3 {
-                                d[k] += (lc[k] - d[k]) * 0.7;
+                        for dx in r0..r0 + lw {
+                            let xx = x + dx;
+                            // (never across another label)
+                            let (fx, fy) = (xx as f32, y as f32);
+                            if taken.iter().any(|t| fx >= t[0] && fx <= t[2] && fy >= t[1] && fy <= t[3]) {
+                                continue;
+                            }
+                            if xx >= 0 && xx < rw as isize && y >= 0 {
+                                let d = &mut color[y as usize * rw + xx as usize];
+                                for k in 0..3 {
+                                    d[k] += (lc[k] - d[k]) * al;
+                                }
                             }
                         }
                     }
@@ -2156,7 +2175,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
             taken.push(bx);
         }
         if let Some((bc, ba)) = lab.background {
-            let tw = crate::text::label_width(font, &lab.text, dot);
+            let tw = crate::text::label_width_styled(font, &lab.text, dot, lab.style);
             let th = dot * 7.0;
             let pad = dot * 2.0;
             let (x0, x1) = ((tx - tw / 2.0 - pad).floor() as isize, (tx + tw / 2.0 + pad).ceil() as isize);
@@ -2177,7 +2196,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 }
             }
         }
-        crate::text::draw_label(font, &lab.text, tx, by, dot, lab.halo.is_some(), &mut |x, y, a, halo| {
+        crate::text::draw_label_styled(font, &lab.text, tx, by, dot, lab.halo.is_some(), lab.style, &mut |x, y, a, halo| {
             if x < 0 || y < 0 || x >= rw as isize || y >= rh as isize {
                 return;
             }
@@ -2284,6 +2303,69 @@ mod tests {
             let cam = Camera { theta: 90.4, phi: 31.8, zoom: 0.669, fov, pan: [0.0, 0.0] };
             let hit = pick_ground(&scene, &cam, 800, 600, 400.0, 300.0, &g, v.zscale);
             assert!(hit.is_some(), "no ground under the middle of the view at fov {fov}");
+        }
+    }
+
+    fn crowded_labels(line_width: f32, dashed: bool, bold: bool) -> Img {
+        let (g, _) = crate::terrain::sample("kayira", 200, 1);
+        let tex = Arc::new(Img::new(g.w, g.h, [0.5, 0.45, 0.35, 1.0]));
+        let mut v = View3D { zscale: 15.0, ..View3D::default() };
+        let label = |text: &str| FloatLabel {
+            text: text.into(),
+            height: 300.0,
+            relative: true,
+            line_color: "red".into(),
+            line_width,
+            line_alpha: 1.0,
+            dashed,
+            text_color: "black".into(),
+            text_size: 1.0,
+            font: "Arial".into(),
+            bold,
+            italic: false,
+            halo: Some("white".into()),
+            background: None,
+            avoid_overlap: true,
+        };
+        let (cx, cy) = (g.w as f32 / 2.0, g.h as f32 / 2.0);
+        v.markers = Arc::new(vec![
+            Marker3D { x: cx, y: cy, point: None, label: Some(label("Near summit")) },
+            Marker3D { x: cx + 14.0, y: cy + 1.0, point: None, label: Some(label("Second peak")) },
+        ]);
+        let scene = build_scene(&g, tex, &v, &[], None, None, 300);
+        render(&scene, &Camera { zoom: 0.45, ..Camera::default() }, 600, 400, 1)
+    }
+
+    /// pure red pixels (the leader lines) in each row
+    fn red_rows(img: &Img) -> Vec<usize> {
+        (0..img.h).map(|y| (0..img.w).filter(|&x| { let p = img.get(x, y); p[0] > 0.6 && p[1] < 0.15 && p[2] < 0.15 }).count()).collect()
+    }
+
+    #[test]
+    fn raised_label_line_matches_the_leader_line() {
+        // a thick leader line stays thick where it is carried up to a raised label
+        let thick = red_rows(&crowded_labels(4.0, false, false));
+        let thin = red_rows(&crowded_labels(1.0, false, false));
+        let widest = |r: &[usize]| r.iter().copied().max().unwrap_or(0);
+        assert!(widest(&thick) >= 3, "thick lines should be about 4 px wide, got {}", widest(&thick));
+        // rows with any red at all: the raised part adds rows above the plain leader lines
+        let rows = |r: &[usize]| r.iter().filter(|&&n| n > 0).count();
+        assert!(rows(&thick) > 0 && rows(&thin) > 0);
+        // dashed: some rows along the line are left out
+        let dashed = red_rows(&crowded_labels(4.0, true, false));
+        assert!(rows(&dashed) < rows(&thick), "dashed lines should have gaps");
+        // no leader line: no raised line either
+        let none = red_rows(&crowded_labels(0.0, false, false));
+        assert_eq!(rows(&none), 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn write_label_sample() {
+        // cargo test write_label_sample -- --ignored: target/labels_*.png to look at
+        for (name, w, d, b) in [("thick", 4.0, false, false), ("dashed_bold", 3.0, true, true)] {
+            let img = crowded_labels(w, d, b);
+            crate::export::save_png(&img, std::path::Path::new(&format!("target/labels_{name}.png"))).unwrap();
         }
     }
 }
