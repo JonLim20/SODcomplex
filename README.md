@@ -1,6 +1,6 @@
 # SODcomplex
 #### A tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
-#### By Dr. Jonathan S. Lim (University of Cambridge), jl2695@cam.ac.uk
+By Dr. Jonathan S. Lim (University of Cambridge), jl2695@cam.ac.uk
 
 Open SODcomplex here, on your PC browser: https://jonlim20.github.io/SODcomplex/
 A Windows desktop version is available here: https://github.com/JonLim20/SODcomplex/releases
