@@ -92,11 +92,17 @@ impl JApp {
     /// The autosave line at the top of the panel.
     pub(super) fn autosave_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.autosave, "Autosave every").on_hover_text(
+            let tip = if cfg!(target_arch = "wasm32") {
+                "Save the project by itself every few minutes when something has changed. In the browser it is on from the start and \
+                 kept in this browser's storage, which lasts after the tab is closed or reloaded (File → Open the last autosave brings it back). \
+                 If you try to close the tab with changes not yet kept, the browser asks first. Save project still downloads a copy you can keep or share"
+            } else {
                 "Save the project by itself every few minutes when something has changed: to the project's file once it has one, \
-                 otherwise to Documents\\SODcomplex\\autosave_sodcomplex.R (File → Open the last autosave brings it back)",
-            );
-            ui.add_enabled(self.autosave, egui::DragValue::new(&mut self.autosave_minutes).range(0.5..=60.0).speed(0.1).suffix(" min"));
+                 otherwise to Documents\\SODcomplex\\autosave_sodcomplex.R (File → Open the last autosave brings it back)"
+            };
+            ui.checkbox(&mut self.autosave, "Autosave every").on_hover_text(tip);
+            ui.add_enabled(self.autosave, egui::DragValue::new(&mut self.autosave_minutes).range(0.5..=60.0).speed(0.1).suffix(" min"))
+                .on_hover_text("How often to autosave, from 0.5 to 60 minutes (drag or type a number). Shorter means less to redo if something goes wrong");
             if !self.save_note.is_empty() {
                 let mins = (self.last_autosave.elapsed().as_secs() / 60) as u64;
                 ui.small(format!("{} ({})", self.save_note, if mins == 0 { "just now".to_string() } else { format!("{mins} min ago") }))
@@ -661,6 +667,9 @@ impl JApp {
                     }
                 });
                 ui.separator();
+                // in the browser: where it will be saved (a folder of the person's choosing, or downloads)
+                #[cfg(target_arch = "wasm32")]
+                crate::web::save_folder_ui(ui);
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new(kind.go_label()).strong()).on_hover_text("Choose where to save it, then make it").clicked() {
                         go = true;
