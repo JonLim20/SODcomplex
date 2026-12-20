@@ -2907,8 +2907,12 @@ impl JApp {
                     // shown as a thickness below the lowest point (bigger = thicker); stored as
                     // rayshader's soliddepth (the elevation of the base bottom)
                     let mut auto = self.view.soliddepth.is_none();
-                    if ui.checkbox(&mut auto, "Automatic thickness").on_hover_text("Default: one fifth of the map's height range").changed() {
-                        self.view.soliddepth = if auto { None } else { Some(lo - span / 5.0) };
+                    if ui
+                        .checkbox(&mut auto, "Automatic base thickness")
+                        .on_hover_text("On: the base reaches two fifths of the map's height range below its lowest point. Off: set the thickness yourself with the slider below")
+                        .changed()
+                    {
+                        self.view.soliddepth = if auto { None } else { Some(lo - span * 0.4) };
                     }
                     if let Some(d) = self.view.soliddepth {
                         let mut thick = (lo - d).max(0.0);
@@ -4267,12 +4271,10 @@ impl JApp {
                                 color_row(ui, "Halo colour", &mut st.label_halo_color);
                             }
                             if st.label_mode == "3d" {
-                                ui.horizontal(|ui| {
-                                    ui.label("Leader line height");
-                                    ui.add(egui::DragValue::new(&mut st.label_height).speed(span / 300.0))
-                                        .on_hover_text("How high above the ground each label floats, in the elevation data's units");
-                                    ui.small("elevation units");
-                                });
+                                // up to twice the map's height range (further if typed in or set by code)
+                                let max_h = (span * 2.0).max(st.label_height).max(1.0);
+                                ui.add(egui::Slider::new(&mut st.label_height, 0.0..=max_h).text("Leader line height").suffix(" elev. units"))
+                                    .on_hover_text("How high above the ground each label floats, which sets the length of the leader lines, in the elevation data's units (e.g. metres). Drag the slider from 0 (labels sit on the ground) up to twice the map's height range; double-click the number to type an exact height");
                                 color_row(ui, "Line colour", &mut st.label_line_color);
                                 ui.add(egui::Slider::new(&mut st.label_line_width, 0.0..=6.0).text("Line width")).on_hover_text("Thickness of the leader lines in pixels; 0 = no line");
                                 ui.add(egui::Slider::new(&mut st.label_line_alpha, 0.0..=1.0).text("Line opacity")).on_hover_text("How solid the leader lines are");
