@@ -4253,6 +4253,13 @@ impl JApp {
                                     .on_hover_text("Typeface of the labels");
                                 st.label_font = f;
                             });
+                            ui.horizontal(|ui| {
+                                ui.toggle_value(&mut st.label_bold, egui::RichText::new("B").strong())
+                                    .on_hover_text("Bold: draw the labels in heavier letters so they stand out. Uses the font's own bold where the computer has it, otherwise thickens the letters");
+                                ui.toggle_value(&mut st.label_italic, egui::RichText::new("I").italics())
+                                    .on_hover_text("Italic: slant the labels, as maps often do for water and natural features. Uses the font's own italic where the computer has it, otherwise leans the letters");
+                                ui.small("Bold / italic").on_hover_text("Click B or I to turn bold or italic on or off; both can be on together");
+                            });
                             ui.add(egui::Slider::new(&mut st.label_size, 0.3..=5.0).text("Text size")).on_hover_text("Size of the labels (1 = about 2% of the map's height)");
                             color_row(ui, "Text colour", &mut st.label_color);
                             ui.checkbox(&mut st.label_halo, "Halo").on_hover_text("A contrasting outline around the letters so they read on any background");
