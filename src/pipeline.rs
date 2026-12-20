@@ -526,6 +526,10 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
         o += &format!(", baseshape = {}", q(&v.baseshape));
     }
     o += &format!(", solid = {}, solidcolor = {}", b(v.solid), q(&v.solidcolor));
+    // the base thickness (None = automatic)
+    if let Some(d) = v.soliddepth {
+        o += &format!(", soliddepth = {}", n(d));
+    }
     match &v.solidlinecolor {
         Some(l) => {
             o += &format!(", solidlinecolor = {}", q(l));
