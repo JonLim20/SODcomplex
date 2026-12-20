@@ -29,6 +29,10 @@ pub fn start() {
         crate::threads::init();
     }
     wasm_bindgen_futures::spawn_local(async {
+        // every file kept in this browser (downloads, opened files, the autosave) is loaded
+        // before the program starts, so saved projects find them
+        crate::vfs::load_kept().await;
+        restore_save_folder().await;
         let document = web_sys::window().expect("no window").document().expect("no document");
         let canvas = document
             .get_element_by_id("sodcomplex_canvas")
@@ -301,7 +305,7 @@ pub async fn get(url: &str) -> Option<Vec<u8>> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
-/// Fetch a list of (address, second address, file) into the in-memory files, eight at a time,
+/// Fetch a list of (address, second address, file) into the kept files (skipping ones kept from before), eight at a time,
 /// counting each one finished in `prog.done`; then call `then` (also when cancelled).
 pub fn fetch_all(list: Vec<(String, Option<String>, std::path::PathBuf)>, prog: std::sync::Arc<crate::fetch::Progress>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, then: impl FnOnce() + 'static) {
     use std::cell::RefCell;
@@ -319,6 +323,12 @@ pub fn fetch_all(list: Vec<(String, Option<String>, std::path::PathBuf)>, prog: 
                     break;
                 }
                 let Some((url, second, path)) = queue.borrow_mut().pop_front() else { break };
+                // fetched before and kept in this browser: no need to fetch it again
+                if crate::vfs::restore(&path).await {
+                    prog.done.fetch_add(1, Ordering::Relaxed);
+                    repaint();
+                    continue;
+                }
                 let mut got = get(&url).await;
                 if got.is_none() {
                     if let Some(u) = second {
@@ -340,4 +350,279 @@ pub fn fetch_all(list: Vec<(String, Option<String>, std::path::PathBuf)>, prog: 
             }
         });
     }
+}
+
+// ------------------------------------------------------------------ the browser's storage
+//
+// Every file the program writes is kept in IndexedDB (see `vfs`), which lasts after the tab is
+// closed or reloaded. Nothing is kept only in memory.
+
+#[wasm_bindgen(inline_js = r#"
+let dbp = null;
+function db() {
+  if (!dbp) {
+    dbp = new Promise((ok, fail) => {
+      const r = indexedDB.open('sodcomplex', 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore('files'); r.result.createObjectStore('handles'); };
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => fail(r.error);
+    });
+  }
+  return dbp;
+}
+export async function sod_db_load_all(skip) {
+  const out = [];
+  try {
+    const d = await db();
+    await new Promise((ok, fail) => {
+      const t = d.transaction('files', 'readonly');
+      const c = t.objectStore('files').openCursor();
+      c.onsuccess = () => {
+        const cur = c.result;
+        if (!cur) return ok();
+        const k = String(cur.key);
+        if (!(skip && k.startsWith(skip))) out.push(k, new Uint8Array(cur.value));
+        cur.continue();
+      };
+      c.onerror = () => fail(c.error);
+    });
+  } catch (e) {
+    console.error('SODcomplex: could not load the files kept in this browser', e);
+  }
+  return out;
+}
+export async function sod_db_get(key) {
+  try {
+    const d = await db();
+    return await new Promise((ok) => {
+      const r = d.transaction('files', 'readonly').objectStore('files').get(key);
+      r.onsuccess = () => ok(r.result ? new Uint8Array(r.result) : null);
+      r.onerror = () => ok(null);
+    });
+  } catch (e) {
+    return null;
+  }
+}
+// writes go in the order they were made (one queue), each with its own copy of the bytes
+let q = Promise.resolve();
+let pending = 0;
+function queue(f) {
+  pending++;
+  q = q.then(f).catch((e) => console.error('SODcomplex: could not keep a file in this browser', e)).finally(() => { pending--; });
+}
+function tx(d, f) {
+  return new Promise((ok, fail) => {
+    const t = d.transaction('files', 'readwrite');
+    f(t.objectStore('files'));
+    t.oncomplete = () => ok();
+    t.onerror = () => fail(t.error);
+    t.onabort = () => fail(t.error);
+  });
+}
+export function sod_db_put(key, bytes) {
+  const copy = new Uint8Array(bytes).buffer;
+  queue(async () => tx(await db(), (s) => s.put(copy, key)));
+}
+export function sod_db_delete(key) {
+  queue(async () => tx(await db(), (s) => s.delete(key)));
+}
+export function sod_db_clear_except(keep) {
+  queue(async () => {
+    const d = await db();
+    const keys = await new Promise((ok) => {
+      const r = d.transaction('files', 'readonly').objectStore('files').getAllKeys();
+      r.onsuccess = () => ok(r.result.map(String));
+      r.onerror = () => ok([]);
+    });
+    await tx(d, (s) => { for (const k of keys) if (!k.startsWith(keep)) s.delete(k); });
+  });
+}
+export function sod_ask_persistent() {
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+}
+// The save folder (Chrome, Edge): a folder on the computer the person chose; what would be
+// downloaded is written there instead. Its handle is kept, so it is remembered next visit.
+let dir = null;
+let dirq = Promise.resolve();
+function downloadBytes(name, copy) {
+  const url = URL.createObjectURL(new Blob([copy]));
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+export function sod_can_pick_dir() { return typeof globalThis.showDirectoryPicker === 'function'; }
+export async function sod_dir_restore() {
+  try {
+    const d = await db();
+    const h = await new Promise((ok) => {
+      const r = d.transaction('handles', 'readonly').objectStore('handles').get('savedir');
+      r.onsuccess = () => ok(r.result || null);
+      r.onerror = () => ok(null);
+    });
+    if (h) dir = h;
+  } catch (e) {}
+}
+export async function sod_pick_dir() {
+  try {
+    const h = await globalThis.showDirectoryPicker({ id: 'sodcomplex-save', mode: 'readwrite' });
+    dir = h;
+    const d = await db();
+    await tx2(d, 'handles', (s) => s.put(h, 'savedir'));
+    return h.name;
+  } catch (e) {
+    return null;
+  }
+}
+export function sod_forget_dir() {
+  dir = null;
+  db().then((d) => tx2(d, 'handles', (s) => s.delete('savedir'))).catch(() => {});
+}
+export function sod_dir_name() { return dir ? dir.name : ''; }
+// write `name` into the save folder (true), or false when there is none; if writing fails
+// (permission refused), the file is downloaded as usual instead
+export function sod_dir_write(name, bytes) {
+  if (!dir) return false;
+  const h = dir;
+  const copy = new Uint8Array(bytes);
+  dirq = dirq.then(async () => {
+    try {
+      let perm = await h.queryPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') perm = await h.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') throw new Error('permission ' + perm);
+      const f = await h.getFileHandle(name, { create: true });
+      const w = await f.createWritable();
+      await w.write(copy);
+      await w.close();
+    } catch (e) {
+      console.error('SODcomplex: could not write ' + name + ' to the save folder; downloading it instead', e);
+      downloadBytes(name, copy);
+    }
+  });
+  return true;
+}
+function tx2(d, store, f) {
+  return new Promise((ok, fail) => {
+    const t = d.transaction(store, 'readwrite');
+    f(t.objectStore(store));
+    t.oncomplete = () => ok();
+    t.onerror = () => fail(t.error);
+  });
+}
+// "Leave site?" when there is work not yet kept, or a file still being written
+let unsaved = false;
+export function sod_set_unsaved(v) { unsaved = v; }
+addEventListener('beforeunload', (e) => {
+  if (unsaved || pending > 0) { e.preventDefault(); e.returnValue = ''; }
+});
+"#)]
+extern "C" {
+    async fn sod_db_load_all(skip: &str) -> JsValue;
+    async fn sod_db_get(key: &str) -> JsValue;
+    fn sod_db_put(key: &str, bytes: &[u8]);
+    fn sod_db_delete(key: &str);
+    fn sod_db_clear_except(keep: &str);
+    fn sod_ask_persistent();
+    fn sod_set_unsaved(v: bool);
+    fn sod_can_pick_dir() -> bool;
+    async fn sod_dir_restore();
+    async fn sod_pick_dir() -> JsValue;
+    fn sod_forget_dir();
+    fn sod_dir_name() -> String;
+    fn sod_dir_write(name: &str, bytes: &[u8]) -> bool;
+}
+
+/// Load the save folder chosen on an earlier visit (when the page opens).
+pub async fn restore_save_folder() {
+    sod_dir_restore().await;
+}
+
+/// If the person chose a save folder, write `name` there (and answer true) instead of
+/// downloading it.
+pub fn write_to_save_folder(name: &str, bytes: &[u8]) -> bool {
+    sod_dir_write(name, bytes)
+}
+
+/// The "Save to folder" line: choose a folder on the computer where everything SODcomplex
+/// saves (elevation, imagery, pictures, films, projects, points…) is written, instead of the
+/// browser's downloads. Chrome and Edge only; other browsers are told how to choose.
+pub fn save_folder_ui(ui: &mut egui::Ui) {
+    let name = sod_dir_name();
+    ui.horizontal_wrapped(|ui| {
+        if !sod_can_pick_dir() {
+            ui.small("Saving goes to the browser's downloads").on_hover_text(
+                "This browser can't save straight into a folder you choose (Chrome and Edge can). To be asked where each file goes, \
+                 turn on \"Always ask where to save files\" (or similar) in the browser's download settings. \
+                 Everything is also kept in this browser's storage, so saved projects find their files again",
+            );
+            return;
+        }
+        if name.is_empty() {
+            ui.small("Saving to: the browser's downloads");
+        } else {
+            ui.small(format!("Saving to folder: {name}"));
+        }
+        let b = ui.small_button(if name.is_empty() { "Choose save folder…" } else { "Change…" }).on_hover_text(
+            "Choose a folder on your computer: from now on everything SODcomplex saves (downloaded elevation and imagery, \
+             projects, pictures, films, 3D models, points) is written straight into it, instead of the browser's downloads. \
+             It is remembered next visit (the browser may ask once to allow it again). Everything is also kept in this browser's storage",
+        );
+        if b.clicked() {
+            wasm_bindgen_futures::spawn_local(async {
+                let _ = sod_pick_dir().await;
+                repaint();
+            });
+        }
+        if !name.is_empty() && ui.small_button("Use downloads").on_hover_text("Stop saving into the chosen folder; files go to the browser's downloads again").clicked() {
+            sod_forget_dir();
+        }
+    });
+}
+
+/// Every kept file (path, bytes), except those whose path starts with `skip`.
+pub async fn db_load_all(skip: &str) -> Vec<(String, Vec<u8>)> {
+    let v = sod_db_load_all(skip).await;
+    let Ok(a) = v.dyn_into::<js_sys::Array>() else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < a.length() {
+        if let Some(k) = a.get(i).as_string() {
+            out.push((k, js_sys::Uint8Array::new(&a.get(i + 1)).to_vec()));
+        }
+        i += 2;
+    }
+    out
+}
+
+/// One kept file, if there is one.
+pub async fn db_get(key: &str) -> Option<Vec<u8>> {
+    let v = sod_db_get(key).await;
+    if v.is_null() || v.is_undefined() {
+        return None;
+    }
+    Some(js_sys::Uint8Array::new(&v).to_vec())
+}
+
+/// Keep a file (or write it again). Only from the page's main thread.
+pub fn db_put(key: &str, bytes: &[u8]) {
+    sod_db_put(key, bytes);
+}
+
+/// Stop keeping a file. Only from the page's main thread.
+pub fn db_delete(key: &str) {
+    sod_db_delete(key);
+}
+
+/// Stop keeping every file whose path does not start with `keep`.
+pub fn db_clear_except(keep: &str) {
+    sod_db_clear_except(keep);
+}
+
+/// Ask the browser not to clear the kept files by itself when the computer runs low on space.
+pub fn ask_persistent_storage() {
+    sod_ask_persistent();
+}
+
+/// Whether closing or reloading the tab now would lose work (the browser then asks first).
+pub fn set_unsaved(v: bool) {
+    sod_set_unsaved(v);
 }
