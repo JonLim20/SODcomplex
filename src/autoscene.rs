@@ -50,7 +50,6 @@ const COLOURINGS: &[&str] = &[
 const EXTRAS: &[(&str, &str, &str)] = &[
     ("water (lakes, rivers or sea)", "Water", "Ask for lakes, rivers or the sea, with SODcomplex's water shader (waves, glints, reflections). Untick to ask for no water"),
     ("clouds", "Clouds", "Ask for floating 3D cloud layers above the land. Untick to ask for a clear sky"),
-    ("forests and trees (scattered 3D trees)", "Forests and trees", "Ask for 3D trees spread over the land where they would grow (scatter_objects). Untick for bare land"),
     ("snow on the high ground", "Snow on high ground", "Ask for snow on the peaks and high slopes (a white colour layer above a height). Untick for no snow"),
     ("extra terrain detail (erosion, rock texture)", "Extra terrain detail", "Ask for SODcomplex's terrain filters (erosion, talus, ridges...) to add natural detail to smooth elevation data"),
     ("labels and points from my vector files", "Labels from my vector files", "Ask for floating 3D labels and points made from your vector files (for example town or peak names). Needs vector files in step 1"),
@@ -61,7 +60,43 @@ const EXTRAS: &[(&str, &str, &str)] = &[
     ("a saved picture at the end (render_snapshot)", "Save a picture at the end", "Ask the LLM to end its code with render_snapshot(), so building the scene also saves a PNG picture of it"),
 ];
 /// The extras ticked at first.
-const EXTRAS_ON: [bool; 11] = [true, false, true, false, false, false, false, false, false, false, true];
+const EXTRAS_ON: [bool; 10] = [true, false, false, false, false, false, false, false, false, true];
+/// Index of an extra in EXTRAS.
+const DETAIL: usize = 3;
+const SCALEBAR: usize = 7;
+
+/// How trees and woods are made: (choice in the form, what the packet asks for).
+const TREES: &[(&str, &str)] = &[
+    (
+        "Let the LLM choose",
+        "your choice, to suit the place: canopy bumps (a green colour layer with displacement that raises the ground into tree \
+         crowns, as in Example 1), SODcomplex's built-in 3D trees (scatter_objects(kind = \"tree\") or kind = \"pine\"), the \
+         person's own OBJ tree models if any are listed, or a mix; none if the place has no trees",
+    ),
+    ("No trees", "no trees or woods"),
+    (
+        "Canopy bumps (colour layer)",
+        "canopy bumps: a green colour layer with displacement (add_colour_layer(..., displacement = 10-30, displacement_roughness, \
+         displacement_size) and add_layer_displacement, as in Example 1) that raises the ground where woods grow into lumpy tree \
+         crowns. Light, and reads well from afar; no separate 3D trees",
+    ),
+    (
+        "Built-in 3D trees",
+        "SODcomplex's built-in 3D tree models scattered where they would grow: scatter_objects(kind = \"tree\") for broadleaf \
+         trees or kind = \"pine\" for conifers, true size in metres, with density, clumping and where-limits",
+    ),
+    (
+        "My own 3D tree models",
+        "the person's own 3D tree models (the OBJ files under 3D models), scattered with scatter_objects(file = \"...\") where \
+         they would grow, true size in metres",
+    ),
+    (
+        "Canopy bumps + built-in 3D trees",
+        "both: a canopy-bump colour layer for the woods' texture from afar, plus built-in 3D trees (scatter_objects) in and \
+         around them for closer views",
+    ),
+];
+
 
 /// How tall the land should look.
 const HEIGHTS: &[&str] = &[
@@ -125,6 +160,7 @@ pub struct AutoScene {
     camera: usize,
     height: usize,
     unit: usize,
+    trees: usize,
     extras: Vec<bool>,
     describe: String,
     /// the info packet, once made
@@ -157,6 +193,7 @@ impl Default for AutoScene {
             camera: 1,
             height: 0,
             unit: 0,
+            trees: 0,
             extras: EXTRAS_ON.to_vec(),
             describe: String::new(),
             packet: String::new(),
@@ -372,6 +409,104 @@ fn raster_preview(r: &crate::raster::Raster, max_side: usize) -> (usize, usize, 
     (w, h, px)
 }
 
+/// A .zip of these files (each compressed with deflate), as every zip tool and chatbot that
+/// takes zips reads them.
+pub fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    let le16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    // 1 January 2026, 12:00 (zip's MS-DOS date and time)
+    let (time, date) = (12u16 << 11, ((2026 - 1980) << 9 | 1 << 5 | 1) as u16);
+    for (name, data) in files {
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        let _ = enc.write_all(data);
+        let packed = enc.finish().unwrap_or_default();
+        let offset = out.len() as u32;
+        let header = |v: &mut Vec<u8>, central: bool| {
+            le32(v, if central { 0x0201_4b50 } else { 0x0403_4b50 });
+            if central {
+                le16(v, 20);
+            }
+            le16(v, 20);
+            le16(v, 0x0800); // names in UTF-8
+            le16(v, 8); // deflate
+            le16(v, time);
+            le16(v, date);
+            le32(v, crc.sum());
+            le32(v, packed.len() as u32);
+            le32(v, data.len() as u32);
+            le16(v, name.len() as u16);
+            le16(v, 0);
+            if central {
+                le16(v, 0);
+                le16(v, 0);
+                le16(v, 0);
+                le32(v, 0);
+                le32(v, offset);
+            }
+            v.extend_from_slice(name.as_bytes());
+        };
+        header(&mut out, false);
+        out.extend_from_slice(&packed);
+        header(&mut central, true);
+    }
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    le32(&mut out, 0x0605_4b50);
+    le16(&mut out, 0);
+    le16(&mut out, 0);
+    le16(&mut out, files.len() as u16);
+    le16(&mut out, files.len() as u16);
+    le32(&mut out, central.len() as u32);
+    le32(&mut out, cd_offset);
+    le16(&mut out, 0);
+    out
+}
+
+/// Heights at the 10th, 50th and 90th percentile, and the share of the land steeper than 5, 15
+/// and 30 degrees (cell size in metres).
+pub fn land_stats(hm: &crate::grid::Grid, cell: f32) -> ([f32; 3], [f32; 3]) {
+    let step = ((hm.w * hm.h) / 200_000).max(1);
+    let mut hs: Vec<f32> = hm.data.iter().step_by(step).copied().filter(|v| v.is_finite()).collect();
+    hs.sort_by(|a, b| a.total_cmp(b));
+    let q = |f: f32| hs.get(((hs.len().max(1) - 1) as f32 * f) as usize).copied().unwrap_or(0.0);
+    let mut steep = [0usize; 3];
+    let mut n = 0usize;
+    let cell = cell.max(1e-3);
+    for y in (1..hm.h.saturating_sub(1)).step_by(step.min(4)) {
+        for x in (1..hm.w.saturating_sub(1)).step_by(step.min(4)) {
+            let dx = (hm.get(x + 1, y) - hm.get(x - 1, y)) / (2.0 * cell);
+            let dy = (hm.get(x, y + 1) - hm.get(x, y - 1)) / (2.0 * cell);
+            if !(dx.is_finite() && dy.is_finite()) {
+                continue;
+            }
+            let deg = (dx * dx + dy * dy).sqrt().atan().to_degrees();
+            n += 1;
+            for (k, lim) in [5.0, 15.0, 30.0].iter().enumerate() {
+                if deg > *lim {
+                    steep[k] += 1;
+                }
+            }
+        }
+    }
+    let share = |c: usize| if n == 0 { 0.0 } else { c as f32 / n as f32 };
+    ([q(0.1), q(0.5), q(0.9)], [share(steep[0]), share(steep[1]), share(steep[2])])
+}
+
+/// The beta_refine to suggest for a grid: enough to work on about 600 cells a side (2 to 6, never
+/// more than the grid allows); 1 for grids that are big enough already.
+pub fn suggested_refine(w: usize, h: usize) -> usize {
+    let side = w.max(h).max(2);
+    if side >= 450 {
+        return 1;
+    }
+    (600usize.div_ceil(side)).clamp(2, 6).min(crate::detail::TerrainDetail::max_refine(w, h))
+}
+
 fn fmt(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r == r.trunc() {
@@ -458,6 +593,7 @@ impl JApp {
         let hm = &self.hm_base;
         let (lo, hi) = hm.min_max();
         let cell = self.map.cell_size.max(1e-6) as f64;
+        let (pct, steep) = land_stats(hm, cell as f32);
         let mut p = String::new();
         p += "# SODcomplex scene request\n\n";
         p += "You are helping someone make a 3D terrain scene in SODcomplex, a free program that makes shaded 2D maps and 3D \
@@ -484,14 +620,65 @@ impl JApp {
         p += "- Don't use render_highquality, render_movie or render_depth unless the person asks: they take minutes.\n";
         p += "- If something you'd need is missing, make a sensible choice and say so in your sentences.\n\n";
 
+        p += "## Getting detail and natural colours\n";
+        let refine = suggested_refine(hm.w, hm.h);
+        let detail_wanted = a.extras.get(DETAIL).copied().unwrap_or(false);
+        if refine > 1 {
+            p += &format!(
+                "- This grid is small ({} x {} cells), so the 3D model looks smooth and blobby unless it is refined. Put terrain \
+                 filters in the use_heightmap line with beta_refine = {refine} (they then work on a {refine} times finer grid), \
+                 as in Example 1. beta_refine only works together with beta = \"...\" filters.\n",
+                hm.w, hm.h
+            );
+        }
+        if detail_wanted {
+            p += &format!(
+                "- The person asked for extra terrain detail: make it clearly visible, not subtle. Write the filters in use_heightmap(..., \
+                 beta = \"...\", beta_refine = {}), not in add_terrain_detail, so they show in the panel's Terrain details and can be \
+                 tuned there. Good starting points: erosion strength=1 depth=1.2 width=2 for gullies, talus angle=35 for scree, \
+                 ridges or sharpen for rock, noise size=4 roughness=0.6 strength=0.4 for fine texture. Use min_slope= or min_alt= \
+                 limits to keep rock detail on the slopes and cliffs and leave flat ground smooth.\n",
+                refine.max(2)
+            );
+        }
+        let spread = pct[2] - pct[0];
+        let here = if spread < 80.0 {
+            format!(" Here 80% of the land lies between {} m and {} m, so this matters.", fmt(pct[0] as f64), fmt(pct[2] as f64))
+        } else {
+            String::new()
+        };
+        p += &format!(
+            "- On flat or gently rolling ground an altitude limit alone makes large blotches, because heights there differ by only a \
+             few metres.{here} Separate ground colours mainly by slope (min_slope / max_slope) and favour (below 0 hollows, above 0 \
+             rises); for the main ground colour use low breakup (0.2-0.35), a large feature_scale and let variation and color2 give \
+             the mottling. Keep altitude limits for real height changes such as cliffs, peaks and snow lines.\n"
+        );
+        p += "- Blend the ground colours into each other, as real ground does, rather than laying hard-edged patches side by side: \
+              give limits wide fuzzy zones (slopes 8-15 degrees, heights a fair share of the height spread), use opacity 0.4-0.8 for \
+              the layers above the first so the colours below show through, and avoid high breakup with partial coverage (for \
+              example breakup 0.65 with coverage 0.6), which cuts the layer into separate blobs. Make the base colour (the \
+              sphere_shade or height_shade texture under the layers) close to the main ground colour so gaps don't stand out. \
+              The reference photos show how the colours should mix.\n";
+        let px_m = (hm.w.max(hm.h) as f64 * cell) / 700.0;
+        p += &format!(
+            "- 3D objects are true size. In an overview picture the model is about 700 pixels across, so one pixel is about {} m here: \
+             objects smaller than about {} m hardly show. Trees are 5-30 m tall; for woods and scrub seen from afar, also add a \
+             colour layer with displacement (Example 1) so the canopy gives the ground texture, and keep scatter_objects for \
+             closer views.\n\n",
+            fmt(px_m),
+            fmt(px_m * 3.0)
+        );
+
         p += "## What the person wants\n";
         let pick = |list: &[&str], i: usize| list.get(i).copied().unwrap_or(list[0]).to_string();
         p += &format!("- Style: {}\n", pick(STYLES, a.style));
         p += &format!("- Light: {}\n", pick(LIGHTS, a.light));
         p += &format!("- Camera: {}\n", pick(CAMERAS, a.camera));
         p += &format!("- Surface colours: {}\n", pick(COLOURINGS, a.colouring));
+        let (_, trees) = TREES[a.trees.min(TREES.len() - 1)];
+        p += &format!("- Trees and woods: {trees}{}\n", if a.trees == 4 && a.models.is_empty() { " (no OBJ models were given, so use the built-in trees)" } else { "" });
         p += &format!("- How tall the land looks (vertical exaggeration, sets zscale): {}\n", pick(HEIGHTS, a.height));
-        if a.extras.get(8).copied().unwrap_or(false) {
+        if a.extras.get(SCALEBAR).copied().unwrap_or(false) {
             p += &format!("- Scale bar unit: {} (render_scalebar label_unit)\n", pick(UNITS, a.unit));
         }
         let (want, not): (Vec<_>, Vec<_>) = EXTRAS.iter().zip(&a.extras).partition(|(_, on)| **on);
@@ -520,6 +707,18 @@ impl JApp {
             fmt(hm.h as f64 * cell / 1000.0)
         );
         p += &format!("- Heights: lowest {} m, highest {} m, average {} m{}\n", fmt(lo as f64), fmt(hi as f64), fmt(hm.mean() as f64), if lo < 0.0 { " (below 0 is sea or lake floor)" } else { "" });
+        p += &format!(
+            "- Height spread: 10% of the land is below {} m, half below {} m, 90% below {} m (use these for altitude limits)\n",
+            fmt(pct[0] as f64),
+            fmt(pct[1] as f64),
+            fmt(pct[2] as f64)
+        );
+        p += &format!(
+            "- Slopes: {}% of the land is steeper than 5 degrees, {}% steeper than 15, {}% steeper than 30\n",
+            (steep[0] * 100.0).round(),
+            (steep[1] * 100.0).round(),
+            (steep[2] * 100.0).round()
+        );
         if let Some(g) = &self.geo {
             let c = crate::vector::reproject([g.x0 + g.dx * g.w as f64 / 2.0, g.y0 - g.dy * g.h as f64 / 2.0], g.crs, crate::vector::Crs::Geographic);
             if c[0].is_finite() && c[1].is_finite() && c[1].abs() <= 90.0 && g.crs != crate::vector::Crs::Unknown {
@@ -608,49 +807,84 @@ impl JApp {
         p
     }
 
-    /// Make the packet; with `dir`, also save it there with its pictures and photos.
-    fn auto_make_packet(&mut self, dir: Option<PathBuf>) {
+    /// The packet's files: the prompt, the pictures and the photos (name, bytes), and the files
+    /// that could not be made (name: why).
+    fn auto_packet_files(&mut self) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
         let raster = if self.autoscene.raster.is_empty() { None } else { crate::raster::load(Path::new(&self.autoscene.raster)).ok() };
-        let have_map = self.map_img.is_some();
-        let text = self.auto_packet_text(&raster, have_map);
+        let text = self.auto_packet_text(&raster, self.map_img.is_some());
         self.autoscene.packet = text.clone();
+        let mut files = vec![(PROMPT_FILE.to_string(), text.into_bytes())];
+        let mut failed = Vec::new();
+        let mut put = |name: String, r: Result<Vec<u8>, String>| match r {
+            Ok(b) => files.push((name, b)),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        };
+        let encode = |buf: &[u8], w: u32, h: u32, c: image::ColorType, f: image::ImageFormat| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::write_buffer_with_format(&mut out, buf, w, h, c, f).map(|_| out.into_inner()).map_err(|e| e.to_string())
+        };
+        let png = |(w, h, px): (usize, usize, Vec<u8>)| encode(&px, w as u32, h as u32, image::ColorType::Rgba8, image::ImageFormat::Png);
+        put(ELEV_PIC.into(), png(elevation_preview(&self.hm_base, 640)));
+        if let Some(img) = &self.map_img {
+            put(MAP_PIC.into(), png(img_preview(img, 800)));
+        }
+        if let Some(r) = &raster {
+            put(RASTER_PIC.into(), png(raster_preview(r, 800)));
+        }
+        for (i, ph) in self.auto_photo_list().iter().take(MAX_PHOTOS).enumerate() {
+            let r = crate::vfs::open_image(ph).map_err(|e| e.to_string()).and_then(|img| {
+                let t = img.thumbnail(1024, 1024).to_rgb8();
+                encode(t.as_raw(), t.width(), t.height(), image::ColorType::Rgb8, image::ImageFormat::Jpeg)
+            });
+            put(format!("sod_scene_photo_{}.jpg", i + 1), r);
+        }
+        (files, failed)
+    }
+
+    /// Make the packet; with `dir`, also save it there: as separate files, or (`as_zip`) as one
+    /// .zip holding them all.
+    fn auto_make_packet(&mut self, dir: Option<PathBuf>, as_zip: bool) {
         let Some(dir) = dir else {
+            let raster = if self.autoscene.raster.is_empty() { None } else { crate::raster::load(Path::new(&self.autoscene.raster)).ok() };
+            self.autoscene.packet = self.auto_packet_text(&raster, self.map_img.is_some());
             self.autoscene.note = ("Packet made: copy it, or save it with its pictures.".into(), false);
             return;
         };
+        let (files, mut failed) = self.auto_packet_files();
         let _ = crate::vfs::create_dir_all(&dir);
-        let mut saved = Vec::new();
-        let mut failed = Vec::new();
-        let mut put = |name: &str, r: Result<(), String>| match r {
-            Ok(()) => saved.push(name.to_string()),
-            Err(e) => failed.push(format!("{name}: {e}")),
+        let mut saved = 0;
+        let where_ = if as_zip {
+            let path = dir.join("sodcomplex_scene_packet.zip");
+            match crate::vfs::write(&path, zip(&files)) {
+                Ok(()) => saved = files.len(),
+                Err(e) => failed.push(format!("sodcomplex_scene_packet.zip: {e}")),
+            }
+            path
+        } else {
+            for (name, bytes) in &files {
+                match crate::vfs::write(dir.join(name), bytes) {
+                    Ok(()) => saved += 1,
+                    Err(e) => failed.push(format!("{name}: {e}")),
+                }
+            }
+            dir.clone()
         };
-        put(PROMPT_FILE, crate::vfs::write(dir.join(PROMPT_FILE), &text).map_err(|e| e.to_string()));
-        let png = |path: PathBuf, (w, h, px): (usize, usize, Vec<u8>)| crate::vfs::save_image_buffer(path, &px, w as u32, h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string());
-        put(ELEV_PIC, png(dir.join(ELEV_PIC), elevation_preview(&self.hm_base, 640)));
-        if let Some(img) = &self.map_img {
-            put(MAP_PIC, png(dir.join(MAP_PIC), img_preview(img, 800)));
-        }
-        if let Some(r) = &raster {
-            put(RASTER_PIC, png(dir.join(RASTER_PIC), raster_preview(r, 800)));
-        }
-        for (i, ph) in self.auto_photo_list().iter().take(MAX_PHOTOS).enumerate() {
-            let name = format!("sod_scene_photo_{}.jpg", i + 1);
-            let r = crate::vfs::open_image(ph).map_err(|e| e.to_string()).and_then(|img| {
-                let t = img.thumbnail(1024, 1024).to_rgb8();
-                crate::vfs::save_image_buffer(dir.join(&name), t.as_raw(), t.width(), t.height(), image::ColorType::Rgb8).map_err(|e| e.to_string())
-            });
-            put(&name, r);
-        }
-        let n = saved.len();
-        self.output.push((format!("Saved the scene info packet ({n} files) in {}", dir.display()), false));
+        self.output.push((format!("Saved the scene info packet ({saved} files) in {}", where_.display()), false));
         for f in &failed {
             self.output.push((format!("Could not save {f}"), true));
         }
-        self.autoscene.note = if failed.is_empty() {
-            (format!("Saved {n} files in {}. Attach the pictures to your chat along with the prompt.", dir.display()), false)
+        self.autoscene.note = if !failed.is_empty() {
+            (format!("Saved {saved} files; {} could not be saved (see the messages below).", failed.len()), true)
+        } else if as_zip {
+            (
+                format!(
+                    "Saved {}. Attach it to your chat and write: \"Please read {PROMPT_FILE} in this zip and follow it.\" If your chatbot can't open zips, use Save packet with pictures instead.",
+                    where_.display()
+                ),
+                false,
+            )
         } else {
-            (format!("Saved {n} files; {} could not be saved (see the messages below).", failed.len()), true)
+            (format!("Saved {saved} files in {}. Attach the pictures to your chat along with the prompt.", where_.display()), false)
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.show_saved(&dir);
@@ -666,7 +900,7 @@ impl JApp {
         self.autoscene.reply = crate::vfs::read_to_string(file).unwrap_or_default();
         self.autoscene.describe = "A misty autumn morning, warm orange hills, the summit labelled".into();
         let dir = std::env::var("JT_AUTO_PACKET").ok().map(PathBuf::from);
-        self.auto_make_packet(dir);
+        self.auto_make_packet(dir, std::env::var("JT_AUTO_ZIP").is_ok());
         self.auto_check();
         if std::env::var("JT_AUTO_BUILD").is_ok() {
             self.auto_build();
@@ -860,6 +1094,23 @@ impl JApp {
         combo(ui, "auto_style", "Style:", "The overall feel of the scene", STYLES, &mut a.style);
         combo(ui, "auto_light", "Light:", "Where the sun is and how strong the shadows are", LIGHTS, &mut a.light);
         combo(ui, "auto_camera", "Camera:", "Where the 3D view looks from", CAMERAS, &mut a.camera);
+        ui.horizontal(|ui| {
+            let tip = "How trees and woods are made. Canopy bumps: a green colour layer that raises the ground into lumpy tree crowns; \
+                       light, and best seen from afar. Built-in 3D trees: SODcomplex's own broadleaf and pine models, each a real \
+                       3D tree at true size; best for closer views. My own 3D tree models: your OBJ files (add them under 3D models \
+                       in step 1). Or both bumps and built-in trees";
+            ui.label("Trees:").on_hover_text(tip);
+            egui::ComboBox::from_id_salt("auto_trees")
+                .width(260.0)
+                .selected_text(TREES[a.trees.min(TREES.len() - 1)].0)
+                .show_ui(ui, |ui| {
+                    for (i, (s, _)) in TREES.iter().enumerate() {
+                        ui.selectable_value(&mut a.trees, i, *s);
+                    }
+                })
+                .response
+                .on_hover_text(tip);
+        });
         combo(ui, "auto_height", "Height:", "How much taller than real the land should look (vertical exaggeration). True proportions suit mountains; flat land often needs 2x to 5x to show its shape", HEIGHTS, &mut a.height);
         ui.horizontal_wrapped(|ui| {
             for (i, (_, label, tip)) in EXTRAS.iter().enumerate() {
@@ -868,7 +1119,7 @@ impl JApp {
                 }
             }
         });
-        if a.extras.get(8).copied().unwrap_or(false) {
+        if a.extras.get(SCALEBAR).copied().unwrap_or(false) {
             combo(ui, "auto_unit", "Scale bar unit:", "The unit the scale bar is marked in", UNITS, &mut a.unit);
         }
         ui.label("Describe the scene in your own words:").on_hover_text("Anything the choices above don't cover: the mood, the season, colours, what to point out. Optional, but it helps a lot");
@@ -889,7 +1140,7 @@ impl JApp {
                 .on_hover_text("Make the packet's text and copy it, ready to paste into your chatbot. To attach the pictures too, use Save packet with pictures")
                 .clicked()
             {
-                self.auto_make_packet(None);
+                self.auto_make_packet(None, false);
                 ui.ctx().copy_text(self.autoscene.packet.clone());
                 self.autoscene.note = ("Copied! Paste it into your chatbot. For pictures, use Save packet with pictures.".into(), false);
             }
@@ -899,13 +1150,38 @@ impl JApp {
                 "Make the packet and save it in a folder you choose: its text (sod_scene_prompt.md), a picture of the elevation with a position grid, the current colours, the raster and your photos. Attach the pictures to the chat and paste in the text"
             };
             if ui.button("💾 Save packet with pictures…").on_hover_text(tip).clicked() {
-                if let Some(d) = crate::dialog::FileDialog::new().set_title("Folder for the scene info packet").pick_folder() {
+                if let Some(d) = crate::dialog::FileDialog::new().set_title("Choose a folder for the scene info packet").pick_folder() {
+                    // a new folder of its own each time, so packets never mix with other files
                     #[cfg(not(target_arch = "wasm32"))]
-                    let d = d.join("sodcomplex_scene_packet");
-                    self.auto_make_packet(Some(d));
+                    let d = (1..1000)
+                        .map(|i| if i == 1 { d.join("sodcomplex_scene_packet") } else { d.join(format!("sodcomplex_scene_packet_{i}")) })
+                        .find(|p| !p.exists())
+                        .unwrap_or_else(|| d.join("sodcomplex_scene_packet"));
+                    self.auto_make_packet(Some(d), false);
+                }
+            }
+            if ui
+                .button("Save as one .zip…")
+                .on_hover_text(
+                    "The same packet in one .zip file, so there is only one thing to attach. Some chatbots open zips and read what is \
+                     inside; others can't open them, or won't look at the pictures inside. If yours can't, use Save packet with pictures",
+                )
+                .clicked()
+            {
+                if let Some(d) = crate::dialog::FileDialog::new().set_title("Choose a folder for the scene info packet").pick_folder() {
+                    self.auto_make_packet(Some(d), true);
                 }
             }
         });
+        let warn = if cfg!(target_arch = "wasm32") {
+            "⚠ Saving the packet makes several files (the prompt, pictures and photos). The browser saves them all into your \
+             downloads (or the save folder you chose), so pick a folder just for them, or use Save as one .zip."
+        } else {
+            "⚠ Saving the packet makes several files (the prompt, pictures and photos). They go into a new folder of their own, \
+             sodcomplex_scene_packet, inside the folder you choose, so they don't mix with your other files."
+        };
+        ui.label(RichText::new(warn).small().color(Color32::from_rgb(150, 90, 10)))
+            .on_hover_text("Keeping each packet in its own folder makes it easy to find the files to attach, and to delete them afterwards");
         if !self.autoscene.note.0.is_empty() {
             let (t, bad) = &self.autoscene.note;
             ui.label(RichText::new(t).color(if *bad { Color32::from_rgb(200, 40, 30) } else { Color32::from_rgb(40, 120, 50) }));
@@ -1067,6 +1343,24 @@ mod tests {
         let out = crate::script::Interp::new(std::sync::Arc::new(g), crate::render3d::View3D::default(), crate::render3d::Camera::default(), &stage).run(&code);
         assert!(!out.log.iter().any(|(_, e)| *e), "{:?}", out.log);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_zip_opens_with_its_files() {
+        let files = vec![("a.md".to_string(), b"hello hello hello".to_vec()), ("b.png".to_string(), vec![7u8; 5000])];
+        let z = zip(&files);
+        let dir = std::env::temp_dir().join(format!("sod_zip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.zip");
+        std::fs::write(&p, &z).unwrap();
+        // python's zipfile checks the CRCs and sizes as it reads
+        if let Ok(out) = std::process::Command::new("python3").arg("-c").arg(format!("import zipfile;z=zipfile.ZipFile(r'{}');assert z.testzip() is None;print(z.read('a.md').decode(),len(z.read('b.png')))", p.display())).output() {
+            if out.status.success() {
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello hello hello 5000", "{}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(suggested_refine(167, 167) >= 3 && suggested_refine(1000, 800) == 1);
     }
 
     #[test]
