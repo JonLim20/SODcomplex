@@ -11,7 +11,7 @@
 //! - place search: OpenStreetMap's Nominatim.
 //! Tiles are fetched with Windows' own curl (no extra libraries), kept in a cache folder, and
 //! decoded with the image library the program already uses. In the browser the page fetches
-//! them first (`wanted`, then `web::fetch_all`) into the in-memory cache, and the same steps
+//! them first (`wanted`, then `web::fetch_all`) into the cache kept in the browser's storage, and the same steps
 //! then run over what arrived.
 
 use std::path::{Path, PathBuf};
