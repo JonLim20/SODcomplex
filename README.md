@@ -4,8 +4,13 @@
 Open SODcomplex here, on your browser: https://jonlim20.github.io/SODcomplex/
 
 3D models of landscapes are awesome. However, I have found that they are a hassle to create. I made SODcomplex to fix this. 
+It lets you easily grab and visualise open elevation models from anywhere in the world:
 
 <img width="800" height="400" alt="gif1" src="https://github.com/user-attachments/assets/5ca62fec-f2a3-4298-965b-5fb468a713df" />
+Alternatively, drag and drop your own in any common raster format.
+
+Low resolution elevation model? No problem! Zoom in to the scale that you want, and procedurally generate terrain details, like dunes, terracing, sediment accumulation, and fluvial erosion:
+<img width="800" height="400" alt="gif2" src="https://github.com/user-attachments/assets/6f6b4116-347c-4c3c-ba52-e7756ac0f4f1" />
 
 
 Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
