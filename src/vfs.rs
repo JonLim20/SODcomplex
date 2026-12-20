@@ -1,14 +1,18 @@
 //! Files, on the desktop and in the browser.
 //!
-//! On the desktop this is simply `std::fs`. In the browser there is no file system, so this
-//! keeps files in memory instead, with the same function names and signatures:
+//! On the desktop this is simply `std::fs`. In the browser there is no file system, so every
+//! file is kept in the browser's own storage (IndexedDB), which lasts after the tab is closed
+//! or reloaded, with the same function names and signatures. Nothing is kept only in memory:
+//! every file written is stored there at once, and all of them are loaded again when the page
+//! opens (the fetched tiles in the download cache when they are next needed). A copy of each
+//! file is held in memory while the tab is open, so the program can read it straight away.
 //!
 //! - files the person opens (with a file dialog or by dropping them on the page) are put under
 //!   `/uploads/`, and the program then reads them by path as it does on the desktop;
 //! - a file written under `/downloads/` (where the web "save" dialog points) is also handed to
 //!   the browser as a download;
-//! - a file written under `/local/` is also kept in the browser's local storage, so it is still
-//!   there next visit (used for the autosave).
+//! - `/local/` holds the autosave and the program's own files;
+//! - `/tmp/` is the download cache (fetched tiles), kept like the rest.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::fs::*;
@@ -46,7 +50,7 @@ pub fn save_image_buffer<P: AsRef<std::path::Path>>(p: P, buf: &[u8], w: u32, h:
     }
 }
 
-/// A folder for temporary files (kept in memory in the browser).
+/// A folder for working files (in the browser it is kept in the browser's storage like the rest).
 pub fn temp_dir() -> std::path::PathBuf {
     #[cfg(not(target_arch = "wasm32"))]
     return std::env::temp_dir();
@@ -102,18 +106,86 @@ mod web {
     }
 
     fn not_found(p: &Path) -> io::Error {
-        io::Error::new(io::ErrorKind::NotFound, format!("{} is not open in this browser tab", p.display()))
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is not kept in this browser (it was made in another browser or on another computer, or the browser's storage was cleared). Open the file with the button that uses it, and it is kept from then on", p.display()),
+        )
     }
 
     fn storage() -> Option<web_sys::Storage> {
         web_sys::window()?.local_storage().ok()?
     }
 
+    /// Where the fetched tiles of the download cache live: these are loaded when needed, not
+    /// when the page opens (there can be many).
+    const TILE_CACHE: &str = "/tmp/sodcomplex_tiles/";
+
+    /// When the page opens, before the program starts: load every kept file (except the tile
+    /// cache) from the browser's storage, and move older autosaves out of local storage.
+    pub async fn load_kept() {
+        crate::web::ask_persistent_storage();
+        let got = crate::web::db_load_all(TILE_CACHE).await;
+        let n = got.len();
+        {
+            let mut f = files().plock();
+            for (k, b) in got {
+                f.insert(k, Arc::new(b));
+            }
+        }
+        // the first web versions kept /local/ files in local storage (text only)
+        if let Some(st) = storage() {
+            let len = st.length().unwrap_or(0);
+            let keys: Vec<String> = (0..len).filter_map(|i| st.key(i).ok().flatten()).filter(|k| k.starts_with("sodcomplex:/local/")).collect();
+            for k in keys {
+                if let Some(v) = st.get_item(&k).ok().flatten() {
+                    let path = k.trim_start_matches("sodcomplex:").to_string();
+                    if !files().plock().contains_key(&path) {
+                        crate::web::db_put(&path, v.as_bytes());
+                        files().plock().insert(path, Arc::new(v.into_bytes()));
+                    }
+                }
+                let _ = st.remove_item(&k);
+            }
+        }
+        log::info!("{n} kept files loaded");
+    }
+
+    /// Make sure `p` is ready to read, loading it from the browser's storage if it is kept there
+    /// but not loaded yet (the tile cache). Only from the page's main thread.
+    pub async fn restore(p: &Path) -> bool {
+        let k = key(p);
+        if files().plock().contains_key(&k) {
+            return true;
+        }
+        match crate::web::db_get(&k).await {
+            Some(b) if !b.is_empty() => {
+                files().plock().insert(k, Arc::new(b));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How many files are kept, and their total size in bytes.
+    pub fn kept_size() -> (usize, u64) {
+        let f = files().plock();
+        (f.len(), f.values().map(|b| b.len() as u64).sum())
+    }
+
+    /// Delete every kept file except the autosave and the program's own files (`/local/`).
+    pub fn clear_kept() {
+        let keys: Vec<String> = files().plock().keys().filter(|k| !k.starts_with("/local/")).cloned().collect();
+        for k in &keys {
+            files().plock().remove(k);
+        }
+        crate::web::db_clear_except("/local/");
+    }
+
     /// Put a file the person gave us (upload or drop) where the program can read it.
     pub fn add_upload(name: &str, bytes: Vec<u8>) -> PathBuf {
         let name = name.replace(['/', '\\'], "_");
         let p = PathBuf::from(format!("/uploads/{name}"));
-        files().plock().insert(key(&p), Arc::new(bytes));
+        put(&p, bytes);
         p
     }
 
@@ -123,14 +195,11 @@ mod web {
             return Ok(b.clone());
         }
         // a file named in code or a project: the person may have opened it with that name
-        if let Some(name) = k.strip_prefix("/downloads/") {
-            if let Some(b) = files().plock().get(&format!("/uploads/{name}")) {
-                return Ok(b.clone());
-            }
-        }
-        if k.starts_with("/local/") {
-            if let Some(s) = storage().and_then(|s| s.get_item(&format!("sodcomplex:{k}")).ok().flatten()) {
-                return Ok(Arc::new(s.into_bytes()));
+        if !k.starts_with("/uploads/") {
+            if let Some(name) = k.rsplit('/').next() {
+                if let Some(b) = files().plock().get(&format!("/uploads/{name}")) {
+                    return Ok(b.clone());
+                }
             }
         }
         Err(not_found(p))
@@ -138,12 +207,16 @@ mod web {
 
     /// Downloads and local-storage saves made on a worker, waiting for the page (only the page
     /// can reach them); `flush` hands them over each frame.
-    static WAITING: Mutex<Vec<(PathBuf, Arc<Vec<u8>>)>> = Mutex::new(Vec::new());
+    /// (A removed file waits here too, with no bytes, so the order is kept.)
+    static WAITING: Mutex<Vec<(PathBuf, Option<Arc<Vec<u8>>>)>> = Mutex::new(Vec::new());
 
     pub fn flush() {
         let w = std::mem::take(&mut *WAITING.plock());
         for (p, b) in w {
-            to_browser(&p, &b);
+            match b {
+                Some(b) => to_browser(&p, &b),
+                None => crate::web::db_delete(&key(&p)),
+            }
         }
     }
 
@@ -153,7 +226,7 @@ mod web {
         if web_sys::window().is_some() {
             to_browser(p, &bytes);
         } else {
-            WAITING.plock().push((p.to_path_buf(), bytes));
+            WAITING.plock().push((p.to_path_buf(), Some(bytes)));
         }
     }
 
@@ -180,15 +253,15 @@ mod web {
         if let Some(id) = chosen {
             crate::web::write_chosen_file(id, bytes);
         }
-        if k.starts_with("/downloads/") {
+        if k.starts_with("/downloads/") && chosen.is_none() {
             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
-            crate::web::download(&name, bytes);
-        }
-        if k.starts_with("/local/") {
-            if let (Some(st), Ok(s)) = (storage(), std::str::from_utf8(bytes)) {
-                let _ = st.set_item(&format!("sodcomplex:{k}"), s);
+            // into the save folder the person chose, if any; else the browser's downloads
+            if !crate::web::write_to_save_folder(&name, bytes) {
+                crate::web::download(&name, bytes);
             }
         }
+        // every file is kept in the browser's storage, so it is still there after the tab closes
+        crate::web::db_put(&k, bytes);
     }
 
     pub fn read<P: AsRef<Path>>(p: P) -> io::Result<Vec<u8>> {
@@ -205,7 +278,13 @@ mod web {
         Ok(())
     }
     pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
-        files().plock().remove(&key(p.as_ref()));
+        let k = key(p.as_ref());
+        files().plock().remove(&k);
+        if web_sys::window().is_some() {
+            crate::web::db_delete(&k);
+        } else {
+            WAITING.plock().push((PathBuf::from(k), None));
+        }
         Ok(())
     }
     pub fn remove_dir<P: AsRef<Path>>(_: P) -> io::Result<()> {
@@ -213,7 +292,8 @@ mod web {
     }
     #[allow(dead_code)]
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(a: P, b: Q) -> io::Result<()> {
-        let v = files().plock().remove(&key(a.as_ref())).ok_or_else(|| not_found(a.as_ref()))?;
+        let v = files().plock().get(&key(a.as_ref())).cloned().ok_or_else(|| not_found(a.as_ref()))?;
+        remove_file(a.as_ref())?;
         put(b.as_ref(), v.to_vec());
         Ok(())
     }

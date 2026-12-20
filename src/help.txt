@@ -198,7 +198,8 @@ Quick start
       Turn (theta), tilt (phi), zoom and perspective (fov); pan moves the view across the
       ground in cells (east, south). With nothing given it returns the current camera.
       In the window: drag to turn, scroll to zoom, right-drag for perspective,
-      Ctrl + right-drag to move, and the Reset view button to start again.
+      Ctrl + right-drag to move, and the Reset view button to start again. Tick Lock view
+      (beside Reset view) to keep the view where it is; render_camera() still moves it.
   render_water(hm, waterdepth = 0, watercolor = "lightblue", wateralpha = 0.5, zscale)
       Add or change the water on the model.
       Water shader (also in plot_3d): water_shader = TRUE, water_deep_color = "#0e4a66",
