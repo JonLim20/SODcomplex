@@ -2018,8 +2018,15 @@ impl<'a> Interp<'a> {
                 }
                 let d = crate::grid::PictureLook::default();
                 let f = a.text("filename", "")?;
-                if !std::path::Path::new(&f).exists() {
-                    return Err(format!("render_base_picture(): cannot find the picture \"{f}\""));
+                // through vfs, so the browser finds pictures kept in its storage (std's exists()
+                // is always false there); a missing picture only warns, so the rest of a project
+                // still opens
+                if crate::vfs::metadata(&f).is_err() {
+                    self.out.log.push((
+                        format!("render_base_picture(): cannot find the picture \"{f}\" (moved, renamed, or not kept in this browser). The base keeps its plain colour: choose the picture again with Picture on the sides…"),
+                        true,
+                    ));
+                    return Ok(Value::Null);
                 }
                 let look = crate::grid::PictureLook {
                     saturation: a.f("saturation", d.saturation)?.clamp(0.0, 4.0),
@@ -2479,6 +2486,23 @@ mod tests {
         assert!(!out.log.iter().any(|(_, e)| *e), "{:?}", out.log);
         let got = out.effects.iter().find_map(|e| if let Effect::AddScatter(x, clear) = e { Some((x.as_ref().clone(), *clear)) } else { None });
         assert_eq!(got, Some((s, true)), "{code}");
+    }
+
+    #[test]
+    fn base_thickness_and_missing_base_picture_read_back() {
+        let stage = |_: &str| {};
+        let mut v = View3D::default();
+        v.soliddepth = Some(-42.5);
+        let head = "use_heightmap(sample = \"kayira\")\nhm = heightmap\n";
+        let code = crate::pipeline::to_code(&crate::pipeline::MapSettings::default(), &v, &Camera::default(), false, "kayira", head) + "\nrender_base_picture(\"/no/such/picture.png\")\nmap |> plot_3d(hm, zscale = 2, soliddepth = -42.5)\n";
+        let out = Interp::new(Arc::new(crate::grid::Grid::new(4, 4, 0.0)), View3D::default(), Camera::default(), &stage).run(&code);
+        // the missing picture warns but the code after it still runs
+        assert!(out.log.iter().any(|(m, e)| *e && m.contains("cannot find the picture")), "{:?}", out.log);
+        let views: Vec<_> = out.effects.iter().filter_map(|e| if let Effect::Plot3D { view, .. } = e { Some(view.clone()) } else { None }).collect();
+        assert!(!views.is_empty(), "{:?}", out.log);
+        assert!(views.iter().all(|v| v.soliddepth == Some(-42.5)), "{code}");
+        assert_eq!(views.last().unwrap().zscale, 2.0, "the line after the missing picture ran");
+        assert!(!out.effects.iter().any(|e| matches!(e, Effect::BasePicture(_))));
     }
 
     #[test]
