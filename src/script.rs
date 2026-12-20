@@ -1115,6 +1115,56 @@ fn check_expr(e: &Expr, line: usize, known: &std::collections::HashSet<String>, 
     }
 }
 
+/// How much taller than real the code makes the land look (vertical exaggeration), for data
+/// with `cell` metres per cell: from use_heightmap's beta_refine (the grid gets that many times
+/// finer when terrain filters are on) and plot_3d's zscale. Returns (exaggeration, refine,
+/// zscale), or None when they aren't written as plain numbers.
+pub fn exaggeration(src: &str, cell: f32) -> Option<(f32, usize, f32)> {
+    let prog = lex(src).and_then(|t| Parser { t, p: 0 }.program()).ok()?;
+    fn find<'e>(e: &'e Expr, name: &str, out: &mut Vec<&'e Vec<(Option<String>, Expr)>>) {
+        match e {
+            Expr::Call(n, args) => {
+                if n == name {
+                    out.push(args);
+                }
+                for (_, x) in args {
+                    find(x, name, out);
+                }
+            }
+            Expr::Bin(_, a, b) => {
+                find(a, name, out);
+                find(b, name, out);
+            }
+            Expr::Neg(x) => find(x, name, out),
+            _ => {}
+        }
+    }
+    let num = |args: &Vec<(Option<String>, Expr)>, name: &str| {
+        args.iter().find(|(n, _)| n.as_deref() == Some(name)).and_then(|(_, x)| match x {
+            Expr::Lit(LitV::Num(v)) => Some(*v as f32),
+            _ => None,
+        })
+    };
+    let mut uses = Vec::new();
+    let mut plots = Vec::new();
+    for st in &prog {
+        let e = match st {
+            Stmt::Assign(_, e, _) | Stmt::Expr(e, _) => e,
+        };
+        find(e, "use_heightmap", &mut uses);
+        find(e, "plot_3d", &mut plots);
+    }
+    let refine = uses
+        .last()
+        .map(|a| if a.iter().any(|(n, _)| n.as_deref() == Some("beta")) { num(a, "beta_refine").unwrap_or(1.0).round().clamp(1.0, 12.0) as usize } else { 1 })
+        .unwrap_or(1);
+    let zscale = num(plots.last()?, "zscale")?;
+    if zscale <= 0.0 {
+        return None;
+    }
+    Some((cell / refine as f32 / zscale, refine, zscale))
+}
+
 /// The code help, in numbered sections (help() prints it all; help("word") the parts that mention
 /// a word).
 pub const HELP: &str = include_str!("help.txt");
@@ -2701,6 +2751,17 @@ fn snapshot_extras(a: &Bound) -> Result<Option<crate::hq::SnapshotExtras>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exaggeration_counts_the_finer_grid() {
+        let code = "use_heightmap(\"a.tif\", beta = \"sharpen\", beta_refine = 4)\nhm = heightmap\nmap = hm |> sphere_shade()\nmap |> plot_3d(hm, zscale = 20)\n";
+        let (e, k, z) = exaggeration(code, 30.0).unwrap();
+        assert_eq!((k, z), (4, 20.0));
+        assert!((e - 0.375).abs() < 1e-4);
+        let (e, k, _) = exaggeration("use_heightmap(\"a.tif\", beta_refine = 4)\nplot_3d(m, hm, zscale = 15)", 30.0).unwrap();
+        assert_eq!(k, 1);
+        assert!((e - 2.0).abs() < 1e-4);
+    }
 
     #[test]
     fn every_listed_command_is_known() {
