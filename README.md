@@ -35,6 +35,7 @@ especially students, educators, and researchers of all geographical information 
   3D objects (single models and procedurally spread forests, rocks, etc);
 - manipulate the diorama with an easy-to-use interface, or as code within an in-app terminal
 - procedurally generate terrain details and colours, to make lower resolution elevation models look exactly how you want
+- allows for automatic terrain generation! Select a geographical area, and attach reference pictures if desired-- the app will generate a prompt for your LLM of choice to help process the scene for you
 - pictures, high-quality ray-traced renders, turntable films (MP4, GIF or PNG frames), 3D
   models (OBJ, STL) and a self-contained interactive web page (Export as HTML) for sharing with others, as a standalone file or hosted on a website.
 
