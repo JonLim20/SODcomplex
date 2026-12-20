@@ -497,7 +497,7 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
             let top = if l.relative { (ground + l.height) / zs } else { l.height / zs };
             let top = top.max(line_start);
             labs_js.push(format!(
-                "{{\"x\":{},\"z\":{},\"y0\":{},\"y1\":{},\"t\":{},\"c\":{},\"s\":{},\"f\":{},\"halo\":{},\"bg\":{},\"bga\":{},\"lw\":{},\"lc\":{},\"la\":{},\"dash\":{},\"avoid\":{}}}",
+                "{{\"x\":{},\"z\":{},\"y0\":{},\"y1\":{},\"t\":{},\"c\":{},\"s\":{},\"f\":{},\"halo\":{},\"bg\":{},\"bga\":{},\"lw\":{},\"lc\":{},\"la\":{},\"dash\":{},\"avoid\":{},\"b\":{},\"i\":{}}}",
                 n(px),
                 n(pz),
                 n(line_start),
@@ -513,7 +513,9 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
                 js(&css(&l.line_color)),
                 n(l.line_alpha.clamp(0.0, 1.0)),
                 l.dashed,
-                l.avoid_overlap
+                l.avoid_overlap,
+                l.bold,
+                l.italic
             ));
         }
     }
@@ -669,6 +671,8 @@ mod tests {
                 text_color: "black".into(),
                 text_size: 1.0,
                 font: "Arial".into(),
+                bold: false,
+                italic: false,
                 halo: Some("white".into()),
                 background: None,
                 avoid_overlap: true,
@@ -724,6 +728,8 @@ mod tests {
                 text_color: "black".into(),
                 text_size: 1.0,
                 font: "Arial".into(),
+                bold: false,
+                italic: false,
                 halo: Some("white".into()),
                 background: None,
                 avoid_overlap: true,
