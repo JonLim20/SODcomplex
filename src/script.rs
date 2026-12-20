@@ -901,6 +901,220 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+// ------------------------------------------------------------------ checking code before it runs
+
+/// Every command the code box knows (the names `formals` answers for).
+pub const COMMANDS: &[&str] = &[
+    "load_heightmap", "raster_to_matrix", "sample_terrain", "add_raster_layer", "use_heightmap", "add_terrain_detail", "set_heightmap",
+    "resize_matrix", "flip_vertical", "flipud", "t", "water_below", "pmax", "pmin", "min", "max", "mean", "dim", "nrow", "ncol", "range",
+    "print", "help", "add_colour_layer", "add_layer_displacement", "ls", "create_texture", "sphere_shade", "height_shade", "constant_shade",
+    "ray_shade", "lamb_shade", "ambient_shade", "detect_water", "add_water", "add_shadow", "add_overlay", "generate_raster_overlay",
+    "render_vector_3d", "render_label", "render_legend", "render_points", "generate_vector_overlay", "add_vector_layer",
+    "generate_contour_overlay", "cloud_shade", "render_clouds", "plot_map", "plot_3d", "render_camera", "render_water", "render_snapshot",
+    "save_png", "save_obj", "add_object", "scatter_objects", "save_html", "render_base_picture", "render_scalebar",
+    "generate_scalebar_overlay", "render_compass", "generate_compass_overlay", "render_movie", "render_depth", "render_highquality",
+    "save_matrix", "save_3dprint", "c",
+];
+
+/// Commands that read a file, and the argument that names it.
+const READS_FILE: &[(&str, &str)] = &[
+    ("use_heightmap", "path"),
+    ("load_heightmap", "path"),
+    ("raster_to_matrix", "path"),
+    ("add_raster_layer", "filename"),
+    ("generate_raster_overlay", "filename"),
+    ("generate_vector_overlay", "filename"),
+    ("add_vector_layer", "filename"),
+    ("render_vector_3d", "filename"),
+    ("add_object", "file"),
+    ("scatter_objects", "file"),
+    ("render_base_picture", "filename"),
+];
+
+/// Commands that save a file, and the argument that names it.
+const SAVES_FILE: &[(&str, &str)] = &[
+    ("render_snapshot", "filename"),
+    ("render_highquality", "filename"),
+    ("render_movie", "filename"),
+    ("render_depth", "filename"),
+    ("save_png", "filename"),
+    ("save_obj", "filename"),
+    ("save_html", "filename"),
+    ("save_matrix", "filename"),
+    ("save_3dprint", "filename"),
+];
+
+/// Something found while checking code before it runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    /// the line it is on (0: the code as a whole)
+    pub line: usize,
+    /// 2 = an error (the code would stop there), 1 = a warning, 0 = a note
+    pub level: u8,
+    pub msg: String,
+}
+
+/// How many single-letter changes turn one word into the other.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + usize::from(ca != *cb));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The closest of some names to a mistyped one (if any is close enough to be meant).
+fn closest<'n>(word: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n str> {
+    let w = word.to_lowercase();
+    names
+        .map(|n| (edit_distance(&w, n), n))
+        .filter(|(d, n)| *d <= (n.len() / 3).max(2) || n.contains(w.as_str()) && w.len() >= 4)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
+}
+
+/// R commands that are often written out of habit and that SODcomplex doesn't need.
+const R_ONLY: &[&str] = &["library", "require", "requireNamespace", "options", "set.seed", "invisible", "suppressWarnings", "suppressMessages", "rgl", "Sys.sleep", "par", "dev.off", "png", "close3d", "rgl.close"];
+
+/// Check code without running it: whether it reads as code, whether every command and argument
+/// name exists, whether names are made before they are used, and whether the files it reads are
+/// there (`exists`). Returns what was found, errors first within each line.
+pub fn check(src: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Issue> {
+    let mut out = Vec::new();
+    let prog = match lex(src).and_then(|t| Parser { t, p: 0 }.program()) {
+        Ok(p) => p,
+        Err(e) => {
+            let line = e.strip_prefix("line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+            let tip = if src.contains("function(") || src.contains("for (") || src.contains("for(") || src.contains("if (") || src.contains("if(") {
+                " (SODcomplex code has no loops, if or function(): write each step out)"
+            } else {
+                ""
+            };
+            out.push(Issue { line, level: 2, msg: format!("The code can't be read: {e}{tip}") });
+            return out;
+        }
+    };
+    let mut known: std::collections::HashSet<String> = ["heightmap", "elevation", "pi"].iter().map(|s| s.to_string()).collect();
+    let mut plots = false;
+    for st in &prog {
+        let (e, line, assign) = match st {
+            Stmt::Assign(n, e, l) => (e, *l, Some(n.clone())),
+            Stmt::Expr(e, l) => (e, *l, None),
+        };
+        check_expr(e, line, &known, exists, &mut out, &mut plots);
+        if let Some(n) = assign {
+            known.insert(n);
+        }
+    }
+    if !plots && !out.iter().any(|i| i.level == 2) {
+        out.push(Issue { line: 0, level: 1, msg: "There is no plot_3d(): the 3D view won't change. Ask the LLM to end with plot_3d(map, hm, ...)".into() });
+    }
+    out
+}
+
+fn check_expr(e: &Expr, line: usize, known: &std::collections::HashSet<String>, exists: &dyn Fn(&str) -> bool, out: &mut Vec<Issue>, plots: &mut bool) {
+    match e {
+        Expr::Lit(_) => {}
+        Expr::Var(n) => {
+            if !known.contains(n) {
+                let msg = if formals(n).is_some() {
+                    format!("'{n}' is a command: call it with brackets, like {n}(...)")
+                } else if n == "montereybay" {
+                    "montereybay isn't built into SODcomplex: use heightmap (the data that is open) instead".to_string()
+                } else {
+                    let tip = closest(n, known.iter().map(|s| s.as_str())).map(|c| format!(" (did you mean {c}?)")).unwrap_or_default();
+                    format!("'{n}' is used before it is made{tip}")
+                };
+                out.push(Issue { line, level: 2, msg });
+            }
+        }
+        Expr::Neg(x) => check_expr(x, line, known, exists, out, plots),
+        Expr::Bin(_, a, b) => {
+            check_expr(a, line, known, exists, out, plots);
+            check_expr(b, line, known, exists, out, plots);
+        }
+        Expr::Call(name, args) => {
+            if !R_ONLY.contains(&name.as_str()) {
+                for (_, x) in args {
+                    check_expr(x, line, known, exists, out, plots);
+                }
+            }
+            if name == "c" {
+                return;
+            }
+            let Some(f) = formals(name) else {
+                let msg = if R_ONLY.contains(&name.as_str()) {
+                    format!("{name}() is R, not SODcomplex: delete this line (it isn't needed)")
+                } else {
+                    let tip = closest(name, COMMANDS.iter().copied()).map(|c| format!(" Did you mean {c}()?")).unwrap_or_default();
+                    format!("There is no command {name}().{tip} (help() lists them all)")
+                };
+                out.push(Issue { line, level: 2, msg });
+                return;
+            };
+            if name == "plot_3d" {
+                *plots = true;
+            }
+            // which argument each value goes to, as bind() matches them
+            let mut given: Vec<(&'static str, &Expr)> = Vec::new();
+            let mut ok = true;
+            for (n, x) in args {
+                let Some(n) = n else { continue };
+                let exact = f.iter().find(|a| **a == n.as_str());
+                let pre: Vec<&&str> = f.iter().filter(|a| a.starts_with(n.as_str())).collect();
+                match exact.or(if pre.len() == 1 { Some(pre[0]) } else { None }) {
+                    Some(a) => given.push((a, x)),
+                    None => {
+                        ok = false;
+                        let tip = closest(n, f.iter().copied()).map(|c| format!(" Did you mean {c} = ?")).unwrap_or_default();
+                        out.push(Issue { line, level: 2, msg: format!("{name}() has no setting called '{n}'.{tip}") });
+                    }
+                }
+            }
+            let mut pos: Vec<&Expr> = args.iter().filter(|(n, _)| n.is_none()).map(|(_, x)| x).collect();
+            // render_depth takes a file name typed first (as the code box does)
+            if name == "render_depth" && matches!(pos.first(), Some(Expr::Lit(LitV::Str(_)))) && !given.iter().any(|(a, _)| *a == "filename") {
+                given.push(("filename", pos.remove(0)));
+            }
+            let mut it = pos.into_iter();
+            for a in f {
+                if given.iter().any(|(g, _)| g == a) {
+                    continue;
+                }
+                match it.next() {
+                    Some(x) => given.push((a, x)),
+                    None => break,
+                }
+            }
+            if ok && it.next().is_some() {
+                out.push(Issue { line, level: 2, msg: format!("{name}() is given more values than it takes: name them, like setting = value") });
+            }
+            let text_of = |arg: &str| given.iter().find(|(a, _)| *a == arg).and_then(|(_, x)| if let Expr::Lit(LitV::Str(s)) = x { Some(s.clone()) } else { None });
+            if let Some((_, arg)) = READS_FILE.iter().find(|(c, _)| *c == name.as_str()) {
+                if let Some(p) = text_of(arg) {
+                    if !p.is_empty() && !exists(&p) {
+                        out.push(Issue { line, level: 2, msg: format!("{name}() reads \"{p}\", which can't be found. Use a file path from the info packet exactly as written") });
+                    }
+                }
+            }
+            if let Some((_, arg)) = SAVES_FILE.iter().find(|(c, _)| *c == name.as_str()) {
+                let slow = matches!(name.as_str(), "render_highquality" | "render_movie");
+                let what = text_of(arg).map(|p| format!(" \"{p}\"")).unwrap_or_default();
+                out.push(Issue {
+                    line,
+                    level: u8::from(slow),
+                    msg: if slow { format!("{name}() saves{what}; it can take minutes") } else { format!("{name}() saves{what}") },
+                });
+            }
+        }
+    }
+}
+
 /// The code help, in numbered sections (help() prints it all; help("word") the parts that mention
 /// a word).
 pub const HELP: &str = include_str!("help.txt");
@@ -2487,6 +2701,36 @@ fn snapshot_extras(a: &Bound) -> Result<Option<crate::hq::SnapshotExtras>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_listed_command_is_known() {
+        for c in COMMANDS {
+            assert!(formals(c).is_some(), "{c}");
+        }
+    }
+
+    #[test]
+    fn check_passes_the_presets() {
+        for (k, _, code) in crate::terrain::PRESETS {
+            let bad: Vec<Issue> = check(code, &|_| true).into_iter().filter(|i| i.level == 2).collect();
+            assert!(bad.is_empty(), "{k}: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn check_finds_the_usual_mistakes() {
+        let code = "library(rayshader)\nhm = heightmap\nmap = hm |> sphere_shde(texture = \"desert\")\nmap2 = hm |> height_shade(texure = \"viridis\")\nadd_raster_layer(\"missing.tif\")\nplot_3d(mapp, hm, zscale = 30)\nrender_snapshot(\"a.png\")\n";
+        let got = check(code, &|p| p != "missing.tif");
+        let has = |line: usize, part: &str| got.iter().any(|i| i.line == line && i.level == 2 && i.msg.contains(part));
+        assert!(has(1, "is R, not SODcomplex"), "{got:?}");
+        assert!(has(3, "sphere_shade"), "{got:?}");
+        assert!(has(4, "texture"), "{got:?}");
+        assert!(has(5, "missing.tif"), "{got:?}");
+        assert!(has(6, "map"), "{got:?}");
+        assert!(got.iter().any(|i| i.line == 7 && i.level == 0), "{got:?}");
+        assert_eq!(check("x = (1", &|_| true)[0].level, 2);
+        assert!(check("hm = heightmap\nplot_map(hm |> sphere_shade())\n", &|_| true).iter().any(|i| i.line == 0 && i.level == 1));
+    }
 
     #[test]
     fn forests_write_code_that_reads_back() {
