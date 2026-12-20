@@ -1,4 +1,5 @@
-# SODcomplex, a lightweight tool for making easy Spatial Optical Dioramas (SOD) for any place on earth
+# SODcomplex
+#### A tool for making easy Spatial Optical Dioramas (SOD) for any place on earth 🌍
 
 Open SODcomplex here, on your browser: https://jonlim20.github.io/SODcomplex/
 
