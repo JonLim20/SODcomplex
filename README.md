@@ -3,7 +3,7 @@
 
 Open SODcomplex here, on your browser: https://jonlim20.github.io/SODcomplex/
 
-3D models of landscapes are awesome. However, I have found that they are a hassle to create. I made SODcomplex to fix this. 
+3D models of landscapes are awesome, and are a powerful communication tool for researchers and educators. However, I have found that they can be a hassle to create. I made SODcomplex to fix this. 
 From within the app, you may easily grab and visualise open elevation models from anywhere in the world:
 
 <img width="800" height="400" alt="gif1" src="https://github.com/user-attachments/assets/5ca62fec-f2a3-4298-965b-5fb468a713df" />
@@ -13,6 +13,10 @@ Alternatively, drag and drop your own elevation model in any common raster forma
 Low resolution elevation model? No problem! Zoom in to the scale that you want, and procedurally generate terrain details, like dunes, terracing, sediment accumulation, and fluvial erosion:
 
 <img width="800" height="400" alt="gif2" src="https://github.com/user-attachments/assets/6f6b4116-347c-4c3c-ba52-e7756ac0f4f1" />
+
+Terraform and move the heavens as you see fit. Control sun direction and elevation, and add life to your landscapes with procedurally generated colours and textures, 3D clouds, and also realistic reflective water. Terrain can also be coloured with satellite imagery from within the app: 
+
+<img width="800" height="400" alt="gif3" src="https://github.com/user-attachments/assets/4cdaac3d-163b-4767-bd89-dc1edb7df121" />
 
 
 Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
