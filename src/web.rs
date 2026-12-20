@@ -473,6 +473,32 @@ export async function sod_pick_dir() {
     return null;
   }
 }
+// a folder for one scene info packet (asked for each time, so each packet can go in its own)
+let packetdir = null;
+export async function sod_pick_packet_dir() {
+  try {
+    packetdir = await globalThis.showDirectoryPicker({ id: 'sodcomplex-packet', mode: 'readwrite' });
+    return packetdir.name;
+  } catch (e) {
+    return null;
+  }
+}
+export function sod_packet_write(name, bytes) {
+  if (!packetdir) { downloadBytes(name, new Uint8Array(bytes)); return; }
+  const h = packetdir;
+  const copy = new Uint8Array(bytes);
+  dirq = dirq.then(async () => {
+    try {
+      const f = await h.getFileHandle(name, { create: true });
+      const w = await f.createWritable();
+      await w.write(copy);
+      await w.close();
+    } catch (e) {
+      console.error('SODcomplex: could not write ' + name + ' to the packet folder; downloading it instead', e);
+      downloadBytes(name, copy);
+    }
+  });
+}
 export function sod_forget_dir() {
   dir = null;
   db().then((d) => tx2(d, 'handles', (s) => s.delete('savedir'))).catch(() => {});
@@ -527,8 +553,29 @@ extern "C" {
     async fn sod_dir_restore();
     async fn sod_pick_dir() -> JsValue;
     fn sod_forget_dir();
+    async fn sod_pick_packet_dir() -> JsValue;
+    fn sod_packet_write(name: &str, bytes: &[u8]);
     fn sod_dir_name() -> String;
     fn sod_dir_write(name: &str, bytes: &[u8]) -> bool;
+}
+
+/// Whether this browser can write into a folder the person chooses (Chrome and Edge).
+pub fn can_pick_folder() -> bool {
+    sod_can_pick_dir()
+}
+
+/// Ask for a folder for a scene info packet; `done` gets its name, or None if none was chosen.
+pub fn pick_packet_folder(done: impl FnOnce(Option<String>) + 'static) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let v = sod_pick_packet_dir().await;
+        done(v.as_string());
+        repaint();
+    });
+}
+
+/// Write a file of the packet into the folder chosen with `pick_packet_folder`.
+pub fn write_packet_file(name: &str, bytes: &[u8]) {
+    sod_packet_write(name, bytes);
 }
 
 /// Load the save folder chosen on an earlier visit (when the page opens).
