@@ -109,6 +109,13 @@ const HEIGHTS: &[&str] = &[
 ];
 const UNITS: &[&str] = &["Kilometres", "Miles", "Metres", "Let the LLM choose"];
 
+/// In the browser: the folder chosen for a packet, once the browser has answered (None inside: no
+/// folder was chosen).
+#[cfg(target_arch = "wasm32")]
+static PACKET_DIR: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+#[cfg(target_arch = "wasm32")]
+use crate::threads::PLock;
+
 /// File name of the packet's prompt, and of its pictures.
 const PROMPT_FILE: &str = "sod_scene_prompt.md";
 const ELEV_PIC: &str = "sod_scene_elevation.png";
@@ -173,6 +180,8 @@ pub struct AutoScene {
     code: String,
     code_note: String,
     issues: Vec<Issue>,
+    /// a zscale that makes the land much flatter or taller than real: (written, true height's, refine)
+    height_fix: Option<(f32, f32, usize)>,
     /// the project as it was before the last Build, and where that run's messages start
     before: Option<String>,
     run_from: usize,
@@ -203,6 +212,7 @@ impl Default for AutoScene {
             code: String::new(),
             code_note: String::new(),
             issues: Vec::new(),
+            height_fix: None,
             before: None,
             run_from: 0,
         }
@@ -256,6 +266,41 @@ pub fn extract_code(reply: &str) -> (String, String) {
         note += &format!("; turned {dropped} R-only line{} (library...) into notes", if dropped == 1 { "" } else { "s" });
     }
     (code, note)
+}
+
+/// Set every `name = <old>` in code to `new` (numbers compared by value, so 20 and 20.0 both
+/// match). Returns the code and how many were changed.
+pub fn set_number_args(code: &str, name: &str, old: f32, new: &str) -> (String, usize) {
+    let mut out = String::with_capacity(code.len());
+    let mut n = 0;
+    let mut rest = code;
+    while let Some(i) = rest.find(name) {
+        let (before, after) = rest.split_at(i);
+        out.push_str(before);
+        let prev_ok = before.chars().last().map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+        let tail = &after[name.len()..];
+        let eq = tail.len() - tail.trim_start().len();
+        let t2 = tail.trim_start();
+        if prev_ok && t2.starts_with('=') && !t2.starts_with("==") {
+            let t3 = &t2[1..];
+            let sp = t3.len() - t3.trim_start().len();
+            let num: String = t3.trim_start().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            if num.parse::<f32>().map_or(false, |v| (v - old).abs() < 1e-4) {
+                out.push_str(name);
+                out.push_str(&tail[..eq]);
+                out.push('=');
+                out.push_str(&t3[..sp]);
+                out.push_str(new);
+                rest = &t3[sp + num.len()..];
+                n += 1;
+                continue;
+            }
+        }
+        out.push_str(name);
+        rest = tail;
+    }
+    out.push_str(rest);
+    (out, n)
 }
 
 fn is_photo(p: &Path) -> bool {
@@ -592,8 +637,11 @@ impl JApp {
         let a = &self.autoscene;
         let hm = &self.hm_base;
         let (lo, hi) = hm.min_max();
-        let cell = self.map.cell_size.max(1e-6) as f64;
-        let (pct, steep) = land_stats(hm, cell as f32);
+        // the data's own cells (as use_heightmap loads it, before any beta_refine), and its grid
+        let cell = (self.base_cell / self.resolution.max(0.01)).max(1e-6) as f64;
+        let k0 = self.refine_eff.max(1);
+        let (gw, gh) = ((hm.w.max(2) - 1) / k0 + 1, (hm.h.max(2) - 1) / k0 + 1);
+        let (pct, steep) = land_stats(hm, self.map.cell_size);
         let mut p = String::new();
         p += "# SODcomplex scene request\n\n";
         p += "You are helping someone make a 3D terrain scene in SODcomplex, a free program that makes shaded 2D maps and 3D \
@@ -607,13 +655,22 @@ impl JApp {
         p += "- Put the panel layers (add_colour_layer(name = ...), add_raster_layer, add_vector_layer, add_object, scatter_objects) first, \
               then build the colours as map = hm |> ..., show them with plot_map(map), and build the 3D model with plot_3d(map, hm, ...). \
               Follow the examples: a colour layer is written once with name = ... (so it shows in the panel) and again in the map recipe.\n";
+        let refine = suggested_refine(gw, gh);
+        let detail_wanted = a.extras.get(DETAIL).copied().unwrap_or(false);
+        // the refine level the answer will most likely use: the suggested one for small grids or when detail is asked for
+        let k = if refine > 1 || detail_wanted { refine.max(2) } else { 1 } as f64;
         p += &format!(
-            "- zscale is metres per cell divided by how much taller than real the land should look. This data has {} m cells, so \
-             zscale = {} is true proportions and zscale = {} makes it 1.5 times taller. Use the same zscale in ray_shade, \
-             ambient_shade, plot_3d, render_clouds and the rest.\n",
-            fmt(cell),
-            fmt(cell),
-            fmt(cell / 1.5)
+            "- zscale is the metres per cell of the grid SODcomplex builds, divided by how much taller than real the land should look. \
+             This data has {c} m cells. IMPORTANT: beta_refine = k makes the cells k times smaller, so zscale (and the cellsize of \
+             colour layers) must be divided by k too, or the land comes out k times too flat. Without beta_refine: zscale = {c} is \
+             true proportions, {c15} is 1.5 times taller. With beta_refine = {ki}: zscale = {ck} is true proportions, {ck15} is 1.5 \
+             times taller, and colour layers take cellsize = {ck}. Use the same zscale in ray_shade, lamb_shade, ambient_shade, \
+             sphere_shade, plot_3d, render_clouds and the rest.\n",
+            c = fmt(cell),
+            c15 = fmt(cell / 1.5),
+            ki = k as usize,
+            ck = fmt(cell / k),
+            ck15 = fmt(cell / k / 1.5),
         );
         p += "- Heights are in the data's units (metres); slopes are in degrees; compass directions are degrees clockwise from north.\n";
         p += "- Add short # comments so the person can learn from the code and change it.\n";
@@ -621,23 +678,25 @@ impl JApp {
         p += "- If something you'd need is missing, make a sensible choice and say so in your sentences.\n\n";
 
         p += "## Getting detail and natural colours\n";
-        let refine = suggested_refine(hm.w, hm.h);
-        let detail_wanted = a.extras.get(DETAIL).copied().unwrap_or(false);
         if refine > 1 {
             p += &format!(
                 "- This grid is small ({} x {} cells), so the 3D model looks smooth and blobby unless it is refined. Put terrain \
                  filters in the use_heightmap line with beta_refine = {refine} (they then work on a {refine} times finer grid), \
                  as in Example 1. beta_refine only works together with beta = \"...\" filters.\n",
-                hm.w, hm.h
+                gw, gh
             );
         }
         if detail_wanted {
             p += &format!(
                 "- The person asked for extra terrain detail: make it clearly visible, not subtle. Write the filters in use_heightmap(..., \
                  beta = \"...\", beta_refine = {}), not in add_terrain_detail, so they show in the panel's Terrain details and can be \
-                 tuned there. Good starting points: erosion strength=1 depth=1.2 width=2 for gullies, talus angle=35 for scree, \
-                 ridges or sharpen for rock, noise size=4 roughness=0.6 strength=0.4 for fine texture. Use min_slope= or min_alt= \
-                 limits to keep rock detail on the slopes and cliffs and leave flat ground smooth.\n",
+                 tuned there. Choose filters for the landform and the words used: for sharp, crisp rock (cliffs, monoliths, \
+                 mesas) use sharpen radius=2 amount=1 and ridges strength=0.5, limited to the steep ground (min_slope=15); for \
+                 mountain valleys and gullies use erosion strength=0.8 depth=1 width=2; for fine texture add noise size=3 \
+                 strength=0.15 at most. Don't use talus (scree) or strong erosion on cliffs, steep rock or landmarks: talus \
+                 slumps every slope steeper than its angle and erosion rounds edges, which makes them shorter and blurrier. \
+                 Noise stronger than 0.2 smears detail. Use min_slope= or min_alt= limits to keep rock detail on the rock and \
+                 leave flat ground smooth.\n",
                 refine.max(2)
             );
         }
@@ -659,7 +718,7 @@ impl JApp {
               example breakup 0.65 with coverage 0.6), which cuts the layer into separate blobs. Make the base colour (the \
               sphere_shade or height_shade texture under the layers) close to the main ground colour so gaps don't stand out. \
               The reference photos show how the colours should mix.\n";
-        let px_m = (hm.w.max(hm.h) as f64 * cell) / 700.0;
+        let px_m = (gw.max(gh) as f64 * cell) / 700.0;
         p += &format!(
             "- 3D objects are true size. In an overview picture the model is about 700 pixels across, so one pixel is about {} m here: \
              objects smaller than about {} m hardly show. Trees are 5-30 m tall; for woods and scrub seen from afar, also add a \
@@ -677,7 +736,16 @@ impl JApp {
         p += &format!("- Surface colours: {}\n", pick(COLOURINGS, a.colouring));
         let (_, trees) = TREES[a.trees.min(TREES.len() - 1)];
         p += &format!("- Trees and woods: {trees}{}\n", if a.trees == 4 && a.models.is_empty() { " (no OBJ models were given, so use the built-in trees)" } else { "" });
-        p += &format!("- How tall the land looks (vertical exaggeration, sets zscale): {}\n", pick(HEIGHTS, a.height));
+        let relief = (hi - lo) as f64 / (gw.max(gh) as f64 * cell).max(1.0);
+        const EXAG: [f64; 6] = [0.0, 1.0, 1.5, 2.0, 3.0, 5.0];
+        let height = match EXAG.get(a.height).copied().unwrap_or(0.0) {
+            e if e > 0.0 => format!("{} (vertical exaggeration {e}: zscale = cell size / {e}, divided again by beta_refine if used)", pick(HEIGHTS, a.height)),
+            _ if relief > 0.03 => "your choice, but this land has plenty of relief and real places look right at their true height, so use \
+                true proportions (1x) unless the person's words ask otherwise; famous landmarks always 1x"
+                .to_string(),
+            _ => "your choice: this land is fairly flat, so 1.5x to 3x shows its shape; famous landmarks look best at 1x".to_string(),
+        };
+        p += &format!("- How tall the land looks: {height}\n");
         if a.extras.get(SCALEBAR).copied().unwrap_or(false) {
             p += &format!("- Scale bar unit: {} (render_scalebar label_unit)\n", pick(UNITS, a.unit));
         }
@@ -699,12 +767,12 @@ impl JApp {
         p += &format!("- Load it with this line, exactly: {}\n", self.data_code().lines().find(|l| l.starts_with("use_heightmap")).unwrap_or("use_heightmap(...)"));
         p += &format!(
             "- Grid: {} columns (west to east) x {} rows (north to south), {} m per cell{}, so the area is about {} x {} km\n",
-            hm.w,
-            hm.h,
+            gw,
+            gh,
             fmt(cell),
             if self.cell_known { "" } else { " (a guess: the file doesn't say)" },
-            fmt(hm.w as f64 * cell / 1000.0),
-            fmt(hm.h as f64 * cell / 1000.0)
+            fmt(gw as f64 * cell / 1000.0),
+            fmt(gh as f64 * cell / 1000.0)
         );
         p += &format!("- Heights: lowest {} m, highest {} m, average {} m{}\n", fmt(lo as f64), fmt(hi as f64), fmt(hm.mean() as f64), if lo < 0.0 { " (below 0 is sea or lake floor)" } else { "" });
         p += &format!(
@@ -922,6 +990,35 @@ impl JApp {
         }
         let (code, note) = extract_code(&a.reply);
         a.issues = crate::script::check(&code, &|p| crate::vfs::metadata(p).is_ok());
+        // a scene much flatter (or taller) than real, often from a zscale that wasn't made smaller for beta_refine
+        let cell = self.base_cell / self.resolution.max(0.01);
+        a.height_fix = None;
+        if let Some((e, k, z)) = crate::script::exaggeration(&code, cell) {
+            let true_z = fmt((cell / k as f32) as f64);
+            let why = if k > 1 { format!(" (with beta_refine = {k} the cells are {true_z} m, not {} m)", fmt(cell as f64)) } else { String::new() };
+            if !(0.8..=6.0).contains(&e) {
+                a.height_fix = Some((z, cell / k as f32, k));
+            }
+            if e < 0.8 {
+                a.issues.push(Issue {
+                    line: 0,
+                    level: 1,
+                    msg: format!(
+                        "zscale = {} makes the land only {:.2} times as tall as it really is{why}: it will look flat. For true height use zscale = {true_z} in plot_3d and the shading",
+                        fmt(z as f64),
+                        e
+                    ),
+                });
+            } else if e > 6.0 {
+                a.issues.push(Issue {
+                    line: 0,
+                    level: 1,
+                    msg: format!("zscale = {} makes the land {:.1} times taller than real{why}. For true height use zscale = {true_z}", fmt(z as f64), e),
+                });
+            } else {
+                a.issues.push(Issue { line: 0, level: 0, msg: format!("The land will look {:.1} times as tall as it really is (zscale {})", e, fmt(z as f64)) });
+            }
+        }
         a.code = code;
         a.code_note = note;
     }
@@ -957,8 +1054,34 @@ impl JApp {
         m
     }
 
+    /// In the browser: save the packet's files into the folder just chosen for it.
+    #[cfg(target_arch = "wasm32")]
+    fn auto_save_to_chosen_folder(&mut self, folder: Option<String>) {
+        let Some(folder) = folder else {
+            self.autoscene.note = ("No folder was chosen, so nothing was saved.".into(), true);
+            return;
+        };
+        let (files, failed) = self.auto_packet_files();
+        for (name, bytes) in &files {
+            crate::web::write_packet_file(name, bytes);
+        }
+        self.output.push((format!("Saved the scene info packet ({} files) in the folder {folder}", files.len()), false));
+        for f in &failed {
+            self.output.push((format!("Could not save {f}"), true));
+        }
+        self.autoscene.note = if failed.is_empty() {
+            (format!("Saved {} files in the folder {folder}. Attach the pictures to your chat along with the prompt.", files.len()), false)
+        } else {
+            (format!("Saved {} files; {} could not be made (see the messages below).", files.len(), failed.len()), true)
+        };
+    }
+
     /// The Auto Generate Scene view.
     pub(super) fn autoscene_view(&mut self, ui: &mut egui::Ui) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(folder) = PACKET_DIR.plock().take() {
+            self.auto_save_to_chosen_folder(folder);
+        }
         if !self.autoscene.filled {
             self.auto_fill();
         }
@@ -1145,10 +1268,23 @@ impl JApp {
                 self.autoscene.note = ("Copied! Paste it into your chatbot. For pictures, use Save packet with pictures.".into(), false);
             }
             let tip = if cfg!(target_arch = "wasm32") {
-                "Make the packet and download it: its text (sod_scene_prompt.md), a picture of the elevation with a position grid, the current colours, the raster and your photos. Attach the pictures to the chat and paste in the text"
+                "Make the packet and save it in a folder you choose (asked once, for all its files): its text (sod_scene_prompt.md), a picture of the elevation with a position grid, the current colours, the raster and your photos. Attach the pictures to the chat and paste in the text. Browsers that can't save into a folder get one .zip instead"
             } else {
                 "Make the packet and save it in a folder you choose: its text (sod_scene_prompt.md), a picture of the elevation with a position grid, the current colours, the raster and your photos. Attach the pictures to the chat and paste in the text"
             };
+            #[cfg(target_arch = "wasm32")]
+            if ui.button("💾 Save packet with pictures…").on_hover_text(tip).clicked() {
+                if crate::web::can_pick_folder() {
+                    // one folder choice for all the files
+                    crate::web::pick_packet_folder(|name| *PACKET_DIR.plock() = Some(name));
+                    self.autoscene.note = ("Choose a folder for the packet (a new, empty one is best)…".into(), false);
+                } else {
+                    // without folder access every file would be a separate download: one .zip instead
+                    self.auto_make_packet(Some(PathBuf::from("/downloads")), true);
+                    self.autoscene.note.0 += " (This browser can't save into a folder, so the packet comes as one .zip: one download. Chrome and Edge can save the separate files into a folder.)";
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             if ui.button("💾 Save packet with pictures…").on_hover_text(tip).clicked() {
                 if let Some(d) = crate::dialog::FileDialog::new().set_title("Choose a folder for the scene info packet").pick_folder() {
                     // a new folder of its own each time, so packets never mix with other files
@@ -1174,8 +1310,8 @@ impl JApp {
             }
         });
         let warn = if cfg!(target_arch = "wasm32") {
-            "⚠ Saving the packet makes several files (the prompt, pictures and photos). The browser saves them all into your \
-             downloads (or the save folder you chose), so pick a folder just for them, or use Save as one .zip."
+            "⚠ Saving the packet makes several files (the prompt, pictures and photos). You choose a folder once and they all go \
+             in it, so make a new, empty folder just for them."
         } else {
             "⚠ Saving the packet makes several files (the prompt, pictures and photos). They go into a new folder of their own, \
              sodcomplex_scene_packet, inside the folder you choose, so they don't mix with your other files."
@@ -1264,6 +1400,24 @@ impl JApp {
                 .clicked()
             {
                 self.code = self.autoscene.code.clone();
+            }
+            if let Some((z, true_z, k)) = self.autoscene.height_fix {
+                let tz = fmt(true_z as f64);
+                if ui
+                    .button(format!("📏 Use true height (zscale = {tz})"))
+                    .on_hover_text(format!(
+                        "Change every zscale = {} in the answer to {tz}, so the land is as tall as it really is{}. You can still ask the LLM for another height",
+                        fmt(z as f64),
+                        if k > 1 { format!(", and colour layers' cellsize to {tz} (the grid is {k} times finer with beta_refine = {k})") } else { String::new() }
+                    ))
+                    .clicked()
+                {
+                    let (mut r, _) = set_number_args(&self.autoscene.reply, "zscale", z, &tz);
+                    if k > 1 {
+                        r = set_number_args(&r, "cellsize", true_z * k as f32, &tz).0;
+                    }
+                    self.autoscene.reply = r;
+                }
             }
         });
         let run_errors = self.output.iter().skip(self.autoscene.run_from).any(|(_, e)| *e) && self.autoscene.before.is_some();
@@ -1361,6 +1515,13 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(suggested_refine(167, 167) >= 3 && suggested_refine(1000, 800) == 1);
+    }
+
+    #[test]
+    fn sets_zscale_everywhere() {
+        let (c, n) = set_number_args("a(zscale = 20)\nb(zscale=20.0, cellsize = 30)\nc(myzscale = 20, zscale = 2)", "zscale", 20.0, "7.5");
+        assert_eq!(n, 2);
+        assert_eq!(c, "a(zscale = 7.5)\nb(zscale=7.5, cellsize = 30)\nc(myzscale = 20, zscale = 2)");
     }
 
     #[test]
