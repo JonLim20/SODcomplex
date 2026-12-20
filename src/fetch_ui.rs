@@ -321,8 +321,18 @@ impl JApp {
         ui.add_space(4.0);
         ui.label(RichText::new("Sampling square").strong());
         ui.horizontal(|ui| {
-            for km in [15.0, 20.0, 100.0] {
-                if ui.add_enabled(!f.unlocked, egui::SelectableLabel::new((f.km - km).abs() < 1e-6, format!("{km} km"))).clicked() {
+            for (km, tip) in [
+                (5.0, "A 5 km square: a small, detailed area such as a single hill, valley or town. Quick to download"),
+                (15.0, "A 15 km square: a mountain range section, a lake with its shores or a city and its surroundings"),
+                (100.0, "A 100 km square: a whole region. Larger download; GMRT (below) is the lighter, quicker elevation source at this size"),
+            ] {
+                let tip = if f.unlocked { format!("{tip}. Untick \"Unlock the size\" to use this preset") } else { tip.to_string() };
+                if ui
+                    .add_enabled(!f.unlocked, egui::SelectableLabel::new((f.km - km).abs() < 1e-6, format!("{km} km")))
+                    .on_hover_text(&tip)
+                    .on_disabled_hover_text(&tip)
+                    .clicked()
+                {
                     f.km = km;
                 }
             }
