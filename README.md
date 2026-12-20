@@ -1,43 +1,87 @@
+<div align="center">
+
+<img src="docs/images/logo.png" width="110" alt="SODcomplex logo" />
+
 # SODcomplex
+
 #### A tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
-By Dr. Jonathan S. Lim (University of Cambridge), jl2695@cam.ac.uk
 
-Open SODcomplex here, on your PC browser: https://jonlim20.github.io/SODcomplex/
-A Windows desktop version is available here: https://github.com/JonLim20/SODcomplex/releases
+By **Dr. Jonathan S. Lim** (University of Cambridge) · [jl2695@cam.ac.uk](mailto:jl2695@cam.ac.uk)
 
-3D models of landscapes are awesome. There is giddy satisfaction in recreating a place that is meaningful to you for others to enjoy. However, I have found that dioramas like these can be a hassle to create and to share. I made SODcomplex to address this. 
+<br />
+
+[![Open in your browser](https://img.shields.io/badge/Open%20in%20your%20browser-2ea44f?style=for-the-badge&logo=googlechrome&logoColor=white)](https://jonlim20.github.io/SODcomplex/)
+&nbsp;
+[![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/JonLim20/SODcomplex/releases)
+
+[![Latest release](https://img.shields.io/github/v/release/JonLim20/SODcomplex?label=latest&color=555)](https://github.com/JonLim20/SODcomplex/releases)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-555)](LICENSE)
+![Free and open](https://img.shields.io/badge/free%20%26%20open-for%20everyone-555)
+
+<sub>Open SODcomplex here, on your PC browser: <a href="https://jonlim20.github.io/SODcomplex/">jonlim20.github.io/SODcomplex</a> · A Windows desktop version is available here: <a href="https://github.com/JonLim20/SODcomplex/releases">Releases</a></sub>
+
+</div>
+
+<br />
+
+3D models of landscapes are awesome. There is giddy satisfaction in recreating a place that is meaningful to you for others to enjoy. However, I have found that dioramas like these can be a hassle to create and to share. I made SODcomplex to address this.
+
+---
+
+### 🛰️ Grab any place on Earth
+
 From within the app, you may easily grab and visualise open elevation models from anywhere in the world:
 
-<img width="800" height="400" alt="gif1" src="https://github.com/user-attachments/assets/5ca62fec-f2a3-4298-965b-5fb468a713df" />
+<p align="center">
+  <img src="docs/images/get-data-to-3d.gif" width="800" alt="Picking a square on the map and turning it into a 3D diorama" />
+</p>
 
 Alternatively, drag and drop your own elevation model in any common raster format, even very high resolution lidar data.
 
+### ⛰️ Add the detail your data is missing
+
 Low resolution elevation model? No problem! Zoom in to the scale that you want, and procedurally generate terrain details, like dunes, terracing, sediment accumulation, and fluvial erosion:
 
-<img width="800" height="400" alt="gif2" src="https://github.com/user-attachments/assets/6f6b4116-347c-4c3c-ba52-e7756ac0f4f1" />
+<p align="center">
+  <img src="docs/images/terrain-details.gif" width="800" alt="A low resolution landscape before and after procedural terrain details" />
+</p>
 
-Terraform and move the heavens as you see fit. Control sun direction and elevation, and add life to your landscapes with procedurally generated colours and textures, 3D clouds, and also realistic reflective water. Terrain can also be coloured with satellite imagery from within the app, or with your own rasters (Just make sure they match the CRS of your elevation model!): 
+### ☀️ Colour it, light it, bring it to life
 
-<img width="800" height="400" alt="gif3" src="https://github.com/user-attachments/assets/4cdaac3d-163b-4767-bd89-dc1edb7df121" />
+Terraform and move the heavens as you see fit. Control sun direction and elevation, and add life to your landscapes with procedurally generated colours and textures, 3D clouds, and also realistic reflective water. Terrain can also be coloured with satellite imagery from within the app, or with your own rasters (Just make sure they match the CRS of your elevation model!):
 
-<img width="3220" height="900" alt="composite-before-after" src="https://github.com/user-attachments/assets/e2d3b240-be66-4882-b505-15f9bb49fcb7" />
-Before and after adding terrain details, colours, and water effects
-<img width="1600" height="900" alt="key" src="https://github.com/user-attachments/assets/6b137553-714c-4674-b262-c0f468cf03af" />
-Generate beautiful diagrams and maps
+<p align="center">
+  <img src="docs/images/colours-and-render.gif" width="800" alt="A plain diorama turning into a finished, coloured render" />
+</p>
+
+<p align="center">
+  <img src="docs/images/before-after.jpg" width="100%" alt="Before and after adding terrain details, colours, and water effects" />
+  <br />
+  <em>Before and after adding terrain details, colours, and water effects</em>
+</p>
+
+<p align="center">
+  <img src="docs/images/diagram-map.jpg" width="800" alt="A 3D diagram with a scale bar, north arrow, labels and a key" />
+  <br />
+  <em>Generate beautiful diagrams and maps</em>
+</p>
+
+---
+
+## ✨ What is SODcomplex?
 
 SODcomplex is a lightweight GIS for rapid real-world terrain modelling and
-for making compelling graphics and animations. Originally conceived as a UI version of the excellent R package [rayshader](https://www.rayshader.com/) rebuilt in Rust, I have expanded it to have many additional useful features. It is a powerful science communication tool that anyone can use, 
+for making compelling graphics and animations. Originally conceived as a UI version of the excellent R package [rayshader](https://www.rayshader.com/) rebuilt in Rust, I have expanded it to have many additional useful features. It is a powerful science communication tool that anyone can use,
 especially students, educators, and researchers of all geographical information systems (GIS) skill levels. It's usable via your browser, and as standalone Windows program, a single executable with nothing to install. It is lightweight and only utilises the user's CPU, so is usable on most personal computers. It turns a raster elevation grid into:
 
-- a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour
-  layers, contours, rasters, vector layers, a scale bar, a north arrow and a key;
-- a 3D diorama-- the terrain on a solid base, with water, clouds, points, floating labels, and
-  3D objects (single models and procedurally spread forests, rocks, etc);
-- manipulate the diorama with an easy-to-use interface, or as code within an in-app terminal
-- procedurally generate terrain details and colours, to make lower resolution elevation models look exactly how you want
-- allows for automatic terrain generation! Select a geographical area, and attach reference pictures if desired-- the app will generate a prompt for your LLM of choice to help process the scene for you
-- pictures, high-quality ray-traced renders, turntable films (MP4, GIF or PNG frames), 3D
-  models (OBJ, STL) and a self-contained interactive web page (Export as HTML) for sharing with others, as a standalone file or hosted on a website.
+| | |
+|:---:|---|
+| 🗺️ | a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour layers, contours, rasters, vector layers, a scale bar, a north arrow and a key; |
+| 🏔️ | a 3D diorama-- the terrain on a solid base, with water, clouds, points, floating labels, and 3D objects (single models and procedurally spread forests, rocks, etc); |
+| 🎛️ | manipulate the diorama with an easy-to-use interface, or as code within an in-app terminal |
+| 🌱 | procedurally generate terrain details and colours, to make lower resolution elevation models look exactly how you want |
+| 🤖 | allows for automatic terrain generation! Select a geographical area, and attach reference pictures if desired-- the app will generate a prompt for your LLM of choice to help process the scene for you |
+| 🎬 | pictures, high-quality ray-traced renders, turntable films (MP4, GIF or PNG frames), 3D models (OBJ, STL) and a self-contained interactive web page (Export as HTML) for sharing with others, as a standalone file or hosted on a website. |
 
 You may use your own spatial data in the form of rasters and vectors, but it also capable of downloading elevation data (30 m AWS Terrain Tiles, or GMRT for land and sea floor) and
 satellite imagery (Sentinel-2 cloudless, USGS) for any square of the earth. A small R-like
@@ -46,41 +90,60 @@ recipes such as
 `hm |> sphere_shade() |> add_shadow(ray_shade(hm), 0.5) |> plot_3d(hm, zscale = 30)` run as
 written.
 
+## 🚀 Use it
 
-## Use it
+| | |
+|---|---|
+| 🌐 **In your browser** | <https://jonlim20.github.io/SODcomplex/> (nothing to install; the first visit downloads about 10 MB). |
+| 💻 **On Windows** | download `SODcomplex.exe` from the [Releases](https://github.com/JonLim20/SODcomplex/releases) page and run it. It works offline. |
 
-- **In your browser:** <https://jonlim20.github.io/SODcomplex/> (nothing to install; the
-  first visit downloads about 10 MB).
-- **On Windows:** download `SODcomplex.exe` from the
-  [Releases](https://github.com/JonLim20/SODcomplex/releases) page and run it. It works
-  offline.
+---
 
-## Data and services, and how to credit data used in your scenes
+## 📜 Data and services: what you can use, and how to credit it
 
-If you use the in-app spatial data browser to get elevation or satellite data, every download writes an attribution file beside the data with the full citation.
+**In short:** everything SODcomplex downloads for you is free to use, **as long as you credit it**. Everything except the default satellite imagery may also be used **commercially**. You don't need to look the credits up yourself: SODcomplex writes them for you.
 
-- AWS Terrain Tiles: open data from SRTM, ASTER GDEM, ETOPO1 and others.
-- GMRT (Global Multi-Resolution Topography): Ryan et al. (2009), *Geochem. Geophys. Geosyst.*
-  10, Q03014, doi:10.1029/2008GC002332. From the Lamont-Doherty Earth Observatory, under
-  CC BY 4.0. Not for marine navigation.
-- EOxCloudless (Sentinel-2 cloudless) by EOX IT Services GmbH, https://cloudless.eox.at
-  (2024: CC BY-NC-SA 4.0, non-commercial only; 2016: CC BY 4.0), containing modified
-  Copernicus Sentinel data.
-- USGS The National Map orthoimagery: US public domain.
-- Downloader map tiles: OpenTopoMap (CC-BY-SA, © OpenStreetMap contributors), with EOX::Maps
-  Terrain (data © OpenStreetMap contributors and others, rendering © EOX) as the backup map.
-  Place search: OpenStreetMap Nominatim (© OpenStreetMap contributors, ODbL).
-- Credits travel with your work: every Get data download has an `_attribution.txt` file, and
-  pictures, videos, web pages and 3D models made from downloaded data get a `_credits.txt` file
-  (shown in the Output panel in the browser). Give that credit wherever you share the result.
-- Scientific colour maps: Fabio Crameri (https://www.fabiocrameri.ch/colourmaps/), version 7.0:
-  the 35 maps' colour stops are built in.
-- Sample elevation: Kayira, Ben MacDhui, Tasik Kenyir and Red Lake, supplied with the project;
-  Suungaaciq from GMRT v4.5.
+### ✅ How to credit, in three steps
 
-Every download writes an attribution file beside the data with the full citation.
+1. **Download data with *Get data*.** Each download is saved with a `<name>_attribution.txt` file beside it, holding the full citation and licence.
+2. **Make your picture, film, web page or 3D model.** SODcomplex saves a `<name>_credits.txt` file beside it, listing every source used in it (in the browser version, the same credit appears in the **Output** panel instead).
+3. **Copy that credit to wherever you share the result**: a figure caption, a slide, a video description, a poster or a web page.
 
-## Quick start (building it yourself)
+### ⚖️ Can I use it commercially?
+
+| Data you download | Used for | Non-commercial use | Commercial use | Credit to give |
+|---|---|:---:|:---:|---|
+| **AWS Terrain Tiles** (30 m) | Elevation, land | ✅ | ✅ | *Terrain Tiles, Registry of Open Data on AWS*, plus the national sources listed in the attribution file (SRTM, ASTER GDEM, ETOPO1, USGS 3DEP and others) |
+| **GMRT** v4.5 | Elevation, land and sea floor | ✅ | ✅ | *Ryan et al. (2009), Geochem. Geophys. Geosyst. 10, Q03014, doi:10.1029/2008GC002332* · CC BY 4.0. Not for marine navigation. |
+| **Sentinel-2 cloudless 2024** (the default imagery) | Satellite colours | ✅ | ❌ **No** | *EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)* · CC BY-NC-SA 4.0 |
+| **Sentinel-2 cloudless 2016** | Satellite colours | ✅ | ✅ | *EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 & 2017)* · CC BY 4.0 |
+| **USGS orthoimagery** (USA only) | Aerial photo colours | ✅ | ✅ | *USDA, USGS The National Map: Orthoimagery* · US public domain; credit requested |
+
+> [!IMPORTANT]
+> **The default satellite imagery (Sentinel-2 cloudless 2024) is for non-commercial use only.** Anything you make with it must also be shared under the same licence (CC BY-NC-SA 4.0). For commercial work, choose **Sentinel-2 cloudless 2016** or **USGS orthoimagery** in *Get data* instead, or colour the terrain with SODcomplex's own procedural colours or your own imagery.
+
+> [!NOTE]
+> Your own elevation models, rasters and vectors keep their own licences: credit them as their providers ask. This is a plain-language summary, not legal advice; the attribution file saved with each download has the exact terms.
+
+### Other services and built-in data
+
+These are used inside the app; you only need to credit them where noted.
+
+- **Downloader map tiles** (only shown on screen while you pick an area, never part of your work): OpenTopoMap (CC-BY-SA, © OpenStreetMap contributors), with EOX::Maps Terrain (data © OpenStreetMap contributors and others, rendering © EOX) as the backup map.
+- **Place search**: OpenStreetMap Nominatim (© OpenStreetMap contributors, ODbL).
+- **Scientific colour maps**: Fabio Crameri (https://www.fabiocrameri.ch/colourmaps/), version 7.0: the 35 maps' colour stops are built in. Free for any use.
+- **Sample elevation**: Kayira, Ben MacDhui, Tasik Kenyir and Red Lake, supplied with the project; Suungaaciq from GMRT v4.5 (credit GMRT as above if you share work made with it).
+
+---
+
+## 📚 Documentation
+
+<sub>Technical details for people building, studying or extending SODcomplex. You don't need any of this to use the app.</sub>
+
+<details>
+<summary><b>Quick start (building it yourself)</b></summary>
+
+<br />
 
 ```text
 1. Install Rust:      https://rustup.rs  (on Windows, the default MSVC toolchain)
@@ -93,7 +156,12 @@ Rename the executable `SODcomplex.exe` to share it. The first build downloads th
 listed in `Cargo.lock` from crates.io and takes a few minutes. [docs/BUILDING.md](docs/BUILDING.md)
 covers toolchains, tests, command-line options and packaging.
 
-## Documentation
+</details>
+
+<details>
+<summary><b>Guides</b></summary>
+
+<br />
 
 | Document | What it explains |
 |---|---|
@@ -105,7 +173,12 @@ covers toolchains, tests, command-line options and packaging.
 | [docs/SCRIPTING.md](docs/SCRIPTING.md) | The code box language: syntax, values, how a script turns into changes in the window, and how to add a command |
 | [src/help.txt](src/help.txt) | The full command reference (shown by `help()` in the program) |
 
-## Repository layout
+</details>
+
+<details>
+<summary><b>Repository layout</b></summary>
+
+<br />
 
 ```text
 Cargo.toml, Cargo.lock    the crate (named "sodcomplex") and its exact dependency versions
@@ -117,9 +190,15 @@ assets/presets/*.R        the sample presets: a whole project for each sample
 assets/sodsymbol.png      the SODcomplex logo (256 px), compiled in as the window icon
                           and menu-bar mark
 docs/                     the documentation
+docs/images/              the pictures and animations shown in this README
 ```
 
-## External packages compiled into the program
+</details>
+
+<details>
+<summary><b>External packages compiled into the program</b></summary>
+
+<br />
 
 These Rust crates (from crates.io, at the versions pinned in `Cargo.lock`) are the only
 outside code in the executable. Each is used as a library through its public interface; none of
@@ -140,23 +219,46 @@ their code is copied into `src/`.
 `Cargo.lock` also lists the crates these depend on in turn (about 400 in all, most of them
 eframe's window, graphics and platform layers). Nothing else is linked in.
 
-## Outside programs the finished program can call
+</details>
+
+<details>
+<summary><b>Outside programs the finished program can call</b></summary>
+
+<br />
 
 | Program | When | Needed? |
 |---|---|---|
 | Windows' `curl.exe` (part of Windows 10/11) | Get data: downloading tiles, GMRT grids and place searches | Only for Get data |
 | The computer's default viewer (`cmd /C start`) | "Open it after saving" | Optional |
 
+</details>
 
+<details>
+<summary><b>Full data citations</b></summary>
 
-## Inspiration
+<br />
+
+- AWS Terrain Tiles: open data from SRTM, ASTER GDEM, ETOPO1 and others. Per-region credits: [tilezen/joerd attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+- GMRT (Global Multi-Resolution Topography): Ryan et al. (2009), *Geochem. Geophys. Geosyst.*
+  10, Q03014, doi:10.1029/2008GC002332. From the Lamont-Doherty Earth Observatory, under
+  CC BY 4.0. Not for marine navigation.
+- EOxCloudless (Sentinel-2 cloudless) by EOX IT Services GmbH, https://cloudless.eox.at
+  (2024: CC BY-NC-SA 4.0, non-commercial only; 2016: CC BY 4.0), containing modified
+  Copernicus Sentinel data.
+- USGS The National Map orthoimagery: US public domain.
+
+</details>
+
+---
+
+## 💡 Inspiration
 
 This software would not have been possible without the open source R package, rayshader. I drew heavy inspiration from the UI and processes of other software that I have used regularly and in passing: Planetside Software's Terragen, BitetheByte's World Creator versions 2-4, ESRI's ArcGIS Pro, and Potree
 
-## AI use statement
+## 🤖 AI use statement
 
 I worked extensively with Anthropic's Claude Code to produce this software
 
-## Licence
+## ⚖️ Licence
 
 MIT. See [LICENSE](LICENSE).
