@@ -1,5 +1,7 @@
 # SODcomplex
 
+Open SODcomplex here, on your browser: https://jonlim20.github.io/SODcomplex/
+
 Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
 for making compelling graphics and animations. It's a standalone Windows program, a single
 executable with nothing to install. It turns an elevation grid into:
