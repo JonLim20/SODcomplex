@@ -23,6 +23,7 @@ Terraform and move the heavens as you see fit. Control sun direction and elevati
 <img width="3220" height="900" alt="composite-before-after" src="https://github.com/user-attachments/assets/e2d3b240-be66-4882-b505-15f9bb49fcb7" />
 Before and after adding terrain details, colours, and water effects
 <img width="1600" height="900" alt="key" src="https://github.com/user-attachments/assets/6b137553-714c-4674-b262-c0f468cf03af" />
+Generate beautiful diagrams and maps
 
 SODcomplex is a lightweight GIS for rapid real-world terrain modelling and
 for making compelling graphics and animations. Originally conceived as a UI version of the excellent R package [rayshader](https://www.rayshader.com/) rebuilt in Rust, I have expanded it to have many additional useful features. It is a powerful science communication tool that anyone can use, 
