@@ -800,10 +800,12 @@ pub fn depths(hm: &Grid, v: &View3D) -> Depths {
     let maxdim = hm.w.max(hm.h) as f32;
     let solid = match v.soliddepth {
         None => {
+            // automatic base: two fifths of the height range below the lowest point (twice
+            // rayshader's one fifth, for a sturdier-looking block)
             if mn != mx {
-                mn / zs - (mx / zs - mn / zs) / 5.0
+                mn / zs - (mx / zs - mn / zs) * 0.4
             } else {
-                mn / zs - maxdim / 25.0
+                mn / zs - maxdim / 12.5
             }
         }
         Some(d) => {
