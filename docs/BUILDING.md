@@ -156,12 +156,22 @@ Build and deployment > Source: "GitHub Actions".
 
 What differs in the browser:
 
-- **Files.** The browser has no file system, so `vfs.rs` keeps files in memory with the same
-  functions as `std::fs`. Files the person opens (with a button or by dropping them on the
+- **Files.** The browser has no file system, so `vfs.rs` keeps every file in the browser's
+  storage (IndexedDB), with the same functions as `std::fs`. Nothing is kept only in memory:
+  each file written is stored at once (from the page's next frame, for files written on a
+  worker), and every kept file is loaded again before the program starts (`vfs::load_kept`),
+  except the fetched tiles under `/tmp/sodcomplex_tiles/`, which are loaded when a download
+  needs them (`vfs::restore`). So a saved project that names a downloaded elevation or imagery
+  file finds it after the tab is closed or reloaded. The page asks the browser to keep the
+  storage (`navigator.storage.persist`), and warns before the tab closes while work is not yet
+  autosaved or a file is still being stored.
+  In Chrome and Edge the person can choose a save folder (File menu, Get data, Export): what
+  would be downloaded is then written into that folder with the File System Access API, and
+  the folder's handle is kept in IndexedDB so it is remembered next visit. Files the person opens (with a button or by dropping them on the
   page) go under `/uploads/`. Anything written under `/downloads/`, or to any path outside
   the four folders (`/uploads/`, `/downloads/`, `/local/`, `/tmp/`), such as
   `save_png(map, "map.png")` in code, is handed to the browser as a download. The autosave goes
-  under `/local/` and is kept in the browser's local storage. `dialog.rs` stands in for
+  under `/local/` (on by default in the browser, every minute). `dialog.rs` stands in for
   `rfd`: save dialogs answer with a `/downloads/` path at once, and open dialogs show the
   browser's file chooser. Because the browser hands the file over later, the app collects it
   on a later frame (`take_picked`) and does what the button would have done, matched on the
@@ -175,7 +185,7 @@ What differs in the browser:
   woken with `threads::Signal`. Workers can't reach the page, so their downloads wait in
   `vfs` until the page hands them over on its next frame.
 - **Get data in the browser:** the page fetches the tiles (or the GMRT grid) itself with the
-  browser's `fetch` (`web::fetch_all`, from `fetch::wanted`) into the in-memory cache under
+  browser's `fetch` (`web::fetch_all`, from `fetch::wanted`) into the kept cache under
   `/tmp/`, then the usual download steps run over them in the background; `fetch_one` there
   only checks what arrived. Map tiles and the place search are fetched the same way. Each
   source must allow cross-origin requests (CORS); a source that refuses the page shows as

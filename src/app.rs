@@ -104,6 +104,17 @@ pub struct JApp {
     last_autosave: Instant,
     last_saved_code: String,
     save_note: String,
+    /// in the browser: the project as it was when the page opened, and when the "Leave site?"
+    /// question was last brought up to date
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    unsaved_base: Option<String>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    unsaved_checked: Instant,
+    /// the 3D view's camera can't be moved with the mouse (or the camera sliders)
+    view_locked: bool,
+    /// in the browser: "Delete kept files…" was pressed, waiting for yes or no
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    clear_kept_ask: bool,
     hm_id: u64,
     next_id: u64,
     map: MapSettings,
@@ -371,11 +382,16 @@ impl JApp {
             paint_stroke: false,
             paint_last: None,
             project_path: None,
-            autosave: false,
-            autosave_minutes: 2.0,
+            // in the browser nothing is lost when the tab closes: autosave is on from the start
+            autosave: cfg!(target_arch = "wasm32"),
+            autosave_minutes: if cfg!(target_arch = "wasm32") { 1.0 } else { 2.0 },
             last_autosave: Instant::now(),
             last_saved_code: String::new(),
             save_note: String::new(),
+            unsaved_base: None,
+            unsaved_checked: Instant::now(),
+            view_locked: false,
+            clear_kept_ask: false,
             hm_id: 1,
             next_id: 2,
             map,
@@ -509,6 +525,11 @@ impl JApp {
                 }
                 Err(e) => app.output.push((format!("Could not read script: {e}"), true)),
             }
+        }
+        // in the browser: the last session's work is kept, say where to find it
+        if cfg!(target_arch = "wasm32") && crate::vfs::metadata(Self::autosave_file()).map(|m| m.len() > 0).unwrap_or(false) {
+            app.output.push(("Your last autosave is kept in this browser: File → Open the last autosave brings it back.".into(), false));
+            app.toast = Some(("Last autosave kept: File → Open the last autosave".into(), Instant::now()));
         }
         app
     }
@@ -996,8 +1017,15 @@ impl JApp {
     }
 
     /// Where a painted area is kept: beside the project when it has a file, else in SODcomplex's
-    /// own folder.
+    /// own folder. (In the browser always in the program's own kept folder, so painting never
+    /// starts a download; saving the project downloads a copy.)
     fn paint_file(&self, layer: usize) -> PathBuf {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let stem = self.project_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "autosave".into());
+            return PathBuf::from(format!("/local/{stem}_paint_{}.png", layer + 1));
+        }
+        #[allow(unreachable_code)]
         match &self.project_path {
             Some(p) => {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
@@ -1017,7 +1045,19 @@ impl JApp {
             let file = self.paint_file(i);
             if let Some(pm) = &mut self.map.colour_layers[i].paint {
                 match pm.save_png(&file) {
-                    Ok(()) => pm.path = file.display().to_string(),
+                    Ok(()) => {
+                        pm.path = file.display().to_string();
+                        // in the browser: a copy of the painting comes down with the project
+                        #[cfg(target_arch = "wasm32")]
+                        if !auto {
+                            if let (Ok(b), Some(name)) = (crate::vfs::read(&file), file.file_name()) {
+                                let name = name.to_string_lossy();
+                                if !crate::web::write_to_save_folder(&name, &b) {
+                                    crate::web::download(&name, &b);
+                                }
+                            }
+                        }
+                    }
                     Err(e) => self.output.push((format!("Could not save the painting of layer {}: {e}", i + 1), true)),
                 }
             }
@@ -1053,8 +1093,25 @@ impl JApp {
         if code == self.last_saved_code {
             return;
         }
-        let p = self.project_path.clone().unwrap_or_else(Self::autosave_file);
+        // in the browser the autosave is always kept in the browser (writing the project's own
+        // file there would download it again every few minutes)
+        let p = if cfg!(target_arch = "wasm32") { Self::autosave_file() } else { self.project_path.clone().unwrap_or_else(Self::autosave_file) };
         self.save_project_to(&p, true);
+    }
+
+    /// In the browser: keep the "Leave site?" question up to date (asked when the project has
+    /// changed since it was last saved or autosaved), checked every two seconds.
+    fn unsaved_tick(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.unsaved_checked.elapsed().as_secs_f32() < 2.0 || self.shot.is_some() {
+                return;
+            }
+            self.unsaved_checked = Instant::now();
+            let code = self.make_code();
+            let base = self.unsaved_base.get_or_insert_with(|| code.clone());
+            crate::web::set_unsaved(code != *base && code != self.last_saved_code);
+        }
     }
 
     /// Which data the window shows, in use_heightmap's terms (None for data made by code).
@@ -1996,13 +2053,50 @@ impl JApp {
                     ui.close_menu();
                     self.save_project();
                 }
-                if ui.button("Save project as…").on_hover_text("Save the project to a new file (it becomes the project's file)").clicked() {
+                // in the browser Save already asks for a name each time (a new download), so
+                // "Save as" would do the same thing
+                if !cfg!(target_arch = "wasm32") && ui.button("Save project as…").on_hover_text("Save the project to a new file (it becomes the project's file)").clicked() {
                     ui.close_menu();
                     self.save_project_dialog();
                 }
-                if ui.button("Open the last autosave").on_hover_text("Load Documents\\SODcomplex\\autosave_sodcomplex.R (work saved automatically before it had a project file)").clicked() {
+                let autosave_tip = if cfg!(target_arch = "wasm32") {
+                    "Load the last autosave, kept in this browser (it survives closing or reloading the tab). \
+                     Autosave is on from the start in the browser; set how often at the top of the panel"
+                } else {
+                    "Load Documents\\SODcomplex\\autosave_sodcomplex.R (work saved automatically before it had a project file)"
+                };
+                if ui.button("Open the last autosave").on_hover_text(autosave_tip).clicked() {
                     ui.close_menu();
                     self.open_last_autosave();
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    ui.separator();
+                    crate::web::save_folder_ui(ui);
+                    let (n, bytes) = crate::vfs::kept_size();
+                    ui.small(format!("Kept in this browser: {n} files, {:.1} MB", bytes as f64 / 1e6)).on_hover_text(
+                        "Every file SODcomplex makes or opens in the browser (downloaded elevation and imagery, files you opened, paintings, \
+                         the autosave) is kept in this browser's own storage, so saved projects find them again after the tab is closed. \
+                         They stay until you delete them below or clear this site's data in the browser",
+                    );
+                    if !self.clear_kept_ask {
+                        if ui.button("Delete kept files…").on_hover_text("Free up space: delete the downloaded data and opened files kept in this browser (asks first; the autosave stays)").clicked() {
+                            self.clear_kept_ask = true;
+                        }
+                    } else {
+                        ui.label(RichText::new("Delete them? Projects that use them will ask for the files again.").color(Color32::from_rgb(220, 120, 60)));
+                        ui.horizontal(|ui| {
+                            if ui.button("Yes, delete").on_hover_text("Delete every kept file except the autosave. This can't be undone").clicked() {
+                                crate::vfs::clear_kept();
+                                self.clear_kept_ask = false;
+                                self.output.push(("Deleted the files kept in this browser (the autosave stays).".into(), false));
+                                ui.close_menu();
+                            }
+                            if ui.button("Keep them").on_hover_text("Don't delete anything").clicked() {
+                                self.clear_kept_ask = false;
+                            }
+                        });
+                    }
                 }
                 ui.separator();
                 if ui.button("Open elevation file…").on_hover_text(tip("Open elevation file…")).clicked() {
@@ -2747,13 +2841,19 @@ impl JApp {
 
         egui::CollapsingHeader::new(self.hdr("Change 3D scene and camera")).default_open(false).show(ui, |ui| {
             reset_button(ui, &mut self.reset_ask, "Change 3D scene and camera");
-            ui.add(egui::Slider::new(&mut self.cam.theta, -180.0..=360.0).text("Turn (theta)")).on_hover_text(tip("Turn (theta)"));
-            ui.add(egui::Slider::new(&mut self.cam.phi, -89.0..=89.0).text("Tilt (phi)")).on_hover_text(tip("Tilt (phi)"));
-            ui.add(egui::Slider::new(&mut self.cam.zoom, 0.05..=4.0).logarithmic(true).text("Zoom")).on_hover_text(tip("Zoom"));
-            ui.add(egui::Slider::new(&mut self.cam.fov, 0.0..=120.0).text("Field of view (0 = flat)")).on_hover_text(tip("Field of view (0 = flat)"));
-            if ui.button("Reset camera").on_hover_text(tip("Reset camera")).clicked() {
-                self.cam = Camera::default();
+            if self.view_locked {
+                ui.small("The view is locked (Lock view, at the top): untick it to change the camera here")
+                    .on_hover_text("Lock view keeps the 3D view where it is, so these camera controls are greyed out until it is unticked");
             }
+            ui.add_enabled_ui(!self.view_locked, |ui| {
+                ui.add(egui::Slider::new(&mut self.cam.theta, -180.0..=360.0).text("Turn (theta)")).on_hover_text(tip("Turn (theta)"));
+                ui.add(egui::Slider::new(&mut self.cam.phi, -89.0..=89.0).text("Tilt (phi)")).on_hover_text(tip("Tilt (phi)"));
+                ui.add(egui::Slider::new(&mut self.cam.zoom, 0.05..=4.0).logarithmic(true).text("Zoom")).on_hover_text(tip("Zoom"));
+                ui.add(egui::Slider::new(&mut self.cam.fov, 0.0..=120.0).text("Field of view (0 = flat)")).on_hover_text(tip("Field of view (0 = flat)"));
+                if ui.button("Reset camera").on_hover_text(tip("Reset camera")).clicked() {
+                    self.cam = Camera::default();
+                }
+            });
             ui.separator();
             color_row(ui, "Background", &mut self.view.background);
             ui.checkbox(&mut self.view.solid, "Solid base").on_hover_text(tip("Solid base"));
@@ -3262,13 +3362,19 @@ impl JApp {
             }
             ui.separator();
             if ui
-                .button("⟲ Reset view")
+                .add_enabled(!self.view_locked, egui::Button::new("⟲ Reset view"))
                 .on_hover_text("Put the camera back to the start: facing north, looking down 30°, zoom 0.619, 50° perspective, centred on the model")
+                .on_disabled_hover_text("The view is locked. Untick Lock view first to reset it")
                 .clicked()
             {
                 self.cam = Camera::default();
                 self.tab = Tab::View3D;
             }
+            ui.checkbox(&mut self.view_locked, "Lock view").on_hover_text(
+                "Tick to keep the 3D view exactly where it is: dragging, scrolling and the camera sliders no longer move it, \
+                 and Reset view is greyed out. Handy while you change colours or settings, or before rendering, so a stray \
+                 click or scroll can't spoil a framing you like. Code (render_camera) can still move it. Untick to move the view again",
+            );
             ui.separator();
             if self.map_worker.busy() || self.cloud_worker.busy() {
                 ui.spinner();
@@ -3281,6 +3387,7 @@ impl JApp {
                 // how to move the view (in the toolbar, so it never covers the readout at the
                 // bottom of the view); the timings are kept in its hover text
                 let hint = match self.tab {
+                    Tab::View3D if self.view_locked => "View locked: untick Lock view to move it",
                     Tab::View3D => "Drag to turn · Scroll to zoom · Right-drag for perspective · Ctrl + right-drag to move",
                     Tab::Map => "Point at the map for the elevation there",
                     Tab::Fetch => "Click to place the square · Drag to move · Scroll to zoom",
@@ -3438,7 +3545,7 @@ impl JApp {
         if self.obj_mode > 0 && self.custom_hm.is_none() {
             self.object_mouse(ui, rect, &resp);
         }
-        if resp.dragged() && self.obj_drag.is_none() {
+        if resp.dragged() && self.obj_drag.is_none() && !self.view_locked {
             let d = resp.drag_delta();
             let (secondary, ctrl) = ui.input(|i| (i.pointer.secondary_down(), i.modifiers.ctrl || i.modifiers.command));
             if secondary && ctrl {
@@ -3458,8 +3565,8 @@ impl JApp {
                 self.cam.phi = (self.cam.phi + d.y * 0.3).clamp(-89.0, 89.0);
             }
         }
-        self.dragging = resp.dragged();
-        if resp.hovered() {
+        self.dragging = resp.dragged() && !self.view_locked;
+        if resp.hovered() && !self.view_locked {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.cam.zoom = (self.cam.zoom * (-scroll * 0.002).exp()).clamp(0.05, 4.0);
@@ -3693,6 +3800,7 @@ impl eframe::App for JApp {
             self.apply_displacement();
         }
         self.autosave_tick();
+        self.unsaved_tick();
         let trace = std::env::var("JT_TRACE").is_ok();
         if trace {
             eprintln!("panels done");
