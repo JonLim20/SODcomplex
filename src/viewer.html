@@ -619,7 +619,7 @@ function hidden(q) {
   return false;
 }
 
-function fontOf(name, px) { return px.toFixed(1) + "px \"" + (name || "Arial") + "\", Arial, Helvetica, sans-serif"; }
+function fontOf(name, px, b, i) { return (i ? "italic " : "") + (b ? "bold " : "") + px.toFixed(1) + "px \"" + (name || "Arial") + "\", Arial, Helvetica, sans-serif"; }
 function drawMarks() {
   ctx.clearRect(0, 0, W, H);
   const taken = [];
@@ -643,7 +643,7 @@ function drawMarks() {
       continue;
     }
     const l = it.l, dot = Math.max(l.s * 2, 1), th = dot * 7, pad = dot * 2;
-    ctx.font = fontOf(l.f, l.s * 14);
+    ctx.font = fontOf(l.f, l.s * 14, l.b, l.i);
     const tw = ctx.measureText(l.t).width;
     const tx = it.p.x; let by = it.p.y - dot * 2.5;
     const boxed = y => [tx - tw / 2 - pad, y - th - pad * 1.2, tx + tw / 2 + pad, y + pad * 0.9];
@@ -669,8 +669,8 @@ function drawMarks() {
       }
       ctx.stroke(); ctx.restore();
     }
-    if (raised) { ctx.save(); ctx.strokeStyle = l.lc; ctx.globalAlpha = 0.7; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(tx, raised[0]); ctx.lineTo(tx, raised[1]); ctx.stroke(); ctx.restore(); }
-    texts.push({ x: tx, by, t: l.t, c: l.c, s: l.s, font: l.f, halo: l.halo, bg: l.bg, bga: l.bga, box: bx, border: l.bg && l.lw > 0 ? l.lc : null });
+    if (raised && l.lw > 0) { ctx.save(); ctx.strokeStyle = l.lc; ctx.globalAlpha = l.la; ctx.lineWidth = l.lw; ctx.setLineDash(l.dash ? [Math.max(l.lw * 4, 5), Math.max(l.lw * 4, 5)] : []); ctx.beginPath(); ctx.moveTo(tx, raised[0]); ctx.lineTo(tx, raised[1]); ctx.stroke(); ctx.restore(); }
+    texts.push({ x: tx, by, t: l.t, c: l.c, s: l.s, font: l.f, b: l.b, i: l.i, halo: l.halo, bg: l.bg, bga: l.bga, box: bx, border: l.bg && l.lw > 0 ? l.lc : null });
   }
   for (const t of texts) {
     if (t.bg) {
@@ -678,7 +678,7 @@ function drawMarks() {
       ctx.fillRect(t.box[0], t.box[1], t.box[2] - t.box[0], t.box[3] - t.box[1]); ctx.restore();
       if (t.border) { ctx.strokeStyle = t.border; ctx.lineWidth = 1; ctx.strokeRect(t.box[0] + 0.5, t.box[1] + 0.5, t.box[2] - t.box[0] - 1, t.box[3] - t.box[1] - 1); }
     }
-    ctx.font = fontOf(t.font, t.s * 14); ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
+    ctx.font = fontOf(t.font, t.s * 14, t.b, t.i); ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
     const y = t.by - Math.max(t.s * 2, 1) * 0.8;
     if (t.halo) { ctx.strokeStyle = t.halo; ctx.lineWidth = Math.max(2.5, t.s * 3); ctx.lineJoin = "round"; ctx.strokeText(t.t, t.x, y); }
     ctx.fillStyle = t.c; ctx.fillText(t.t, t.x, y);

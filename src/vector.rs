@@ -1130,6 +1130,8 @@ pub struct VectorStyle {
     pub fuzz_irregular: f32,
     pub label_field: Option<String>,
     pub label_font: String,
+    pub label_bold: bool,
+    pub label_italic: bool,
     pub label_size: f32,
     pub label_color: String,
     pub label_halo: bool,
@@ -1552,6 +1554,8 @@ impl Default for VectorStyle {
             fuzz_irregular: 0.0,
             label_field: None,
             label_font: "Arial".into(),
+            label_bold: false,
+            label_italic: false,
             label_size: 1.0,
             label_color: "black".into(),
             label_halo: true,
@@ -2116,7 +2120,8 @@ pub fn draw_layers(img: &mut Img, layers: &[VectorLayer], fr: Frame) {
             }
             let parts: Vec<Vec<[f32; 2]>> = f.parts.iter().map(|p| p.iter().map(|q| fr.px(*q)).collect()).collect();
             let Some((cx0, cy0)) = label_anchor(f.kind, &parts, pr, th) else { continue };
-            let wdt = crate::text::label_width(&st.label_font, &text, dot);
+            let tstyle = crate::text::TextStyle::new(st.label_bold, st.label_italic);
+            let wdt = crate::text::label_width_styled(&st.label_font, &text, dot, tstyle);
             let boxed = |cx: f32, cy: f32| [cx - wdt / 2.0 - dot, cy - th / 2.0 - dot, cx + wdt / 2.0 + dot, cy + th / 2.0 + dot];
             let hits = |bx: &[f32; 4]| placed_boxes.iter().any(|b| b[0] < bx[2] && bx[0] < b[2] && b[1] < bx[3] && bx[1] < b[3]);
             // a point's label goes above it; when that spot is taken it tries the right, the
@@ -2132,7 +2137,7 @@ pub fn draw_layers(img: &mut Img, layers: &[VectorLayer], fr: Frame) {
                 continue;
             }
             placed_boxes.push(bx);
-            crate::text::draw_label(&st.label_font, &text, cx, cy + th / 2.0, dot, st.label_halo, &mut |x, y, a, halo| {
+            crate::text::draw_label_styled(&st.label_font, &text, cx, cy + th / 2.0, dot, st.label_halo, tstyle, &mut |x, y, a, halo| {
                 if x < 0 || y < 0 || x >= iw as isize || y >= ih as isize {
                     return;
                 }
@@ -2196,6 +2201,8 @@ pub fn markers(layers: &[VectorLayer], fr: Frame) -> Vec<crate::render3d::Marker
                 text_color: st.label_color.clone(),
                 text_size: st.label_size,
                 font: st.label_font.clone(),
+                bold: st.label_bold,
+                italic: st.label_italic,
                 halo: if st.label_halo { Some(st.label_halo_color.clone()) } else { None },
                 background: if st.label_box { Some((st.label_box_color.clone(), st.label_box_opacity)) } else { None },
                 avoid_overlap: st.label_avoid_overlap,
@@ -2772,6 +2779,9 @@ pub fn to_code_3d(l: &VectorLayer, zscale: f32) -> Option<String> {
             if s.label_box { q(&s.label_box_color) } else { "NULL".into() },
             n(s.label_box_opacity)
         );
+        if s.label_bold || s.label_italic {
+            a += &format!(", fonttype = \"{}\"", crate::text::TextStyle::new(s.label_bold, s.label_italic).fonttype());
+        }
     }
     Some(format!("render_vector_3d({a})"))
 }
@@ -2886,6 +2896,9 @@ pub fn to_code_layer(l: &VectorLayer) -> String {
             if !s.label_avoid_overlap {
                 a += ", avoid_overlap = FALSE";
             }
+            if s.label_bold || s.label_italic {
+                a += &format!(", fonttype = \"{}\"", crate::text::TextStyle::new(s.label_bold, s.label_italic).fonttype());
+            }
         }
     }
     if !s.legend_show {
@@ -2997,6 +3010,9 @@ fn style_args(l: &VectorLayer, detail: usize) -> String {
             q(&s.label_halo_color),
             if s.label_avoid_overlap { "TRUE" } else { "FALSE" }
         );
+        if s.label_bold || s.label_italic {
+            a += &format!(", fonttype = \"{}\"", crate::text::TextStyle::new(s.label_bold, s.label_italic).fonttype());
+        }
     }
     if detail > 1 {
         a += &format!(", resolution_multiply = {detail}");
