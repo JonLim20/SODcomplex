@@ -1,9 +1,9 @@
 # SODcomplex
 #### A tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
 
-Open SODcomplex here, on your browser: https://jonlim20.github.io/SODcomplex/
+Open SODcomplex here, on your PC browser: https://jonlim20.github.io/SODcomplex/
 
-3D models of landscapes are awesome. They are a powerful communication tool for researchers and educators. However, I have found that they can be a hassle to create. I made SODcomplex to fix this. 
+3D models of landscapes are awesome. There is joy in recreating a place that is meaningful to you for others to enjoy. However, I have found that they can be a hassle to create. I made SODcomplex to fix this. 
 From within the app, you may easily grab and visualise open elevation models from anywhere in the world:
 
 <img width="800" height="400" alt="gif1" src="https://github.com/user-attachments/assets/5ca62fec-f2a3-4298-965b-5fb468a713df" />
