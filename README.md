@@ -1,9 +1,11 @@
 # SODcomplex
 #### A tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
+#### By Dr. Jonathan S. Lim (University of Cambridge), jl2695@cam.ac.uk
 
 Open SODcomplex here, on your PC browser: https://jonlim20.github.io/SODcomplex/
+A Windows desktop version is available here: https://github.com/JonLim20/SODcomplex/releases
 
-3D models of landscapes are awesome. There is joy in recreating a place that is meaningful to you for others to enjoy. However, I have found that they can be a hassle to create. I made SODcomplex to fix this. 
+3D models of landscapes are awesome. There is giddy satisfaction in recreating a place that is meaningful to you for others to enjoy. However, I have found that dioramas like these can be a hassle to create and to share. I made SODcomplex to address this. 
 From within the app, you may easily grab and visualise open elevation models from anywhere in the world:
 
 <img width="800" height="400" alt="gif1" src="https://github.com/user-attachments/assets/5ca62fec-f2a3-4298-965b-5fb468a713df" />
@@ -19,33 +21,33 @@ Terraform and move the heavens as you see fit. Control sun direction and elevati
 <img width="800" height="400" alt="gif3" src="https://github.com/user-attachments/assets/4cdaac3d-163b-4767-bd89-dc1edb7df121" />
 
 
-Spatial Optical Diorama (SOD) is a lightweight GIS for rapid real-world terrain modelling and
-for making compelling graphics and animations. It's a standalone Windows program, a single
-executable with nothing to install. It turns an elevation grid into:
+SODcomplex is a lightweight GIS for rapid real-world terrain modelling and
+for making compelling graphics and animations. Originally conceived as a UI version of the excellent R package [rayshader](https://www.rayshader.com/) rebuilt in Rust, I have expanded it to have many additional useful features. It is a powerful science communication tool that anyone can use, 
+especially students, educators, and researchers of all geographical information systems (GIS) skill levels. It's usable via your browser, and as standalone Windows program, a single executable with nothing to install. It turns a raster elevation grid into:
 
 - a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour
   layers, contours, rasters, vector layers, a scale bar, a north arrow and a key;
-- a 3D diorama: the terrain on a solid base, with water, clouds, points, floating labels, and
-  3D objects (single models and procedurally spread forests);
+- a 3D diorama-- the terrain on a solid base, with water, clouds, points, floating labels, and
+  3D objects (single models and procedurally spread forests, rocks, etc);
+- manipulate the diorama with an easy-to-use interface, or as code within an in-app terminal
+- procedurally generate terrain details and colours, to make lower resolution elevation models look exactly how you want
 - pictures, high-quality ray-traced renders, turntable films (MP4, GIF or PNG frames), 3D
-  models (OBJ, STL) and a self-contained interactive web page (Export as HTML).
+  models (OBJ, STL) and a self-contained interactive web page (Export as HTML) for sharing with others, as a standalone file or hosted on a website.
 
-It also downloads elevation data (30 m AWS Terrain Tiles, or GMRT for land and sea floor) and
+You may use your own spatial data in the form of rasters and vectors, but it also capable of downloading elevation data (30 m AWS Terrain Tiles, or GMRT for land and sea floor) and
 satellite imagery (Sentinel-2 cloudless, USGS) for any square of the earth. A small R-like
-code box mirrors every panel setting. Its function names follow R's *rayshader* package, so
+code box mirrors every panel setting. Many of its function names follow R's *rayshader* package, so
 recipes such as
 `hm |> sphere_shade() |> add_shadow(ray_shade(hm), 0.5) |> plot_3d(hm, zscale = 30)` run as
 written.
 
-The program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF reading and
-writing, the vector readers (GeoJSON, shapefile, KML, GPX), the terrain filters, the 3D object
-models, the script interpreter and the WebGL viewer of Export as HTML are all its own code.
+As mentioned above the program is written in Rust. Shading, the 3D software rasterizer, GeoTIFF reading and
+writing, the vector readers (GeoJSON, shapefile, KML, GPX).
 
 ## Use it
 
 - **In your browser:** <https://jonlim20.github.io/SODcomplex/> (nothing to install; the
-  first visit downloads about 10 MB). Get data works there too (the browser fetches the
-  tiles itself); MP4 films are in the Windows version only, for now.
+  first visit downloads about 10 MB).
 - **On Windows:** download `SODcomplex.exe` from the
   [Releases](https://github.com/JonLim20/SODcomplex/releases) page and run it. It works
   offline.
