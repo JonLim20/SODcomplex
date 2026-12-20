@@ -50,7 +50,6 @@ const COLOURINGS: &[&str] = &[
 const EXTRAS: &[(&str, &str, &str)] = &[
     ("water (lakes, rivers or sea)", "Water", "Ask for lakes, rivers or the sea, with SODcomplex's water shader (waves, glints, reflections). Untick to ask for no water"),
     ("clouds", "Clouds", "Ask for floating 3D cloud layers above the land. Untick to ask for a clear sky"),
-    ("forests and trees (scattered 3D trees)", "Forests and trees", "Ask for 3D trees spread over the land where they would grow (scatter_objects). Untick for bare land"),
     ("snow on the high ground", "Snow on high ground", "Ask for snow on the peaks and high slopes (a white colour layer above a height). Untick for no snow"),
     ("extra terrain detail (erosion, rock texture)", "Extra terrain detail", "Ask for SODcomplex's terrain filters (erosion, talus, ridges...) to add natural detail to smooth elevation data"),
     ("labels and points from my vector files", "Labels from my vector files", "Ask for floating 3D labels and points made from your vector files (for example town or peak names). Needs vector files in step 1"),
@@ -61,7 +60,43 @@ const EXTRAS: &[(&str, &str, &str)] = &[
     ("a saved picture at the end (render_snapshot)", "Save a picture at the end", "Ask the LLM to end its code with render_snapshot(), so building the scene also saves a PNG picture of it"),
 ];
 /// The extras ticked at first.
-const EXTRAS_ON: [bool; 11] = [true, false, true, false, false, false, false, false, false, false, true];
+const EXTRAS_ON: [bool; 10] = [true, false, false, false, false, false, false, false, false, true];
+/// Index of an extra in EXTRAS.
+const DETAIL: usize = 3;
+const SCALEBAR: usize = 7;
+
+/// How trees and woods are made: (choice in the form, what the packet asks for).
+const TREES: &[(&str, &str)] = &[
+    (
+        "Let the LLM choose",
+        "your choice, to suit the place: canopy bumps (a green colour layer with displacement that raises the ground into tree \
+         crowns, as in Example 1), SODcomplex's built-in 3D trees (scatter_objects(kind = \"tree\") or kind = \"pine\"), the \
+         person's own OBJ tree models if any are listed, or a mix; none if the place has no trees",
+    ),
+    ("No trees", "no trees or woods"),
+    (
+        "Canopy bumps (colour layer)",
+        "canopy bumps: a green colour layer with displacement (add_colour_layer(..., displacement = 10-30, displacement_roughness, \
+         displacement_size) and add_layer_displacement, as in Example 1) that raises the ground where woods grow into lumpy tree \
+         crowns. Light, and reads well from afar; no separate 3D trees",
+    ),
+    (
+        "Built-in 3D trees",
+        "SODcomplex's built-in 3D tree models scattered where they would grow: scatter_objects(kind = \"tree\") for broadleaf \
+         trees or kind = \"pine\" for conifers, true size in metres, with density, clumping and where-limits",
+    ),
+    (
+        "My own 3D tree models",
+        "the person's own 3D tree models (the OBJ files under 3D models), scattered with scatter_objects(file = \"...\") where \
+         they would grow, true size in metres",
+    ),
+    (
+        "Canopy bumps + built-in 3D trees",
+        "both: a canopy-bump colour layer for the woods' texture from afar, plus built-in 3D trees (scatter_objects) in and \
+         around them for closer views",
+    ),
+];
+
 
 /// How tall the land should look.
 const HEIGHTS: &[&str] = &[
@@ -125,6 +160,7 @@ pub struct AutoScene {
     camera: usize,
     height: usize,
     unit: usize,
+    trees: usize,
     extras: Vec<bool>,
     describe: String,
     /// the info packet, once made
@@ -157,6 +193,7 @@ impl Default for AutoScene {
             camera: 1,
             height: 0,
             unit: 0,
+            trees: 0,
             extras: EXTRAS_ON.to_vec(),
             describe: String::new(),
             packet: String::new(),
@@ -585,7 +622,7 @@ impl JApp {
 
         p += "## Getting detail and natural colours\n";
         let refine = suggested_refine(hm.w, hm.h);
-        let detail_wanted = a.extras.get(4).copied().unwrap_or(false);
+        let detail_wanted = a.extras.get(DETAIL).copied().unwrap_or(false);
         if refine > 1 {
             p += &format!(
                 "- This grid is small ({} x {} cells), so the 3D model looks smooth and blobby unless it is refined. Put terrain \
@@ -638,8 +675,10 @@ impl JApp {
         p += &format!("- Light: {}\n", pick(LIGHTS, a.light));
         p += &format!("- Camera: {}\n", pick(CAMERAS, a.camera));
         p += &format!("- Surface colours: {}\n", pick(COLOURINGS, a.colouring));
+        let (_, trees) = TREES[a.trees.min(TREES.len() - 1)];
+        p += &format!("- Trees and woods: {trees}{}\n", if a.trees == 4 && a.models.is_empty() { " (no OBJ models were given, so use the built-in trees)" } else { "" });
         p += &format!("- How tall the land looks (vertical exaggeration, sets zscale): {}\n", pick(HEIGHTS, a.height));
-        if a.extras.get(8).copied().unwrap_or(false) {
+        if a.extras.get(SCALEBAR).copied().unwrap_or(false) {
             p += &format!("- Scale bar unit: {} (render_scalebar label_unit)\n", pick(UNITS, a.unit));
         }
         let (want, not): (Vec<_>, Vec<_>) = EXTRAS.iter().zip(&a.extras).partition(|(_, on)| **on);
@@ -1055,6 +1094,23 @@ impl JApp {
         combo(ui, "auto_style", "Style:", "The overall feel of the scene", STYLES, &mut a.style);
         combo(ui, "auto_light", "Light:", "Where the sun is and how strong the shadows are", LIGHTS, &mut a.light);
         combo(ui, "auto_camera", "Camera:", "Where the 3D view looks from", CAMERAS, &mut a.camera);
+        ui.horizontal(|ui| {
+            let tip = "How trees and woods are made. Canopy bumps: a green colour layer that raises the ground into lumpy tree crowns; \
+                       light, and best seen from afar. Built-in 3D trees: SODcomplex's own broadleaf and pine models, each a real \
+                       3D tree at true size; best for closer views. My own 3D tree models: your OBJ files (add them under 3D models \
+                       in step 1). Or both bumps and built-in trees";
+            ui.label("Trees:").on_hover_text(tip);
+            egui::ComboBox::from_id_salt("auto_trees")
+                .width(260.0)
+                .selected_text(TREES[a.trees.min(TREES.len() - 1)].0)
+                .show_ui(ui, |ui| {
+                    for (i, (s, _)) in TREES.iter().enumerate() {
+                        ui.selectable_value(&mut a.trees, i, *s);
+                    }
+                })
+                .response
+                .on_hover_text(tip);
+        });
         combo(ui, "auto_height", "Height:", "How much taller than real the land should look (vertical exaggeration). True proportions suit mountains; flat land often needs 2x to 5x to show its shape", HEIGHTS, &mut a.height);
         ui.horizontal_wrapped(|ui| {
             for (i, (_, label, tip)) in EXTRAS.iter().enumerate() {
@@ -1063,7 +1119,7 @@ impl JApp {
                 }
             }
         });
-        if a.extras.get(8).copied().unwrap_or(false) {
+        if a.extras.get(SCALEBAR).copied().unwrap_or(false) {
             combo(ui, "auto_unit", "Scale bar unit:", "The unit the scale bar is marked in", UNITS, &mut a.unit);
         }
         ui.label("Describe the scene in your own words:").on_hover_text("Anything the choices above don't cover: the mood, the season, colours, what to point out. Optional, but it helps a lot");
