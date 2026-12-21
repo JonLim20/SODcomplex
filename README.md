@@ -24,7 +24,7 @@ By **Dr. Jonathan S. Lim** (University of Cambridge) · [jl2695@cam.ac.uk](mailt
 
 <br />
 
-3D models of landscapes are awesome. There is giddy satisfaction in recreating a place that is meaningful to you for others to enjoy. However, I have found that dioramas like these can be a hassle to create and to share. I made SODcomplex to address this.
+3D models of landscapes are awesome. There is giddy satisfaction in recreating a place that is meaningful to you for others to enjoy. However, I have found that dioramas like these can be a hassle to create and to share. I made SODcomplex to address this, and I personally use it now for almost every project I undertake.
 
 ---
 
