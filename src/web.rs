@@ -70,6 +70,14 @@ fn console_panic_messages() {
     }));
 }
 
+/// Run `f` on the page after `ms` milliseconds.
+pub fn after(ms: i32, f: fn()) {
+    let cb = Closure::once_into_js(f);
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms);
+    }
+}
+
 /// Hand bytes to the browser as a download named `name`.
 pub fn download(name: &str, bytes: &[u8]) {
     let run = || -> Option<()> {
@@ -591,26 +599,36 @@ pub fn write_to_save_folder(name: &str, bytes: &[u8]) -> bool {
 
 /// The "Save to folder" line: choose a folder on the computer where everything SODcomplex
 /// saves (elevation, imagery, pictures, films, projects, points…) is written, instead of the
-/// browser's downloads. Chrome and Edge only; other browsers are told how to choose.
+/// manual save location (the browser asks, or uses its downloads folder). Chrome and Edge only;
+/// other browsers are told how to choose.
 pub fn save_folder_ui(ui: &mut egui::Ui) {
     let name = sod_dir_name();
     ui.horizontal_wrapped(|ui| {
         if !sod_can_pick_dir() {
-            ui.small("Saving goes to the browser's downloads").on_hover_text(
-                "This browser can't save straight into a folder you choose (Chrome and Edge can). To be asked where each file goes, \
+            ui.small("Saving to: manual save location").on_hover_text(
+                "Each file you save is handed to the browser, which puts it in its downloads folder or asks you where it goes. \
+                 This browser can't save straight into a folder you choose (Chrome and Edge can). To be asked where each file goes, \
                  turn on \"Always ask where to save files\" (or similar) in the browser's download settings. \
+                 A picture or data file saved together with its credits or attribution file comes as one .zip holding both, so you are asked only once. \
                  Everything is also kept in this browser's storage, so saved projects find their files again",
             );
             return;
         }
         if name.is_empty() {
-            ui.small("Saving to: the browser's downloads");
+            ui.small("Saving to: manual save location").on_hover_text(
+                "Each file you save is handed to the browser, which puts it in its downloads folder or asks you where it goes \
+                 (set this in the browser's download settings). A picture or data file saved together with its credits or attribution file \
+                 comes as one .zip holding both, so you are asked only once. Choose save folder… to have files written straight into a folder instead",
+            );
         } else {
-            ui.small(format!("Saving to folder: {name}"));
+            ui.small(format!("Saving to folder: {name}")).on_hover_text(
+                "Everything SODcomplex saves is written straight into this folder on your computer, with no questions, \
+                 each file beside its credits or attribution file",
+            );
         }
         let b = ui.small_button(if name.is_empty() { "Choose save folder…" } else { "Change…" }).on_hover_text(
             "Choose a folder on your computer: from now on everything SODcomplex saves (downloaded elevation and imagery, \
-             projects, pictures, films, 3D models, points) is written straight into it, instead of the browser's downloads. \
+             projects, pictures, films, 3D models, points) is written straight into it, with no questions, instead of the manual save location. \
              It is remembered next visit (the browser may ask once to allow it again). Everything is also kept in this browser's storage",
         );
         if b.clicked() {
@@ -619,7 +637,7 @@ pub fn save_folder_ui(ui: &mut egui::Ui) {
                 repaint();
             });
         }
-        if !name.is_empty() && ui.small_button("Use downloads").on_hover_text("Stop saving into the chosen folder; files go to the browser's downloads again").clicked() {
+        if !name.is_empty() && ui.small_button("Use manual save location").on_hover_text("Stop saving into the chosen folder: each file is handed to the browser again, which puts it in its downloads folder or asks you where it goes").clicked() {
             sod_forget_dir();
         }
     });

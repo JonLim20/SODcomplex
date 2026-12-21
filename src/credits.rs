@@ -3,8 +3,9 @@
 //!
 //! Opening a file notes its source from the attributions file saved beside it by Get data
 //! (`<name>_attribution.txt`), or from the built-in sample it came from. Saving a picture,
-//! video or web page then writes `<name>_credits.txt` beside it (on the desktop; in the browser,
-//! where every file becomes a download, the credit goes in the Output panel instead).
+//! video or web page then writes `<name>_credits.txt` beside it (in the browser, a file saved to
+//! the manual save location comes as one .zip with its credits file), and the credit goes in the
+//! Output panel too.
 
 use crate::fetch::Source;
 use crate::threads::PLock;
@@ -62,7 +63,6 @@ pub fn non_commercial() -> bool {
 }
 
 /// The credits file for an export: `<name>_credits.txt` beside a file, or CREDITS.txt in a folder.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn credits_path(export: &Path, folder: bool) -> PathBuf {
     if folder {
         return export.join("CREDITS.txt");
@@ -72,7 +72,6 @@ pub fn credits_path(export: &Path, folder: bool) -> PathBuf {
 }
 
 /// The text of the credits file for an export.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn file_text(export: &Path) -> Option<String> {
     let now = *NOW.plock();
     let used: Vec<Source> = now.into_iter().flatten().collect();
@@ -91,7 +90,7 @@ pub fn file_text(export: &Path) -> Option<String> {
     Some(t)
 }
 
-/// After an export is saved: write its credits file (desktop) and return a line for the Output
+/// After an export is saved: write its credits file beside it and return a line for the Output
 /// panel giving the credit (None when the scene uses no downloaded data).
 pub fn after_export(export: &Path, folder: bool) -> Option<String> {
     let lines = lines();
@@ -100,16 +99,12 @@ pub fn after_export(export: &Path, folder: bool) -> Option<String> {
     }
     let credit = lines.join("; ");
     let nc = if non_commercial() { " Non-commercial use only (CC BY-NC-SA 4.0)." } else { "" };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let p = credits_path(export, folder);
-        if let Some(t) = file_text(export) {
-            if crate::vfs::write(&p, t).is_ok() {
-                return Some(format!("Data credit (saved in {}; give it wherever you share this): {credit}.{nc}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()));
-            }
+    let p = credits_path(export, folder);
+    if let Some(t) = file_text(export) {
+        if crate::vfs::write(&p, t).is_ok() {
+            return Some(format!("Data credit (saved in {}; give it wherever you share this): {credit}.{nc}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()));
         }
     }
-    let _ = (export, folder);
     Some(format!("Data credit (give it wherever you share this): {credit}.{nc}"))
 }
 

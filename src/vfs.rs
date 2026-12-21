@@ -9,8 +9,9 @@
 //!
 //! - files the person opens (with a file dialog or by dropping them on the page) are put under
 //!   `/uploads/`, and the program then reads them by path as it does on the desktop;
-//! - a file written under `/downloads/` (where the web "save" dialog points) is also handed to
-//!   the browser as a download;
+//! - a file written under `/downloads/` (where the web "save" dialog points) is also written to
+//!   the save folder the person chose, or else handed to the browser (the "manual save
+//!   location"); a file and its credits or attribution file go there together as one .zip;
 //! - `/local/` holds the autosave and the program's own files;
 //! - `/tmp/` is the download cache (fetched tiles), kept like the rest.
 
@@ -76,6 +77,118 @@ pub fn spawn<F: FnOnce() + Send + 'static>(f: F) {
     crate::threads::run_task(f);
     #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
     f();
+}
+
+/// The companion text files written straight after a file: `<stem>_attribution.txt` (Get data)
+/// and `<stem>_credits.txt` (exports).
+const COMPANIONS: [&str; 2] = ["_attribution.txt", "_credits.txt"];
+
+/// Group files saved together: a file and its companion (credits or attribution) file become one
+/// group named `<stem>.zip`; every other file is a group of its own, under its own name.
+/// Order is kept (by each group's first file).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn pair_companions(files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<(String, Vec<u8>)>)> {
+    let stem = |n: &str| n.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_else(|| n.to_string());
+    let companion_of = |n: &str| COMPANIONS.iter().find_map(|c| n.strip_suffix(c).map(|s| s.to_string()));
+    let mut groups: Vec<(String, Vec<(String, Vec<u8>)>)> = Vec::new();
+    // the main files first, so a companion finds its file whichever was written first
+    let (comps, mains): (Vec<_>, Vec<_>) = files.into_iter().partition(|(n, _)| companion_of(n).is_some());
+    for f in mains {
+        groups.push((f.0.clone(), vec![f]));
+    }
+    for c in comps {
+        let s = companion_of(&c.0).unwrap_or_default();
+        match groups.iter_mut().find(|(_, g)| g.len() == 1 && companion_of(&g[0].0).is_none() && stem(&g[0].0) == s) {
+            Some(g) => {
+                g.0 = format!("{s}.zip");
+                g.1.push(c);
+            }
+            None => groups.push((c.0.clone(), vec![c])),
+        }
+    }
+    groups
+}
+
+/// A .zip of `files` (stored, not compressed: pictures and GeoTIFFs are compressed already).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn zip_stored(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    let le16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    for (name, bytes) in files {
+        let mut crc = flate2::Crc::new();
+        crc.update(bytes);
+        let crc = crc.sum();
+        let offset = out.len() as u32;
+        let n = name.as_bytes();
+        // local header: version 2.0, UTF-8 names, stored, DOS date 1 Jan 1980
+        le32(&mut out, 0x0403_4b50);
+        for x in [20u16, 0x0800, 0, 0, 0x21] {
+            le16(&mut out, x);
+        }
+        for x in [crc, bytes.len() as u32, bytes.len() as u32] {
+            le32(&mut out, x);
+        }
+        le16(&mut out, n.len() as u16);
+        le16(&mut out, 0);
+        out.extend_from_slice(n);
+        out.extend_from_slice(bytes);
+        le32(&mut central, 0x0201_4b50);
+        for x in [20u16, 20, 0x0800, 0, 0, 0x21] {
+            le16(&mut central, x);
+        }
+        for x in [crc, bytes.len() as u32, bytes.len() as u32] {
+            le32(&mut central, x);
+        }
+        for x in [n.len() as u16, 0, 0, 0, 0] {
+            le16(&mut central, x);
+        }
+        le32(&mut central, 0);
+        le32(&mut central, offset);
+        central.extend_from_slice(n);
+    }
+    let start = out.len() as u32;
+    out.extend_from_slice(&central);
+    le32(&mut out, 0x0605_4b50);
+    for x in [0u16, 0, files.len() as u16, files.len() as u16] {
+        le16(&mut out, x);
+    }
+    le32(&mut out, central.len() as u32);
+    le32(&mut out, start);
+    le16(&mut out, 0);
+    out
+}
+
+#[cfg(test)]
+mod zip_tests {
+    use super::*;
+
+    fn f(n: &str) -> (String, Vec<u8>) {
+        (n.to_string(), n.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn pairs_a_file_with_its_credits() {
+        let g = pair_companions(vec![f("a_dem_30m.tif"), f("a_dem_30m_attribution.txt"), f("pic.png"), f("pic_credits.txt"), f("lone.txt")]);
+        let names: Vec<_> = g.iter().map(|(n, p)| (n.as_str(), p.len())).collect();
+        assert_eq!(names, vec![("a_dem_30m.zip", 2), ("pic.zip", 2), ("lone.txt", 1)]);
+        // a companion with no file beside it goes on its own
+        let g = pair_companions(vec![f("x_credits.txt")]);
+        assert_eq!(g[0].0, "x_credits.txt");
+    }
+
+    #[test]
+    fn zip_is_readable() {
+        let z = zip_stored(&[f("a.png"), f("a_credits.txt")]);
+        if let Ok(out) = std::env::var("SOD_ZIP_TEST_OUT") {
+            std::fs::write(out, &z).unwrap();
+        }
+        // end record says two files, and each name and its bytes are in the archive
+        assert_eq!(&z[z.len() - 22..z.len() - 18], &[0x50, 0x4b, 5, 6]);
+        assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 2);
+        assert!(z.windows(13).any(|w| w == b"a_credits.txt"));
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -255,13 +368,42 @@ mod web {
         }
         if k.starts_with("/downloads/") && chosen.is_none() {
             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
-            // into the save folder the person chose, if any; else the browser's downloads
+            // into the save folder the person chose, if any; else the manual save location
+            // (handed to the browser a moment later, so a file and its credits come as one)
             if !crate::web::write_to_save_folder(&name, bytes) {
-                crate::web::download(&name, bytes);
+                to_manual(name, bytes.to_vec());
             }
         }
         // every file is kept in the browser's storage, so it is still there after the tab closes
         crate::web::db_put(&k, bytes);
+    }
+
+    /// Files for the manual save location, waiting a moment so that a picture or data file and
+    /// its credits or attribution file (written straight after it) go to the browser together.
+    static MANUAL: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+
+    fn to_manual(name: String, bytes: Vec<u8>) {
+        let mut m = MANUAL.plock();
+        m.retain(|(n, _)| *n != name);
+        m.push((name, bytes));
+        if m.len() == 1 {
+            drop(m);
+            crate::web::after(300, hand_over_manual);
+        }
+    }
+
+    fn hand_over_manual() {
+        // take in any file a worker saved since the last frame (an attribution file written just
+        // after its data, say), so it goes with its file
+        flush();
+        let files = std::mem::take(&mut *MANUAL.plock());
+        for (name, parts) in super::pair_companions(files) {
+            if parts.len() == 1 {
+                crate::web::download(&parts[0].0, &parts[0].1);
+            } else {
+                crate::web::download(&name, &super::zip_stored(&parts));
+            }
+        }
     }
 
     pub fn read<P: AsRef<Path>>(p: P) -> io::Result<Vec<u8>> {
