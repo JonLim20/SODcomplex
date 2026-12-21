@@ -28,7 +28,7 @@ By **Dr. Jonathan S. Lim** (University of Cambridge) · [jl2695@cam.ac.uk](mailt
 
 ---
 
-### Grab any place on Earth
+### Visualise any place on Earth
 
 From within the app, you may easily grab and visualise open elevation models from anywhere in the world:
 
@@ -36,7 +36,7 @@ From within the app, you may easily grab and visualise open elevation models fro
   <img src="docs/images/get-data-to-3d.gif" width="800" alt="Picking a square on the map and turning it into a 3D diorama" />
 </p>
 
-Alternatively, drag and drop your own elevation model in any common raster format, even very high resolution lidar data.
+Alternatively, drag and drop your own elevation model in any common raster format, even very high resolution LiDAR-derived rasters.
 
 ### Add the detail your data is missing
 
@@ -251,7 +251,7 @@ eframe's window, graphics and platform layers). Nothing else is linked in.
 
 ## Inspiration
 
-This software would not have been possible without the open source R package, rayshader. I drew heavy inspiration from the UI and processes of other software that I have used regularly and in passing: Planetside Software's Terragen, BitetheByte's World Creator versions 2-4, ESRI's ArcGIS Pro, and Potree
+This software would not have been possible without the open source R package, rayshader. I drew heavy inspiration from the UI and processes of other software that I have used regularly: Planetside Software's Terragen, BitetheByte's World Creator versions 2-4, ESRI's ArcGIS Pro, and also Potree, which I have used in passing.
 
 ## AI use statement
 
