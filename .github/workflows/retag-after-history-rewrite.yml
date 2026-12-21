@@ -1,0 +1,66 @@
+# One-off: after README.md history was rewritten, move every release tag to its
+# rewritten commit and put the current README.md into each v1.28.x release zip.
+# Runs once when this file lands on main; remove this file afterwards.
+name: Retag after history rewrite
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/retag-after-history-rewrite.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  retag:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Move tags to rewritten commits
+        run: |
+          while read -r tag sha; do
+            [ -z "$tag" ] && continue
+            git merge-base --is-ancestor "$sha" origin/main || { echo "$sha not on main"; exit 1; }
+            git tag -f "$tag" "$sha"
+            git push -f origin "refs/tags/$tag"
+          done <<'TAGS'
+            1.1 b486f8f7d5a9cb9701abc2443b012c4ee733b877
+            1.2 4a97cdfe42189ca40607206df26c389fad1ef4b0
+            1.25 b5795cc44aad5d5b4d6f05cdd766ba5914253c6e
+            1.27 6c8f0edd913cf9100ae2779b46dbb1d6b81f2b27
+            1.275 c3a16fc9513376857efa404de6d07deeeac17842
+            terrain fbaf0188302a9c768796c57ba504ef4e6fc053a3
+            v1.28.1 e6ac05589fe02a2e015b911c62172e245ba650bd
+            v1.28.10 78ebc1024fb293c297578a0ee6e67c76bb447760
+            v1.28.11 dc81828228e9bda00caf0af8b631cddc4d50817f
+            v1.28.12 909200f4feb533b781d9e58fa36c94fa45b2a061
+            v1.28.13 c141dd0ed4e1a7a281184d1f70f2575d39b89370
+            v1.28.14 52f869c1f4bda4238a9889aca4af3c76c1008a4d
+            v1.28.15 5ecb72318f96088cfba04214f757ea1662bcc5ed
+            v1.28.16 7bebbc5a7e5e8f42efba80f19ff3a65ba8b9f894
+            v1.28.17 d3c69657022604db4dc332309f226e06013abb94
+            v1.28.18 d7223d2b9b9b9bd6439d7c7785aaedf688ccb4cc
+            v1.28.19 d2f411ecb4f52b0e9d0b9ebaeebe72afbf9b9571
+            v1.28.2 88c2730a6126aee4107b5be9c0ae6b2bed552f26
+            v1.28.3 8e95a7db7096ceeae114a865cba1a8d9c6a6d85a
+            v1.28.4 67922836a7c27ec6a531d090a8edc62698136514
+            v1.28.5 609b4f4d3b184f328474e038fa96cd02a8135d6c
+            v1.28.6 a48e41fa39b23a4362c7615dbb8cef2d1d82e829
+            v1.28.7 6dcef81ba2529da3b93e3c8566d8ea5f5709e9ae
+            v1.28.8 175d6a981217b6629f1b3ba5e33a61fe090b8c0b
+            v1.28.9 5f1ae8c501e4ef0f4aa2c1607774faf8ca8ac4e7
+          TAGS
+      - name: Put the current README into v1.28.x release zips
+        run: |
+          for tag in $(gh release list --limit 200 --json tagName --jq '.[].tagName' | grep '^v1\.28\.'); do
+            zip="SODcomplex-$tag-windows.zip"
+            rm -rf work && mkdir work
+            gh release download "$tag" --pattern "$zip" --dir work || { echo "no zip for $tag"; continue; }
+            (cd work && unzip -q "$zip" && rm "$zip" && cp ../README.md SODcomplex/README.md && zip -q -r -X "$zip" SODcomplex)
+            gh release upload "$tag" "work/$zip" --clobber
+            echo "updated $zip"
+          done
