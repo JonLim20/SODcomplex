@@ -116,6 +116,8 @@ pub struct JApp {
     unsaved_checked: Instant,
     /// the 3D view's camera can't be moved with the mouse (or the camera sliders)
     view_locked: bool,
+    /// when someone last tried to move the locked 3D view: a short "Scene locked!" note
+    locked_nudge: Option<Instant>,
     /// in the browser: "Delete kept files…" was pressed, waiting for yes or no
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     clear_kept_ask: bool,
@@ -397,6 +399,7 @@ impl JApp {
             unsaved_base: None,
             unsaved_checked: Instant::now(),
             view_locked: false,
+            locked_nudge: None,
             clear_kept_ask: false,
             hm_id: 1,
             next_id: 2,
@@ -3348,94 +3351,99 @@ impl JApp {
     }
 
     fn central(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.tab, Tab::View3D, RichText::new("  3D View  ").size(15.0));
-            ui.selectable_value(&mut self.tab, Tab::Map, RichText::new("  2D Map  ").size(15.0));
-            // Get data: a light green button, outlined while its view is open
-            let on = self.tab == Tab::Fetch;
-            let b = egui::Button::new(RichText::new("  Get data  ").size(15.0).color(Color32::from_rgb(15, 55, 20)))
-                .fill(if on { Color32::from_rgb(110, 200, 115) } else { fetch_ui::GET_GREEN })
-                .stroke(if on { egui::Stroke::new(1.5, Color32::from_rgb(30, 110, 40)) } else { egui::Stroke::NONE });
-            if ui.add(b).on_hover_text("Browse the earth and download 30 m elevation and satellite imagery for a square of it").clicked() {
-                self.tab = Tab::Fetch;
-            }
-            // Auto Generate Scene: a soft violet button, outlined while its view is open
-            let on = self.tab == Tab::AutoScene;
-            let b = egui::Button::new(RichText::new("  ✨ Auto Generate Scene  ").size(15.0).color(Color32::from_rgb(55, 30, 110)))
-                .fill(if on { Color32::from_rgb(178, 160, 235) } else { autoscene::AUTO_VIOLET })
-                .stroke(if on { egui::Stroke::new(1.5, Color32::from_rgb(90, 60, 170)) } else { egui::Stroke::NONE });
-            if ui
-                .add(b)
-                .on_hover_text("Let an AI chatbot of your choice (ChatGPT, Claude, Gemini, a local model...) build a scene for you: describe the look you want, give it the info packet, and paste its answer back to build the scene")
-                .clicked()
-            {
-                self.tab = Tab::AutoScene;
-            }
-            ui.separator();
-            let label = if self.live_paused { RichText::new("⏸ Paused").strong().color(Color32::from_rgb(200, 120, 0)) } else { RichText::new("⏸ Pause live view") };
-            if ui
-                .selectable_label(self.live_paused, label)
-                .on_hover_text("Stop the view from updating after every change; make your changes, then press Run to see them all at once. You can still turn and zoom the view.")
-                .clicked()
-            {
-                self.live_paused = !self.live_paused;
-                if !self.live_paused {
-                    self.update_once = true;
+        ui.horizontal(|ui| {
+            // Auto Generate Scene sits at the far right of the toolbar; the rest fills (and wraps in) the space to its left
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Auto Generate Scene: a soft violet button, outlined while its view is open
+                let on = self.tab == Tab::AutoScene;
+                let b = egui::Button::new(RichText::new("  ✨ Auto Generate Scene  ").size(15.0).color(Color32::from_rgb(55, 30, 110)))
+                    .fill(if on { Color32::from_rgb(205, 192, 245) } else { autoscene::AUTO_VIOLET })
+                    .stroke(if on { egui::Stroke::new(1.5, Color32::from_rgb(90, 60, 170)) } else { egui::Stroke::NONE });
+                if ui
+                    .add(b)
+                    .on_hover_text("Let an AI chatbot of your choice (ChatGPT, Claude, Gemini, a local model...) build a scene for you: describe the look you want, give it the info packet, and paste its answer back to build the scene")
+                    .clicked()
+                {
+                    self.tab = Tab::AutoScene;
                 }
-            }
-            if self.live_paused && ui.button(RichText::new("▶ Run").strong()).on_hover_text("Update the view with every change made since pausing").clicked() {
-                self.update_once = true;
-            }
-            ui.separator();
-            if ui
-                .add_enabled(!self.view_locked, egui::Button::new("⟲ Reset view"))
-                .on_hover_text("Put the camera back to the start: facing north, looking down 30°, zoom 0.619, 50° perspective, centred on the model")
-                .on_disabled_hover_text("The view is locked. Untick Lock view first to reset it")
-                .clicked()
-            {
-                self.cam = Camera::default();
-                self.tab = Tab::View3D;
-            }
-            ui.checkbox(&mut self.view_locked, "Lock view").on_hover_text(
-                "Tick to keep the 3D view exactly where it is: dragging, scrolling and the camera sliders no longer move it, \
-                 and Reset view is greyed out. Handy while you change colours or settings, or before rendering, so a stray \
-                 click or scroll can't spoil a framing you like. Code (render_camera) can still move it. Untick to move the view again",
-            );
-            ui.separator();
-            if self.map_worker.busy() || self.cloud_worker.busy() {
-                ui.spinner();
-                let mut s = self.map_worker.stage_text();
-                if s.is_empty() {
-                    s = self.cloud_worker.stage_text();
-                }
-                ui.label(if s.is_empty() { "Working…".to_string() } else { format!("{s}…") });
-            } else {
-                // how to move the view (in the toolbar, so it never covers the readout at the
-                // bottom of the view); the timings are kept in its hover text
-                let hint = match self.tab {
-                    Tab::View3D if self.view_locked => "View locked: untick Lock view to move it",
-                    Tab::View3D => "Drag to turn · Scroll to zoom · Right-drag for perspective · Ctrl + right-drag to move",
-                    Tab::Map => "Point at the map for the elevation there",
-                    Tab::Fetch => "Click to place the square · Drag to move · Scroll to zoom",
-                    Tab::AutoScene => "Fill in the form · Make the info packet · Paste the LLM's answer",
-                };
-                ui.small(hint).on_hover_text(format!("Map {} ms · 3D frame {} ms", self.map_ms, self.render_ms));
-            }
-            // an export running in the background (renders, films)
-            let st = crate::threads::PLock::plock(&*self.export_status).clone();
-            if !st.is_empty() {
-                ui.separator();
-                ui.spinner();
-                ui.label(RichText::new(st).color(Color32::from_rgb(120, 200, 255)));
-            }
-            if self.custom_tex.is_some() || self.map_override.is_some() {
-                ui.label(RichText::new("Showing the result of your code").color(Color32::from_rgb(255, 210, 120)));
-            }
-            if let Some((t, at)) = &self.toast {
-                if at.elapsed().as_secs() < 6 {
-                    ui.label(RichText::new(t).color(Color32::from_rgb(255, 140, 120)));
-                }
-            }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    ui.selectable_value(&mut self.tab, Tab::View3D, RichText::new("  3D View  ").size(15.0));
+                    ui.selectable_value(&mut self.tab, Tab::Map, RichText::new("  2D Map  ").size(15.0));
+                    // Get data: a light green button, outlined while its view is open
+                    let on = self.tab == Tab::Fetch;
+                    let b = egui::Button::new(RichText::new("  Get data  ").size(15.0).color(Color32::from_rgb(15, 55, 20)))
+                        .fill(if on { Color32::from_rgb(110, 200, 115) } else { fetch_ui::GET_GREEN })
+                        .stroke(if on { egui::Stroke::new(1.5, Color32::from_rgb(30, 110, 40)) } else { egui::Stroke::NONE });
+                    if ui.add(b).on_hover_text("Browse the earth and download 30 m elevation and satellite imagery for a square of it").clicked() {
+                        self.tab = Tab::Fetch;
+                    }
+                    ui.separator();
+                    let label = if self.live_paused { RichText::new("⏸ Paused").strong().color(Color32::from_rgb(200, 120, 0)) } else { RichText::new("⏸ Pause live view") };
+                    if ui
+                        .selectable_label(self.live_paused, label)
+                        .on_hover_text("Stop the view from updating after every change; make your changes, then press Run to see them all at once. You can still turn and zoom the view.")
+                        .clicked()
+                    {
+                        self.live_paused = !self.live_paused;
+                        if !self.live_paused {
+                            self.update_once = true;
+                        }
+                    }
+                    if self.live_paused && ui.button(RichText::new("▶ Run").strong()).on_hover_text("Update the view with every change made since pausing").clicked() {
+                        self.update_once = true;
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(!self.view_locked, egui::Button::new("⟲ Reset view"))
+                        .on_hover_text("Put the camera back to the start: facing north, looking down 30°, zoom 0.619, 50° perspective, centred on the model")
+                        .on_disabled_hover_text("The view is locked. Untick Lock view first to reset it")
+                        .clicked()
+                    {
+                        self.cam = Camera::default();
+                        self.tab = Tab::View3D;
+                    }
+                    ui.checkbox(&mut self.view_locked, "Lock view").on_hover_text(
+                        "Tick to keep the 3D view exactly where it is: dragging, scrolling and the camera sliders no longer move it, \
+                         and Reset view is greyed out. Handy while you change colours or settings, or before rendering, so a stray \
+                         click or scroll can't spoil a framing you like. Code (render_camera) can still move it. Untick to move the view again",
+                    );
+                    ui.separator();
+                    if self.map_worker.busy() || self.cloud_worker.busy() {
+                        ui.spinner();
+                        let mut s = self.map_worker.stage_text();
+                        if s.is_empty() {
+                            s = self.cloud_worker.stage_text();
+                        }
+                        ui.label(if s.is_empty() { "Working…".to_string() } else { format!("{s}…") });
+                    } else {
+                        // how to move the view (in the toolbar, so it never covers the readout at the
+                        // bottom of the view); the timings are kept in its hover text
+                        let hint = match self.tab {
+                            Tab::View3D if self.view_locked => "View locked: untick Lock view to move it",
+                            Tab::View3D => "Drag to turn · Scroll to zoom · Right-drag for perspective · Ctrl + right-drag to move",
+                            Tab::Map => "Point at the map for the elevation there",
+                            Tab::Fetch => "Click to place the square · Drag to move · Scroll to zoom",
+                            Tab::AutoScene => "Fill in the form · Make the info packet · Paste the LLM's answer",
+                        };
+                        ui.small(hint).on_hover_text(format!("Map {} ms · 3D frame {} ms", self.map_ms, self.render_ms));
+                    }
+                    // an export running in the background (renders, films)
+                    let st = crate::threads::PLock::plock(&*self.export_status).clone();
+                    if !st.is_empty() {
+                        ui.separator();
+                        ui.spinner();
+                        ui.label(RichText::new(st).color(Color32::from_rgb(120, 200, 255)));
+                    }
+                    if self.custom_tex.is_some() || self.map_override.is_some() {
+                        ui.label(RichText::new("Showing the result of your code").color(Color32::from_rgb(255, 210, 120)));
+                    }
+                    if let Some((t, at)) = &self.toast {
+                        if at.elapsed().as_secs() < 6 {
+                            ui.label(RichText::new(t).color(Color32::from_rgb(255, 140, 120)));
+                        }
+                    }
+                });
+            });
         });
         ui.separator();
         match self.tab {
@@ -3594,6 +3602,13 @@ impl JApp {
             }
         }
         self.dragging = resp.dragged() && !self.view_locked;
+        // trying to turn or zoom a locked view: show a short "Scene locked!" note
+        if self.view_locked && self.obj_drag.is_none() {
+            let scrolled = resp.hovered() && ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.raw_scroll_delta.y != 0.0);
+            if resp.drag_started() || resp.dragged() || scrolled {
+                self.locked_nudge = Some(Instant::now());
+            }
+        }
         if resp.hovered() && !self.view_locked {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
@@ -3675,13 +3690,35 @@ impl JApp {
         } else {
             format!("θ {:.0}°  φ {:.0}°  zoom {:.2}  fov {:.0}°  moved {:.0}, {:.0}", self.cam.theta, self.cam.phi, self.cam.zoom, self.cam.fov, self.cam.pan[0], self.cam.pan[1])
         };
-        painter.text(
+        let cam_rect = painter.text(
             rect.right_bottom() + Vec2::new(-10.0, -10.0),
             egui::Align2::RIGHT_BOTTOM,
             if hover.is_empty() { cam_text } else { format!("{hover}    {cam_text}") },
             egui::FontId::monospace(12.0),
             hint_col,
         );
+        // "Scene locked!" beside the camera readout for a moment after trying to move a locked view
+        if let Some(at) = self.locked_nudge {
+            let t = at.elapsed().as_secs_f32();
+            if !self.view_locked || t > 2.0 {
+                self.locked_nudge = None;
+            } else {
+                // stays for 1.4 s, then fades out over 0.6 s
+                let a = if t < 1.4 { 1.0 } else { 1.0 - (t - 1.4) / 0.6 };
+                let col = Color32::from_rgba_unmultiplied(235, 150, 60, (a * 210.0) as u8);
+                let r = painter.text(
+                    egui::pos2(cam_rect.left() - 14.0, cam_rect.bottom()),
+                    egui::Align2::RIGHT_BOTTOM,
+                    "Scene locked!",
+                    egui::FontId::proportional(12.0),
+                    col,
+                );
+                ui.interact(r, ui.id().with("scene_locked_note"), egui::Sense::hover()).on_hover_text(
+                    "The 3D view is locked, so dragging and scrolling don't move it. Untick Lock view at the top to move it again",
+                );
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     /// What the mouse is over: the elevation, the cell, and where on the earth when known.
@@ -3769,6 +3806,11 @@ impl eframe::App for JApp {
             if let Some(p) = self.point_test.take() {
                 self.point_test(p);
             }
+        }
+        // (for checking the "Scene locked!" note in automatic screenshots: JT_LOCKED=1)
+        if self.shot.is_some() && std::env::var("JT_LOCKED").is_ok() && !self.view_locked {
+            self.view_locked = true;
+            self.locked_nudge = Some(Instant::now() + std::time::Duration::from_secs(30));
         }
         // (for checking the Get data view in automatic screenshots: JT_TAB=fetch, once the
         // start-up project has run; JT_FETCH_AT="lat,lon" places the square)
