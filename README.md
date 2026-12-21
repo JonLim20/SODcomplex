@@ -99,7 +99,9 @@ written.
 
 ## Data and services: what you can use, and how to credit it
 
-Everything SODcomplex downloads for you is free to use, **as long as you credit it**. Everything except the default satellite imagery may also be used **commercially**. You don't need to look the credits up yourself: SODcomplex writes them for you. **Crediting SODcomplex itself is not necessary, but would be very welcome.**
+Everything SODcomplex downloads for you is free to use, **as long as you credit it**. Everything except the default satellite imagery may also be used **commercially**. You don't need to look the credits up yourself, SODcomplex writes them for you. **Crediting SODcomplex itself is not necessary, but would be very welcome:**
+
+"Lim, J. (2026). _SODcomplex: Spatial Optical Diorama (Version 1.28)_ [Computer software]. https://github.com/JonLim20/SODcomplex"
 
 ### How to credit, in three steps
 
