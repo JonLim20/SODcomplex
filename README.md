@@ -136,7 +136,7 @@ These are used inside the app; you only need to credit them where noted.
 
 ## Best practices for use
 If using your own spatial data, ensure they all have the same CRS. It is highly recommended that you use a projected CRS in meters. 
-Everything Get data downloads is in WGS 84 / UTM, using the UTM zone of the square's centre point. Northern-hemisphere areas use EPSG:326xx and southern ones use EPSG:327xx, where xx is the zone. 
+Everything the "Get data" tab downloads is in WGS 84 / UTM, using the UTM zone of the square's centre point. Northern-hemisphere areas use EPSG:326xx and southern ones use EPSG:327xx, where xx is the zone. 
 The elevation and imagery GeoTIFFs share that CRS and line up exactly. Elevation is at 30 m and imagery is usually at 10 m. The EPSG code also appears in each file name and in the attribution text file saved with it. The web map tiles it downloads from are in Web Mercator, but SODcomplex reprojects them before saving.
 
 ---
