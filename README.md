@@ -46,7 +46,7 @@ Low resolution elevation model? No problem! Zoom in to the scale that you want, 
   <img src="docs/images/terrain-details.gif" width="800" alt="A low resolution landscape before and after procedural terrain details" />
 </p>
 
-### Colour it, light it, bring it to life
+### Colour it, light it, bring landscapes to life
 
 Terraform and move the heavens as you see fit. Control sun direction and elevation, and add life to your landscapes with procedurally generated colours and textures, 3D clouds, and also realistic reflective water. Terrain can also be coloured with satellite imagery from within the app, or with your own rasters (Just make sure they match the CRS of your elevation model!):
 
