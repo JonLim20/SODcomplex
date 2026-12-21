@@ -6,7 +6,7 @@
 
 #### An open-source tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
 
-By **Dr. Jonathan S. Lim** (University of Cambridge) · [jl2695@cam.ac.uk](mailto:jl2695@cam.ac.uk)
+By [**<ins>Dr. Jonathan S. Lim</ins>**](https://www.arch.cam.ac.uk/staff/dr-jonathan-s-lim) (University of Cambridge) · [jl2695@cam.ac.uk](mailto:jl2695@cam.ac.uk)
 
 <br />
 
