@@ -11,7 +11,7 @@ use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
 
 /// The soft violet of the Auto Generate Scene button.
-pub const AUTO_VIOLET: Color32 = Color32::from_rgb(230, 223, 252);
+pub const AUTO_VIOLET: Color32 = Color32::from_rgb(241, 236, 254);
 const AUTO_INK: Color32 = Color32::from_rgb(55, 30, 110);
 
 const STYLES: &[&str] = &[
