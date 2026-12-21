@@ -4,7 +4,7 @@
 
 # SODcomplex
 
-#### A tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
+#### An open-source tool for making easy Spatial Optical Dioramas (SOD) for any place on this beautiful blue marble 🌍 that we call home
 
 By **Dr. Jonathan S. Lim** (University of Cambridge) · [jl2695@cam.ac.uk](mailto:jl2695@cam.ac.uk)
 
@@ -99,7 +99,7 @@ written.
 
 ## Data and services: what you can use, and how to credit it
 
-**In short:** everything SODcomplex downloads for you is free to use, **as long as you credit it**. Everything except the default satellite imagery may also be used **commercially**. You don't need to look the credits up yourself: SODcomplex writes them for you.
+Everything SODcomplex downloads for you is free to use, **as long as you credit it**. Everything except the default satellite imagery may also be used **commercially**. You don't need to look the credits up yourself: SODcomplex writes them for you. **Crediting SODcomplex itself is not necessary, but would be very welcome.**
 
 ### How to credit, in three steps
 
