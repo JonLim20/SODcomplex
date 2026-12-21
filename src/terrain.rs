@@ -504,6 +504,24 @@ pub const PRESETS: &[(&str, &str, &str)] = &[
     ("suungaaciq", "Suungaaciq, Alaska", include_str!("../assets/presets/suungaaciq.R")),
 ];
 
+/// A few lines of verse shown under a sample's description in the panel (two different poems,
+/// one per place): the lines, who wrote them (if credited) and a tooltip about them.
+pub fn sample_flavour(kind: &str) -> Option<(&'static str, Option<&'static str>, &'static str)> {
+    match kind {
+        "tasikkenyir" => Some((
+            "They drowned a forest here\nGhosts of kith and kin\nTwirling rapturously\njust beyond the slavering mist",
+            None,
+            "Tasik Kenyir is a man-made lake: the rainforest valleys here were flooded when the Kenyir Dam was built in the 1980s, and the old hilltops are now its islands.",
+        )),
+        "benmacdhui" => Some((
+            "O, chì, chì mi na mòrbheanna;\nO, chì, chì mi na còrrbheanna;\nO, chì, chì mi na coireachan,\nChì mi na sgorran fo cheò.",
+            Some("John Cameron, 1856"),
+            "From the Scottish Gaelic song \"Chì mi na mòrbheanna\" (The Mist-Covered Mountains), by John Cameron, 1856. Roughly: O, I see, I see the great mountains; O, I see, I see the lofty mountains; O, I see, I see the corries; I see the peaks under the mist.",
+        )),
+        _ => None,
+    }
+}
+
 /// A sample's description for the panel.
 pub fn sample_info(kind: &str) -> String {
     let place = match kind {

@@ -2350,6 +2350,16 @@ impl JApp {
             ui.label(RichText::new(&self.data_name).color(Color32::from_rgb(220, 220, 160)));
             ui.small(format!("{} x {} cells, elevation {:.0} to {:.0}", self.hm.w, self.hm.h, lo, hi));
             ui.small(&self.data_info);
+            if let Some((verse, by, tip)) = self.data_sample.as_ref().filter(|_| self.is_sample).and_then(|(k, ..)| crate::terrain::sample_flavour(k)) {
+                ui.add_space(4.0);
+                let r = ui.label(RichText::new(verse).italics());
+                let r = match by {
+                    Some(by) => r | ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| ui.small(format!("-{by}"))).inner,
+                    None => r,
+                };
+                r.on_hover_text(tip);
+                ui.add_space(4.0);
+            }
             match &self.geo {
                 Some(g) => ui.small(format!("On the map: {}", g.crs.name())).on_hover_text(format!("Vector layers line up with this data by its map position: {}", g.describe())),
                 None => ui.small("No map position (vector layers are stretched to fit)").on_hover_text("Only GeoTIFF and .asc files say where they are on the earth"),
