@@ -63,7 +63,7 @@ Terraform and move the heavens as you see fit. Control sun direction and elevati
 <p align="center">
   <img src="docs/images/diagram-map.jpg" width="800" alt="A 3D diagram with a scale bar, north arrow, labels and a key" />
   <br />
-  <em>Generate beautiful diagrams and maps</em>
+  <em>Generate beautiful diagrams and maps with ray-traced lighting</em>
 </p>
 
 ---
