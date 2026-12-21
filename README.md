@@ -74,8 +74,8 @@ SODcomplex is a lightweight GIS for rapid real-world terrain modelling and
 for making compelling graphics and animations. Originally conceived as a UI version of the excellent R package [rayshader](https://www.rayshader.com/) rebuilt in Rust, I have expanded it to have many additional useful features. It is a powerful science communication tool that anyone can use,
 especially students, educators, and researchers of all geographical information systems (GIS) skill levels. It's usable via your browser, and as standalone Windows program, a single executable with nothing to install. It is lightweight and only utilises the user's CPU, so is usable on most personal computers. It turns a raster elevation grid into:
 
-- a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour layers, contours, rasters, vector layers, a scale bar, a north arrow and a key;
-- a 3D diorama-- the terrain on a solid base, with water, clouds, points, floating labels, and 3D objects (single models and procedurally spread forests, rocks, etc);
+- a shaded 2D map, made with sun shading, cast shadows, ambient occlusion, water, colour layers, contours, rasters, vector layers, a scale bar, a north arrow and a key
+- a 3D diorama-- the terrain on a solid base, with water, clouds, points, floating labels, and 3D objects (single models and procedurally spread forests, rocks, etc)
 - manipulate the diorama with an easy-to-use interface, or as code within an in-app terminal
 - procedurally generate terrain details and colours, to make lower resolution elevation models look exactly how you want
 - allows for automatic terrain generation! Select a geographical area, and attach reference pictures if desired-- the app will generate a prompt for your LLM of choice to help process the scene for you
