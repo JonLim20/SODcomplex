@@ -384,7 +384,7 @@ impl JApp {
         } else {
             "AWS Terrain Tiles: open 30 m elevation for the whole earth (land and sea floor)."
         });
-        // in the browser: where the downloads go (a folder of the person's choosing, or downloads)
+        // in the browser: where the downloads go (a folder of the person's choosing, or the manual save location)
         #[cfg(target_arch = "wasm32")]
         crate::web::save_folder_ui(ui);
         ui.checkbox(&mut f.open_elevation, "Open it when it's saved").on_hover_text("Make it the elevation data in SODcomplex as soon as it is saved");
