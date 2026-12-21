@@ -256,9 +256,9 @@ eframe's window, graphics and platform layers). Nothing else is linked in.
 
 ---
 
-## Inspiration and Acknowledgements
+## Acknowledgements, and Inspiration
 
-This software would not have been possible without the open source R package, rayshader. I drew heavy inspiration from the UI and processes of other software that I have used regularly: Planetside Software's [Terragen](https://planetside.co.uk/), BitetheByte's [World Creator](https://www.bitethebytes.com/products/world-creator) versions 2-4, ESRI's [ArcGIS Pro](https://www.arcgis.com/index.html), and also [Potree](https://github.com/potree/potree), which I have used in passing. Deepest thanks to my brother Dr. Joseph Lim for helping me develop the web version, and assisting me with publishing this software on github.
+Deepest thanks to my brother Dr. Joseph Lim for helping me develop the web version, and assisting me with publishing this software on github. This software would not have been possible without the open source R package, rayshader. I drew heavy inspiration from the UI and processes of other software that I have used regularly: Planetside Software's [Terragen](https://planetside.co.uk/), BitetheByte's [World Creator](https://www.bitethebytes.com/products/world-creator) versions 2-4, ESRI's [ArcGIS Pro](https://www.arcgis.com/index.html), and also [Potree](https://github.com/potree/potree), which I have used in passing.
 
 ## AI use statement
 
