@@ -390,8 +390,8 @@ impl JApp {
             paint_stroke: false,
             paint_last: None,
             project_path: None,
-            // in the browser nothing is lost when the tab closes: autosave is on from the start
-            autosave: cfg!(target_arch = "wasm32"),
+            // autosave is off until the person ticks it (desktop and browser alike)
+            autosave: false,
             autosave_minutes: if cfg!(target_arch = "wasm32") { 1.0 } else { 2.0 },
             last_autosave: Instant::now(),
             last_saved_code: String::new(),
@@ -2074,7 +2074,7 @@ impl JApp {
                 }
                 let autosave_tip = if cfg!(target_arch = "wasm32") {
                     "Load the last autosave, kept in this browser (it survives closing or reloading the tab). \
-                     Autosave is on from the start in the browser; set how often at the top of the panel"
+                     Autosave is off at first: tick Autosave every at the top of the panel to turn it on and set how often"
                 } else {
                     "Load Documents\\SODcomplex\\autosave_sodcomplex.R (work saved automatically before it had a project file)"
                 };
