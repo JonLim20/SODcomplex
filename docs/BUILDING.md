@@ -171,7 +171,7 @@ What differs in the browser:
   page) go under `/uploads/`. Anything written under `/downloads/`, or to any path outside
   the four folders (`/uploads/`, `/downloads/`, `/local/`, `/tmp/`), such as
   `save_png(map, "map.png")` in code, is handed to the browser as a download. The autosave goes
-  under `/local/` (on by default in the browser, every minute). `dialog.rs` stands in for
+  under `/local/` (off by default; when ticked, every minute in the browser). `dialog.rs` stands in for
   `rfd`: save dialogs answer with a `/downloads/` path at once, and open dialogs show the
   browser's file chooser. Because the browser hands the file over later, the app collects it
   on a later frame (`take_picked`) and does what the button would have done, matched on the
