@@ -3357,7 +3357,7 @@ impl JApp {
                 // Auto Generate Scene: a soft violet button, outlined while its view is open
                 let on = self.tab == Tab::AutoScene;
                 let b = egui::Button::new(RichText::new("  ✨ Auto Generate Scene  ").size(15.0).color(Color32::from_rgb(55, 30, 110)))
-                    .fill(if on { Color32::from_rgb(205, 192, 245) } else { autoscene::AUTO_VIOLET })
+                    .fill(if on { Color32::from_rgb(222, 213, 250) } else { autoscene::AUTO_VIOLET })
                     .stroke(if on { egui::Stroke::new(1.5, Color32::from_rgb(90, 60, 170)) } else { egui::Stroke::NONE });
                 if ui
                     .add(b)
