@@ -682,7 +682,7 @@ mod tests {
         s.limits = crate::beta::Limits { min_alt: Some([mid, 0.0]), max_slope: Some([20.0, 0.0]), ..Default::default() };
         let high = s.place(&g, cell);
         assert!(!high.is_empty() && high.len() < all.len());
-        let slopes = crate::layers::Ground::of(&g, cell).slope;
+        let slopes = crate::layers::Ground::of(&g, cell).slope();
         for o in &high {
             let (x, y) = ((o.u * (g.w - 1) as f32).round() as usize, (o.v * (g.h - 1) as f32).round() as usize);
             assert!(g.get(x, y) >= mid - 1e-3, "a tree below the minimum altitude");

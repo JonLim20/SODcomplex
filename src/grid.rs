@@ -70,8 +70,9 @@ impl Grid {
     pub fn sample(&self, x: f32, y: f32) -> f32 {
         let x = x.clamp(0.0, (self.w - 1) as f32);
         let y = y.clamp(0.0, (self.h - 1) as f32);
-        let x0 = x.floor() as usize;
-        let y0 = y.floor() as usize;
+        // (never below 0 here, so cutting off the fraction rounds down)
+        let x0 = x as i32 as usize;
+        let y0 = y as i32 as usize;
         let x1 = (x0 + 1).min(self.w - 1);
         let y1 = (y0 + 1).min(self.h - 1);
         let fx = x - x0 as f32;

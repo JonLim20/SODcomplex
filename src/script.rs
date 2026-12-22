@@ -2,7 +2,7 @@
 //! `hm |> sphere_shade() |> add_shadow(ray_shade(hm, zscale = 50), 0.5) |> plot_3d(hm, zscale = 50)`
 //! run as typed. Scripts run on a worker thread and hand "effects" back to the window.
 
-use crate::clouds::{cloud_field, CloudParams};
+use crate::clouds::CloudParams;
 use crate::grid::{Grid, Img};
 use crate::render3d::{Camera, View3D};
 use crate::shade;
@@ -520,7 +520,7 @@ pub struct Interp<'a> {
     /// plot_3d(windowsize = ...): the size render_snapshot saves at, as rayshader's rgl window
     window: Option<(usize, usize)>,
     /// the area of the last colour layer worked out, for a child layer after it
-    prev_layer_mask: Option<Vec<f32>>,
+    prev_layer_mask: Option<Arc<Vec<f32>>>,
     /// the 2D map's recipe so far, and what made each shadow / water matrix (by its address)
     look: MapLook,
     made: HashMap<usize, Made>,
@@ -1422,7 +1422,7 @@ impl<'a> Interp<'a> {
                 // a child layer is limited to the layer before it (in this code's order)
                 let ground = crate::layers::Ground::of(&base, cell);
                 let prev = self.prev_layer_mask.take().filter(|p| p.len() == base.w * base.h);
-                let mask = crate::layers::mask(&l, &base, &ground, prev.as_deref());
+                let mask = crate::layers::mask(&l, &base, &ground, prev.as_deref().map(|p| &p[..]));
                 crate::layers::shape_one(&mut g, &l, &mask);
                 self.prev_layer_mask = Some(mask);
                 m(g)
@@ -1439,7 +1439,7 @@ impl<'a> Interp<'a> {
                     }
                     let ground = crate::layers::Ground::of(&hm, cell);
                     let prev = self.prev_layer_mask.take().filter(|p| p.len() == hm.w * hm.h);
-                    let mask = crate::layers::mask(&l, &hm, &ground, prev.as_deref());
+                    let mask = crate::layers::mask(&l, &hm, &ground, prev.as_deref().map(|p| &p[..]));
                     crate::layers::colour_one(&mut img, &l, &mask);
                     self.prev_layer_mask = Some(mask);
                     im(img)
@@ -2148,8 +2148,7 @@ impl<'a> Interp<'a> {
                 let zs = a.f("zscale", 1.0)?;
                 if name == "cloud_shade" {
                     let hm = a.matrix("heightmap")?;
-                    let f = cloud_field(hm.w, hm.h, &p, 320);
-                    let g = f.ground_shadow(&hm, &p, p.sun_altitude, zs);
+                    let g = crate::clouds::cloud_shade(&hm, &p, p.sun_altitude, zs);
                     let sun = p.sun_altitude;
                     return self.tagged(g, Made::Cloud(p, sun));
                 }

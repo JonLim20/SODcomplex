@@ -131,10 +131,65 @@ impl Perlin {
         };
         (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
     }
-    pub fn noise(&self, x: f32, y: f32, z: f32) -> f32 {
-        let xf = x.floor();
-        let yf = y.floor();
+    /// The noise at one height `z`, for reading it at many places: a good deal quicker, as
+    /// everything that depends on `z` alone is worked out once.
+    pub fn slice(&self, z: f32) -> NoiseSlice {
         let zf = z.floor();
+        let zi = (zf as i32 & 255) as usize;
+        let z = z - zf;
+        let w = Self::fade(z);
+        // each corner's gradient as (x part, y part, the rest)
+        let parts = |h: u8, z: f32| [Self::grad(h, 1.0, 0.0, 0.0), Self::grad(h, 0.0, 1.0, 0.0), Self::grad(h, 0.0, 0.0, z)];
+        let mut g = [[[0.0f32; 2]; 4]; 256];
+        for (v, g) in g.iter_mut().enumerate() {
+            // the corners below and above
+            let (a, b) = (parts(self.p[v + zi], z), parts(self.p[v + zi + 1], z - 1.0));
+            for i in 0..3 {
+                g[i] = [a[i], b[i]];
+            }
+        }
+        NoiseSlice { p: self.p, w, g }
+    }
+    /// `noise` along a line of places with the same `y` and `z`: exactly the same numbers, but
+    /// quicker, as neighbours in the same cell of the noise share its corners. `out` is as long
+    /// as `xs`.
+    pub fn line(&self, xs: impl Fn(usize) -> f32, y: f32, z: f32, out: &mut [f32]) {
+        let (yf, zf) = (floor(y), floor(z));
+        let (yi, zi) = ((yf as i32 & 255) as usize, (zf as i32 & 255) as usize);
+        let (y, z) = (y - yf, z - zf);
+        let (v, w) = (Self::fade(y), Self::fade(z));
+        let p = &self.p;
+        let lerp = |t: f32, a: f32, b: f32| a + t * (b - a);
+        // the 16 gradients towards the corners north and south, below and above, each as
+        // (x part, the rest)
+        let towards = |y: f32, z: f32| -> [[f32; 2]; 16] { std::array::from_fn(|h| [Self::grad(h as u8, 1.0, 0.0, 0.0), Self::grad(h as u8, 0.0, y, z)]) };
+        let ways = [towards(y, z), towards(y - 1.0, z), towards(y, z - 1.0), towards(y - 1.0, z - 1.0)];
+        let mut i = 0;
+        while i < out.len() {
+            let xf = floor(xs(i));
+            let xi = (xf as i32 & 255) as usize;
+            // west and east by turns
+            let (a, b) = (p[xi] as usize + yi, p[xi + 1] as usize + yi);
+            let c = [p[a] as usize + zi, p[b] as usize + zi, p[a + 1] as usize + zi, p[b + 1] as usize + zi];
+            let g: [[f32; 2]; 8] = std::array::from_fn(|k| ways[k / 2][(p[c[k % 4] + k / 4] & 15) as usize]);
+            // every following place in the same cell
+            let mut end = i + 1;
+            while end < out.len() && (0.0..1.0).contains(&(xs(end) - xf)) && floor(xs(end)) == xf {
+                end += 1;
+            }
+            for (k, o) in out[i..end].iter_mut().enumerate() {
+                let x = xs(i + k) - xf;
+                let u = Self::fade(x);
+                let e = |c: usize| lerp(u, g[c][0] * x + g[c][1], g[c + 1][0] * (x - 1.0) + g[c + 1][1]);
+                *o = lerp(w, lerp(v, e(0), e(2)), lerp(v, e(4), e(6)));
+            }
+            i = end;
+        }
+    }
+    pub fn noise(&self, x: f32, y: f32, z: f32) -> f32 {
+        let xf = floor(x);
+        let yf = floor(y);
+        let zf = floor(z);
         let xi = (xf as i32 & 255) as usize;
         let yi = (yf as i32 & 255) as usize;
         let zi = (zf as i32 & 255) as usize;
@@ -168,6 +223,51 @@ impl Perlin {
     }
 }
 
+/// Rounds down like `f32::floor`, for numbers within the range of an i32 (noise places). Without
+/// newer processor instructions `f32::floor` is a slow library call.
+#[inline(always)]
+fn floor(v: f32) -> f32 {
+    let t = v as i32 as f32;
+    if t > v {
+        t - 1.0
+    } else {
+        t
+    }
+}
+
+/// A Perlin noise at one height (see `Perlin::slice`): exactly the same numbers as `noise`.
+#[derive(Clone)]
+pub struct NoiseSlice {
+    p: [u8; 512],
+    /// how far the height lies between the corners below and above
+    w: f32,
+    /// the gradients of the corner below and the one above, by the place in the permutation
+    g: [[[f32; 2]; 4]; 256],
+}
+
+impl NoiseSlice {
+    #[inline]
+    pub fn noise(&self, x: f32, y: f32) -> f32 {
+        let xf = floor(x);
+        let yf = floor(y);
+        let xi = (xf as i32 & 255) as usize;
+        let yi = (yf as i32 & 255) as usize;
+        let x = x - xf;
+        let y = y - yf;
+        let u = Perlin::fade(x);
+        let v = Perlin::fade(y);
+        let a = self.p[xi] as usize + yi;
+        let b = self.p[xi + 1] as usize + yi;
+        let at = |i: usize, x: f32, y: f32| {
+            let g = &self.g[self.p[i] as usize];
+            [g[0][0] * x + g[1][0] * y + g[2][0], g[0][1] * x + g[1][1] * y + g[2][1]]
+        };
+        let lerp = |t: f32, a: [f32; 2], b: [f32; 2]| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        let [low, high] = lerp(v, lerp(u, at(a, x, y), at(b, x - 1.0, y)), lerp(u, at(a + 1, x, y - 1.0), at(b + 1, x - 1.0, y - 1.0)));
+        low + self.w * (high - low)
+    }
+}
+
 /// gen_fractal_perlin: base octave at frequency/2 plus `levels` octaves at frequency*i
 /// weighted 1/i, each with seed + i.
 pub struct Fractal {
@@ -179,6 +279,18 @@ impl Fractal {
     pub fn new(seed: u32, levels: usize, freq: f32) -> Self {
         let octaves = (0..=levels).map(|i| Perlin::new(seed.wrapping_add(i as u32))).collect();
         Fractal { octaves, freq }
+    }
+    /// `eval` along a line of places with the same `y` and `z` (`one` is room to work in).
+    fn line(&self, xs: &[f32], y: f32, z: f32, one: &mut [f32], out: &mut [f32]) {
+        let f0 = self.freq / 2.0;
+        self.octaves[0].line(|i| xs[i] * f0, y * f0, z * f0, out);
+        for (i, p) in self.octaves.iter().enumerate().skip(1) {
+            let f = self.freq * i as f32;
+            p.line(|k| xs[k] * f, y * f, z * f, one);
+            for (o, n) in out.iter_mut().zip(&*one) {
+                *o += n / i as f32;
+            }
+        }
     }
     pub fn eval(&self, x: f32, y: f32, z: f32) -> f32 {
         let f0 = self.freq / 2.0;
@@ -233,7 +345,17 @@ pub fn cloud_field(hm_w: usize, hm_h: usize, p: &CloudParams, max_side: usize) -
         .map(|l| {
             let mut g = Grid::new(cw, ch, 0.0);
             let yv = l as f32 / p.scale_z.max(1e-6) - p.time;
-            for cy in 0..ch {
+            // plain clouds: a whole line at once
+            let plain = streak <= 0.0 && warp <= 0.0;
+            if plain {
+                let xs: Vec<f32> = (0..cw).map(|cx| (cx as f32 * step - p.offset_x - drift_x) / p.scale_x.max(1e-6)).collect();
+                let mut one = vec![0.0f32; cw];
+                for (cy, row) in g.data.chunks_mut(cw).enumerate() {
+                    let z = (cy as f32 * step + p.offset_y - drift_y) / p.scale_y.max(1e-6);
+                    frac.line(&xs, yv, z, &mut one, row);
+                }
+            }
+            for cy in 0..if plain { 0 } else { ch } {
                 for cx in 0..cw {
                     let mut x = (cx as f32 * step - p.offset_x - drift_x) / p.scale_x.max(1e-6);
                     let mut z = (cy as f32 * step + p.offset_y - drift_y) / p.scale_y.max(1e-6);
@@ -445,9 +567,38 @@ pub fn fill_between(layers: Vec<(f32, Img)>) -> Vec<(f32, Img)> {
     out
 }
 
+/// The light the clouds leave on the ground (`cloud_field` at 320 cells, then its shadow), kept
+/// for the next time it is asked for.
+pub fn cloud_shade(hm: &Grid, p: &CloudParams, sun_altitude: f32, zscale: f32) -> Grid {
+    // the clouds' own light doesn't change their shadow
+    let shape = CloudParams { sun_altitude: 0.0, light_propagation: 0.0, silver_lining: 0.0, sky_light: 0.0, sky_tint: String::new(), ..p.clone() };
+    let key = format!("cloud shade {shape:?} {sun_altitude} {zscale} {}", crate::memo::grid_key(hm));
+    crate::memo::grid(key, hm.w, hm.h, || cloud_field(hm.w, hm.h, p, 320).ground_shadow(hm, p, sun_altitude, zscale))
+}
+
 #[cfg(test)]
 mod tests {
     use super::Perlin;
+    #[test]
+    fn a_slice_is_the_same_noise() {
+        for seed in 0..5 {
+            let p = Perlin::new(seed);
+            for z in [0.37f32, 0.0, -2.6, 300.8] {
+                let s = p.slice(z);
+                for i in 0..4000 {
+                    let (x, y) = (i as f32 * 0.173 - 300.0, i as f32 * -0.091 + 100.0);
+                    let (a, b) = (p.noise(x, y, z), s.noise(x, y));
+                    assert_eq!(a, b, "{x} {y} {z}");
+                }
+                for step in [0.013f32, 0.4, 1.7, -0.3] {
+                    let xs: Vec<f32> = (0..500).map(|i| i as f32 * step - 20.0).collect();
+                    let mut line = vec![0.0; 500];
+                    p.line(|i| xs[i], 3.3, z, &mut line);
+                    assert!(xs.iter().zip(&line).all(|(x, n)| *n == p.noise(*x, 3.3, z)), "step {step}, z {z}");
+                }
+            }
+        }
+    }
     #[test]
     fn continuous_across_cells() {
         let p = Perlin::new(3);

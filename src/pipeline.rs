@@ -1,7 +1,7 @@
 //! The 2D map recipe the side panel controls, its cached computation on a worker thread,
 //! and the equivalent script for the code box.
 
-use crate::clouds::{cloud_field, CloudParams};
+use crate::clouds::CloudParams;
 use crate::grid::{Grid, Img};
 use crate::render3d::{Camera, View3D};
 use crate::shade;
@@ -264,10 +264,7 @@ pub fn compute(hm: &Arc<Grid>, hm_id: u64, s: &MapSettings, cache: &mut Cache, s
     if s.cloud_shadows {
         stage("Casting cloud shadows");
         let key = format!("cloudshade {:?} {} {}", s.clouds, s.cloud_shadow_sun, s.zscale);
-        let sh = cache.grid(key, || {
-            let f = cloud_field(hm.w, hm.h, &s.clouds, 320);
-            f.ground_shadow(hm, &s.clouds, s.cloud_shadow_sun, s.zscale)
-        });
+        let sh = cache.grid(key, || crate::clouds::cloud_shade(hm, &s.clouds, s.cloud_shadow_sun, s.zscale));
         img = shade::add_shadow(&img, &sh, s.cloud_shadow_darken);
     }
     if s.contours {
