@@ -81,6 +81,15 @@ cargo test                       # the unit tests (about 20; around ten seconds)
 cargo test -- --ignored          # only the ignored ones: slow reports, online checks, generators
 ```
 
+To see how long the slow steps take (shadows, colour layers, the 3D view), and that a change to
+them leaves the pictures exactly as they were, keep the results from before the change and check
+the ones after it against them (see `src/speed.rs`):
+
+```text
+JT_SPEED_KEEP=/tmp/before  cargo test --release speed -- --ignored --nocapture    # before (the folder must exist)
+JT_SPEED_CHECK=/tmp/before cargo test --release speed -- --ignored --nocapture    # after
+```
+
 What the tests cover:
 
 - **script.rs**: every built-in preset runs without errors (`every_preset_runs_cleanly`); a

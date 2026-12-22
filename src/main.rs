@@ -17,6 +17,7 @@ mod pipeline;
 mod raster;
 mod hq;
 mod layers;
+mod memo;
 mod mp4;
 mod objects;
 mod render3d;
@@ -25,6 +26,8 @@ mod text;
 mod threads;
 mod script;
 mod shade;
+#[cfg(test)]
+mod speed;
 mod terrain;
 mod vector;
 mod vfs;

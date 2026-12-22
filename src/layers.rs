@@ -6,9 +6,10 @@
 //! depressions or rises; smoothing; colour functions with a colour contrast; child layers); the
 //! arithmetic here is SODcomplex's own.
 
-use crate::clouds::Perlin;
+use crate::clouds::{NoiseSlice, Perlin};
 use crate::grid::{lin3, parse_color, Grid, Img};
 use rayon::prelude::*;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColourLayer {
@@ -237,11 +238,52 @@ fn ramp(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Fractal noise in about -1..1, `octaves` from the feature scale down.
-fn fbm(p: &[Perlin], x: f32, y: f32, scale: f32, gain: f32) -> f32 {
-    let (mut sum, mut amp, mut norm, mut f) = (0.0f32, 1.0f32, 0.0f32, 1.0 / scale.max(1.0));
+/// A noise from each seed.
+fn noises(seeds: impl Iterator<Item = u32>) -> Vec<Perlin> {
+    seeds.map(Perlin::new).collect()
+}
+
+/// The height at which octave `k` of a fractal noise is read.
+fn octave_height(k: usize) -> f32 {
+    0.37 + k as f32 * 1.91
+}
+
+/// The octaves of a fractal noise (see `fbm`).
+fn octaves(p: &[Perlin]) -> Vec<NoiseSlice> {
+    p.iter().enumerate().map(|(k, p)| p.slice(octave_height(k))).collect()
+}
+
+/// `fbm` for a stretch of a row of cells, starting at cell `from` (the same numbers, quicker).
+/// `one` is room to work in, as long as `out`.
+fn fbm_line(p: &[Perlin], slices: &[NoiseSlice], from: usize, y: f32, scale: f32, gain: f32, one: &mut [f32], out: &mut [f32]) {
+    out.fill(0.0);
+    let (mut amp, mut norm, mut f) = (1.0f32, 0.0f32, 1.0 / scale.max(1.0));
     for (k, o) in p.iter().enumerate() {
-        sum += amp * o.noise(x * f, y * f, 0.37 + k as f32 * 1.91);
+        if f < 0.2 {
+            o.line(|i| (from + i) as f32 * f, y * f, octave_height(k), one);
+        } else {
+            // features only a few cells across: nothing for neighbours to share
+            for (i, n) in one.iter_mut().enumerate() {
+                *n = slices[k].noise((from + i) as f32 * f, y * f);
+            }
+        }
+        for (sum, n) in out.iter_mut().zip(&*one) {
+            *sum += amp * n;
+        }
+        norm += amp;
+        amp *= gain;
+        f *= 2.0;
+    }
+    for sum in out {
+        *sum = *sum / norm.max(1e-6) * 1.6;
+    }
+}
+
+/// Fractal noise in about -1..1, `octaves` from the feature scale down.
+fn fbm(p: &[NoiseSlice], x: f32, y: f32, scale: f32, gain: f32) -> f32 {
+    let (mut sum, mut amp, mut norm, mut f) = (0.0f32, 1.0f32, 0.0f32, 1.0 / scale.max(1.0));
+    for o in p {
+        sum += amp * o.noise(x * f, y * f);
         norm += amp;
         amp *= gain;
         f *= 2.0;
@@ -254,92 +296,141 @@ fn box_blur(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     if r == 0 {
         return v.to_vec();
     }
-    let pass = |src: &[f32], n: usize, stride: usize, count: usize, step: usize| -> Vec<f32> {
-        let mut out = vec![f32::NAN; src.len()];
-        for line in 0..count {
-            let base = line * step;
-            let mut pre = vec![(0.0f64, 0u32); n + 1];
-            for i in 0..n {
-                let z = src[base + i * stride];
-                let (s, c) = pre[i];
-                pre[i + 1] = if z.is_finite() { (s + z as f64, c + 1) } else { (s, c) };
+    // blur one line; `pre` holds the running sums and counts
+    let line = |src: &[f32], out: &mut [f32], pre: &mut Vec<(f64, u32)>| {
+        let n = src.len();
+        pre.clear();
+        let (mut s, mut c) = (0.0f64, 0u32);
+        pre.push((s, c));
+        for z in src {
+            if z.is_finite() {
+                s += *z as f64;
+                c += 1;
             }
-            for i in 0..n {
-                let (a, b) = (i.saturating_sub(r), (i + r).min(n - 1));
-                let (s, c) = (pre[b + 1].0 - pre[a].0, pre[b + 1].1 - pre[a].1);
-                if c > 0 && src[base + i * stride].is_finite() {
-                    out[base + i * stride] = (s / c as f64) as f32;
-                } else {
-                    out[base + i * stride] = src[base + i * stride];
-                }
-            }
+            pre.push((s, c));
         }
+        for i in 0..n {
+            let (a, b) = (i.saturating_sub(r), (i + r).min(n - 1));
+            let (s, c) = (pre[b + 1].0 - pre[a].0, pre[b + 1].1 - pre[a].1);
+            out[i] = if c > 0 && src[i].is_finite() { (s / c as f64) as f32 } else { src[i] };
+        }
+    };
+    // the columns as rows, blurred, and turned back
+    let turned = |src: &[f32], w: usize, h: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; src.len()];
+        out.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
+            for (y, o) in col.iter_mut().enumerate() {
+                *o = src[y * w + x];
+            }
+        });
         out
     };
-    let a = pass(v, w, 1, h, w);
-    pass(&a, h, w, w, 1)
+    let pass = |src: &[f32], n: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; src.len()];
+        out.par_chunks_mut(n).zip(src.par_chunks(n)).for_each_init(Vec::new, |pre, (o, s)| line(s, o, pre));
+        out
+    };
+    let rows = pass(v, w);
+    let cols = pass(&turned(&rows, w, h), h);
+    turned(&cols, h, w)
 }
 
-/// What the layers need to know about the ground: slope (degrees) and the compass direction
-/// each slope faces (degrees, 0 = north, 90 = east).
-pub struct Ground {
-    pub slope: Vec<f32>,
-    pub aspect: Vec<f32>,
+/// What the layers need to know about the ground: slope and the compass direction each slope
+/// faces, worked out when a layer asks for them.
+pub struct Ground<'a> {
+    hm: &'a Grid,
+    cell: f32,
+    /// the heights' fingerprint and the cell size, for finding kept results
+    key: String,
 }
 
-impl Ground {
-    pub fn of(hm: &Grid, cell: f32) -> Ground {
-        let (w, h) = (hm.w, hm.h);
-        let c = cell.abs().max(1e-6);
-        let rows: Vec<Vec<(f32, f32)>> = (0..h)
-            .into_par_iter()
-            .map(|y| {
-                (0..w)
-                    .map(|x| {
-                        let z = hm.get(x, y);
-                        if !z.is_finite() {
-                            return (0.0, 0.0);
-                        }
-                        let g = |xx: usize, yy: usize| {
-                            let v = hm.get(xx, yy);
-                            if v.is_finite() {
-                                v
-                            } else {
-                                z
-                            }
-                        };
-                        let (xl, xr) = (x.saturating_sub(1), (x + 1).min(w - 1));
-                        let (yu, yd) = (y.saturating_sub(1), (y + 1).min(h - 1));
-                        // rise per metre eastwards and southwards (rows run north to south)
-                        let ge = (g(xr, y) - g(xl, y)) / (c * (xr - xl).max(1) as f32);
-                        let gs = (g(x, yd) - g(x, yu)) / (c * (yd - yu).max(1) as f32);
-                        let slope = (ge * ge + gs * gs).sqrt().atan().to_degrees();
-                        // the slope faces downhill: east part -ge, north part +gs
-                        let aspect = (-ge).atan2(gs).to_degrees().rem_euclid(360.0);
-                        (slope, aspect)
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut slope = Vec::with_capacity(w * h);
-        let mut aspect = Vec::with_capacity(w * h);
-        for row in rows {
-            for (s, a) in row {
-                slope.push(s);
-                aspect.push(a);
-            }
+impl Ground<'_> {
+    pub fn of(hm: &Grid, cell: f32) -> Ground<'_> {
+        let cell = cell.abs().max(1e-6);
+        Ground { hm, cell, key: format!("{} {cell}", crate::memo::grid_key(hm)) }
+    }
+
+    /// The rise per metre eastwards and southwards (rows run north to south); none where the
+    /// height is missing.
+    #[inline]
+    fn rise(&self, x: usize, y: usize) -> Option<(f32, f32)> {
+        let (hm, c) = (self.hm, self.cell);
+        let z = hm.get(x, y);
+        if !z.is_finite() {
+            return None;
         }
-        Ground { slope, aspect }
+        let g = |xx: usize, yy: usize| {
+            let v = hm.get(xx, yy);
+            if v.is_finite() {
+                v
+            } else {
+                z
+            }
+        };
+        let (xl, xr) = (x.saturating_sub(1), (x + 1).min(hm.w - 1));
+        let (yu, yd) = (y.saturating_sub(1), (y + 1).min(hm.h - 1));
+        let ge = (g(xr, y) - g(xl, y)) / (c * (xr - xl).max(1) as f32);
+        let gs = (g(x, yd) - g(x, yu)) / (c * (yd - yu).max(1) as f32);
+        Some((ge, gs))
+    }
+
+    /// The slope of every cell (degrees).
+    pub fn slope(&self) -> Arc<Vec<f32>> {
+        crate::memo::values(format!("slope {}", self.key), || {
+            let mut out = vec![0.0f32; self.hm.w * self.hm.h];
+            out.par_chunks_mut(self.hm.w).enumerate().for_each(|(y, row)| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = self.rise(x, y).map_or(0.0, |(ge, gs)| (ge * ge + gs * gs).sqrt().atan().to_degrees());
+                }
+            });
+            out
+        })
+    }
+
+    /// The compass direction a cell's slope faces (degrees, 0 = north, 90 = east): downhill,
+    /// east part -ge, north part +gs.
+    #[inline]
+    fn aspect(&self, x: usize, y: usize) -> f32 {
+        self.rise(x, y).map_or(0.0, |(ge, gs)| (-ge).atan2(gs).to_degrees().rem_euclid(360.0))
     }
 }
 
 /// How much of one layer each cell gets (0..1), before its opacity. `below` is the mask of the
-/// layer under it, for a child layer.
-pub fn mask(l: &ColourLayer, hm: &Grid, ground: &Ground, below: Option<&[f32]>) -> Vec<f32> {
+/// layer under it, for a child layer. Kept for the next time the same layer is asked for on the
+/// same ground: raising the ground, colouring the map and the panel's own map all need it.
+pub fn mask(l: &ColourLayer, hm: &Grid, ground: &Ground, below: Option<&[f32]>) -> Arc<Vec<f32>> {
+    let d = ColourLayer::default();
+    // the settings that only colour or raise the layer don't change where it lies
+    let place = ColourLayer {
+        name: String::new(),
+        opacity: d.opacity,
+        color: String::new(),
+        color2: String::new(),
+        color_scale: d.color_scale,
+        color_contrast: d.color_contrast,
+        variation: d.variation,
+        displace: d.displace,
+        displace_roughness: d.displace_roughness,
+        displace_size: d.displace_size,
+        edge_shape: d.edge_shape,
+        edge_width: d.edge_width,
+        smooth_ground: d.smooth_ground,
+        smooth_size: d.smooth_size,
+        paint: None,
+        ..l.clone()
+    };
+    let paint = l.paint.as_ref().map(|p| (p.w, p.h, crate::memo::print_of(&p.data)));
+    let under = below.filter(|_| l.inside_below).map(crate::memo::print_of);
+    let key = format!("mask {place:?} {paint:?} {under:?} {}", ground.key);
+    crate::memo::values(key, || work_out_mask(l, hm, ground, below))
+}
+
+fn work_out_mask(l: &ColourLayer, hm: &Grid, ground: &Ground, below: Option<&[f32]>) -> Vec<f32> {
     let (w, h) = (hm.w, hm.h);
-    let octaves = ((l.feature_scale.max(1.0).log2() * (0.35 + 0.65 * l.roughness.clamp(0.0, 1.0))).ceil() as usize).clamp(1, 9);
-    let noise: Vec<Perlin> = (0..octaves as u32).map(|k| Perlin::new(l.seed.wrapping_mul(7919).wrapping_add(k * 131))).collect();
-    let warp_noise: Vec<Perlin> = (0..2u32).map(|k| Perlin::new(l.seed.wrapping_mul(3301).wrapping_add(71 + k * 17))).collect();
+    let count = ((l.feature_scale.max(1.0).log2() * (0.35 + 0.65 * l.roughness.clamp(0.0, 1.0))).ceil() as usize).clamp(1, 9);
+    let noise = noises((0..count as u32).map(|k| l.seed.wrapping_mul(7919).wrapping_add(k * 131)));
+    let slices = octaves(&noise);
+    let warp_noise = [0u32, 1].map(|k| Perlin::new(l.seed.wrapping_mul(3301).wrapping_add(71 + k * 17)));
     let gain = 0.35 + 0.3 * l.roughness.clamp(0.0, 1.0);
     let breakup = l.breakup.clamp(0.0, 1.0);
     let edge = (0.12 / l.contrast.max(0.05)).clamp(0.005, 0.5);
@@ -356,17 +447,19 @@ pub fn mask(l: &ColourLayer, hm: &Grid, ground: &Ground, below: Option<&[f32]>) 
     let lean = l.lean.clamp(0.0, 1.0);
     let warp = l.warp.clamp(0.0, 1.0) * l.feature_scale.max(1.0) * 0.6;
     let below = if l.inside_below { below } else { None };
-    (0..h)
-        .into_par_iter()
-        .flat_map_iter(|y| {
-            let (noise, warp_noise, relief) = (&noise, &warp_noise, &relief);
-            (0..w).map(move |x| {
+    let slope = (l.limit_min_slope || l.limit_max_slope || lean > 0.0).then(|| ground.slope());
+    let mut out = vec![0.0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each_init(
+        || (vec![0.0f32; w], vec![0.0f32; w], vec![0.0f32; w], vec![0.0f32; w]),
+        |(fx, fy, n, one), (y, row)| {
+            // how much of the layer the limits allow
+            for (x, o) in row.iter_mut().enumerate() {
                 let i = y * w + x;
                 let z = hm.get(x, y);
                 if !z.is_finite() {
-                    return 0.0;
+                    continue;
                 }
-                let s = ground.slope[i];
+                let s = slope.as_ref().map_or(0.0, |s| s[i]);
                 // the limits: each fades in over its fuzzy zone, inside the allowed band
                 let mut m = 1.0f32;
                 if l.limit_min_alt {
@@ -384,12 +477,12 @@ pub fn mask(l: &ColourLayer, hm: &Grid, ground: &Ground, below: Option<&[f32]>) 
                 // lean: slopes facing away from the chosen direction lose the layer; flat
                 // ground (under about 2-10°) has no facing, so it is left alone
                 if lean > 0.0 {
-                    let d = (ground.aspect[i] - l.lean_direction).to_radians();
+                    let d = (ground.aspect(x, y) - l.lean_direction).to_radians();
                     let facing = 0.5 + 0.5 * d.cos();
                     m *= 1.0 - lean * (1.0 - facing) * ramp(2.0, 10.0, s);
                 }
                 // hollows or rises
-                if let Some(rel) = relief {
+                if let Some(rel) = &relief {
                     let t = if favour > 0.0 { rel[i] } else { -rel[i] };
                     m *= 1.0 - favour.abs() * (1.0 - ramp(-1.0, 1.0, t));
                 }
@@ -399,46 +492,67 @@ pub fn mask(l: &ColourLayer, hm: &Grid, ground: &Ground, below: Option<&[f32]>) 
                 if let Some(b) = below {
                     m *= b.get(i).copied().unwrap_or(0.0);
                 }
-                let density = (m * l.coverage.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-                if breakup <= 0.0 || density <= 0.0 {
-                    return density;
+                *o = (m * l.coverage.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            }
+            if breakup <= 0.0 {
+                return;
+            }
+            // fractal breakup: the noise becomes a threshold spread evenly over 0..1, and a
+            // cell is covered where the density beats it, so fuzzy zones and partial
+            // coverage turn into patches with ragged edges; the warp swirls the pattern
+            let Some((a, b)) = span(row, |d| d > 0.0) else { return };
+            let (n, one) = (&mut n[a..b], &mut one[a..b]);
+            if warp > 0.0 {
+                let ws = l.feature_scale.max(1.0) * 1.5;
+                let (fx, fy) = (&mut fx[a..b], &mut fy[a..b]);
+                let y = y as f32;
+                warp_noise[0].line(|i| (a + i) as f32 / ws, y / ws, 0.5, one);
+                for (i, (fx, n)) in fx.iter_mut().zip(&*one).enumerate() {
+                    *fx = (a + i) as f32 + warp * n;
                 }
-                // fractal breakup: the noise becomes a threshold spread evenly over 0..1, and a
-                // cell is covered where the density beats it, so fuzzy zones and partial
-                // coverage turn into patches with ragged edges; the warp swirls the pattern
-                let (mut fx, mut fy) = (x as f32, y as f32);
-                if warp > 0.0 {
-                    let ws = l.feature_scale.max(1.0) * 1.5;
-                    fx += warp * warp_noise[0].noise(fx / ws, fy / ws, 0.5);
-                    fy += warp * warp_noise[1].noise(fx / ws, fy / ws, 1.5);
+                warp_noise[1].line(|i| fx[i] / ws, y / ws, 1.5, one);
+                for (fy, n) in fy.iter_mut().zip(&*one) {
+                    *fy = y + warp * n;
                 }
-                let mut n = fbm(noise, fx, fy, l.feature_scale, gain);
-                if l.invert_breakup {
-                    n = -n;
+                for (i, n) in n.iter_mut().enumerate().filter(|(i, _)| row[a + i] > 0.0) {
+                    *n = fbm(&slices, fx[i], fy[i], l.feature_scale, gain);
                 }
+            } else {
+                fbm_line(&noise, &slices, a, y as f32, l.feature_scale, gain, one, n);
+            }
+            for (o, n) in row[a..b].iter_mut().zip(&*n).filter(|(d, _)| **d > 0.0) {
+                let density = *o;
+                let n = if l.invert_breakup { -n } else { *n };
                 let u = 0.5 + 0.5 * (n * 2.2).tanh();
                 let patchy = ramp(u - edge, u + edge, density);
-                density + (patchy - density) * breakup
-            })
-        })
-        .collect()
+                *o = density + (patchy - density) * breakup;
+            }
+        },
+    );
+    out
+}
+
+/// From the first to just past the last cell of a row that counts.
+fn span(row: &[f32], counts: impl Fn(f32) -> bool) -> Option<(usize, usize)> {
+    let a = row.iter().position(|v| counts(*v))?;
+    Some((a, row.iter().rposition(|v| counts(*v))? + 1))
 }
 
 /// The masks of every enabled layer, bottom first (None for a layer that's off), each child
 /// layer limited to the layer under it.
-pub fn masks(layers: &[ColourLayer], hm: &Grid, cell: f32) -> Vec<Option<Vec<f32>>> {
+pub fn masks(layers: &[ColourLayer], hm: &Grid, cell: f32) -> Vec<Option<Arc<Vec<f32>>>> {
     if !layers.iter().any(|l| l.enabled && l.opacity > 0.0) {
         return vec![None; layers.len()];
     }
     let ground = Ground::of(hm, cell);
-    let mut out: Vec<Option<Vec<f32>>> = Vec::with_capacity(layers.len());
+    let mut out: Vec<Option<Arc<Vec<f32>>>> = Vec::with_capacity(layers.len());
     let mut below: Option<usize> = None;
     for (k, l) in layers.iter().enumerate() {
         if !(l.enabled && l.opacity > 0.0) {
             out.push(None);
             continue;
         }
-        let m = mask(l, hm, &ground, below.and_then(|b| out[b].as_deref()));
+        let m = mask(l, hm, &ground, below.and_then(|b| out[b].as_deref().map(|m| &m[..])));
         out.push(Some(m));
         below = Some(k);
     }
@@ -450,28 +564,37 @@ pub fn colour_one(img: &mut Img, l: &ColourLayer, mask: &[f32]) {
     let c1 = lin3(parse_color(&l.color).unwrap_or([0.5, 0.5, 0.5]));
     let c2 = parse_color(l.color2.trim()).map(lin3);
     let var = l.variation.clamp(0.0, 1.0);
-    let vn: Vec<Perlin> = (0..4u32).map(|k| Perlin::new(l.seed.wrapping_mul(104729).wrapping_add(977 + k))).collect();
-    let cn: Vec<Perlin> = (0..4u32).map(|k| Perlin::new(l.seed.wrapping_mul(15485863).wrapping_add(433 + k))).collect();
+    let vn = noises((0..4u32).map(|k| l.seed.wrapping_mul(104729).wrapping_add(977 + k)));
+    let cn = noises((0..4u32).map(|k| l.seed.wrapping_mul(15485863).wrapping_add(433 + k)));
+    let (vs, cs) = (octaves(&vn), octaves(&cn));
     let cedge = (0.3 / l.color_contrast.max(0.05)).clamp(0.01, 0.5);
     let op = l.opacity.clamp(0.0, 1.0);
     let w = img.w;
-    img.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, p) in row.iter_mut().enumerate() {
-            let a = mask.get(y * w + x).copied().unwrap_or(0.0) * op;
+    let room = || (vec![0.0f32; w], vec![0.0f32; w], vec![0.0f32; w]);
+    img.data.par_chunks_mut(w).zip(mask.par_chunks(w)).enumerate().for_each_init(room, |(mix, mottle, one), (y, (row, mask))| {
+        let Some((from, to)) = span(mask, |m| m * op > 0.0) else { return };
+        if c2.is_some() {
+            fbm_line(&cn, &cs, from, y as f32, l.color_scale.max(2.0), 0.5, &mut one[from..to], &mut mix[from..to]);
+        }
+        if var > 0.0 {
+            fbm_line(&vn, &vs, from, y as f32, (l.feature_scale * 0.5).max(2.0), 0.55, &mut one[from..to], &mut mottle[from..to]);
+        }
+        for (x, p) in row.iter_mut().enumerate().take(to).skip(from) {
+            let a = mask[x] * op;
             if a <= 0.0 {
                 continue;
             }
             // two colours mixed by large soft patches (the colour contrast sets how sharply)
             let c = match c2 {
                 Some(c2) => {
-                    let t = 0.5 + 0.5 * fbm(&cn, x as f32, y as f32, l.color_scale.max(2.0), 0.5);
+                    let t = 0.5 + 0.5 * mix[x];
                     let k = ramp(0.5 - cedge, 0.5 + cedge, t);
                     [c1[0] + (c2[0] - c1[0]) * k, c1[1] + (c2[1] - c1[1]) * k, c1[2] + (c2[2] - c1[2]) * k]
                 }
                 None => c1,
             };
             // mottled colour: a little lighter and darker in soft patches
-            let k = if var > 0.0 { 1.0 + var * 0.6 * fbm(&vn, x as f32, y as f32, (l.feature_scale * 0.5).max(2.0), 0.55) } else { 1.0 };
+            let k = if var > 0.0 { 1.0 + var * 0.6 * mottle[x] } else { 1.0 };
             for ch in 0..3 {
                 p[ch] = p[ch] * (1.0 - a) + (c[ch] * k).clamp(0.0, 1.0) * a;
             }
@@ -526,13 +649,13 @@ pub fn shape_one(target: &mut Grid, l: &ColourLayer, mask: &[f32]) {
     if l.displace == 0.0 {
         return;
     }
-    let bumps: Vec<Perlin> = (0..3u32).map(|k| Perlin::new(l.seed.wrapping_mul(6007).wrapping_add(4001 + k))).collect();
+    let bumps = octaves(&noises((0..3u32).map(|k| l.seed.wrapping_mul(6007).wrapping_add(4001 + k))));
     let r = l.displace_roughness.clamp(0.0, 1.0);
     let amount = l.displace * op;
     let size = l.displace_size.max(0.5);
     // raised where the colour visibly covers: faint fuzzy fringes (under 15 %) stay flat and the
     // raise reaches full height by about half cover, so the raised ground lines up with the patch
-    let cover: Vec<f32> = mask.iter().map(|m| ramp(0.15, 0.55, *m)).collect();
+    let cover: Vec<f32> = mask.par_iter().map(|m| ramp(0.15, 0.55, *m)).collect();
     // edge shape: from sharp walls (0) to a gradual bowl or rounded mound (1), by how far each
     // place lies inside the patch
     let edge_shape = l.edge_shape.clamp(0.0, 1.0);

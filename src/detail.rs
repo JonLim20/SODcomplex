@@ -191,6 +191,14 @@ pub fn apply_cell(g: &Grid, d: &TerrainDetail, cell: f32) -> Grid {
     if d.is_off() || g.w < 3 || g.h < 3 {
         return g.clone();
     }
+    // a project's code makes its terrain, then the window loads the same: kept for the second
+    let key = format!("terrain {d:?} {cell} {}", crate::memo::grid_key(g));
+    let k = if d.beta_active() { d.total_refine(g.w, g.h).max(1) } else { 1 };
+    crate::memo::grid(key, (g.w - 1) * k + 1, (g.h - 1) * k + 1, || work(g, d, cell))
+}
+
+/// The work of `apply_cell`.
+fn work(g: &Grid, d: &TerrainDetail, cell: f32) -> Grid {
     let mut g2 = if d.clean > 0.0 { clean(g, d.clean) } else { g.clone() };
     if !d.beta_active() {
         return g2;

@@ -9,7 +9,7 @@
 //! talus angle=38 passes=8 min_slope=15 min_slope_fuzzy=20"`: filters separated by `;`, each its
 //! name then `key=value` settings (its limits too) and `off` when it's switched off.
 
-use crate::clouds::Perlin;
+use crate::clouds::{NoiseSlice, Perlin};
 use crate::grid::Grid;
 use rayon::prelude::*;
 
@@ -429,27 +429,37 @@ fn box_pass(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
             })
         })
         .collect();
-    let cols: Vec<Vec<f32>> = (0..w)
+    // the columns, a band of neighbouring ones at a time (kinder to the memory than one by one)
+    const BAND: usize = 16;
+    let bands: Vec<Vec<f32>> = (0..w.div_ceil(BAND))
         .into_par_iter()
-        .map(|x| {
-            let mut pre = vec![0.0f64; h + 1];
+        .map(|b| {
+            let (x0, n) = (b * BAND, BAND.min(w - b * BAND));
+            let mut pre = vec![[0.0f64; BAND]; h + 1];
             for y in 0..h {
-                pre[y + 1] = pre[y] + rows[y * w + x] as f64;
+                let from = &rows[y * w + x0..y * w + x0 + n];
+                let mut sum = pre[y];
+                for (s, z) in sum.iter_mut().zip(from) {
+                    *s += *z as f64;
+                }
+                pre[y + 1] = sum;
             }
-            (0..h)
-                .map(|i| {
-                    let (a, b) = (i.saturating_sub(r), (i + r).min(h - 1));
-                    ((pre[b + 1] - pre[a]) / (b + 1 - a) as f64) as f32
-                })
-                .collect()
+            let mut out = Vec::with_capacity(n * h);
+            for i in 0..h {
+                let (a, b) = (i.saturating_sub(r), (i + r).min(h - 1));
+                let count = (b + 1 - a) as f64;
+                out.extend((0..n).map(|k| ((pre[b + 1][k] - pre[a][k]) / count) as f32));
+            }
+            out
         })
         .collect();
     let mut out = vec![0.0f32; w * h];
-    for (x, c) in cols.into_iter().enumerate() {
-        for (y, z) in c.into_iter().enumerate() {
-            out[y * w + x] = z;
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (to, band) in row.chunks_mut(BAND).zip(&bands) {
+            let n = to.len();
+            to.copy_from_slice(&band[y * n..(y + 1) * n]);
         }
-    }
+    });
     out
 }
 
@@ -475,10 +485,15 @@ fn slopes(v: &[f32], w: usize, h: usize, cell: f32) -> Vec<f32> {
         .collect()
 }
 
-fn fbm(n: &[Perlin], x: f32, y: f32, octaves: usize, gain: f32) -> f32 {
+/// The octaves of a fractal noise (see `fbm`), taking turns over the noises given.
+fn octaves(n: &[Perlin], count: usize) -> Vec<NoiseSlice> {
+    (0..count).map(|i| n[i % n.len()].slice(0.37 + i as f32 * 1.91)).collect()
+}
+
+fn fbm(octaves: &[NoiseSlice], x: f32, y: f32, gain: f32) -> f32 {
     let (mut v, mut amp, mut f, mut norm) = (0.0, 1.0, 1.0, 0.0);
-    for i in 0..octaves {
-        v += amp * n[i % n.len()].noise(x * f, y * f, 0.37 + i as f32 * 1.91);
+    for o in octaves {
+        v += amp * o.noise(x * f, y * f);
         norm += amp;
         amp *= gain;
         f *= 2.0;
@@ -502,18 +517,21 @@ fn sample(v: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
     a * (1.0 - fy) + b * fy
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Key(f32, u32);
-impl Eq for Key {}
-impl PartialOrd for Key {
-    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(o))
+/// A cell waiting in the flood, lowest first (then by its place), packed into one number that
+/// sorts the same way as (height, place): quicker to compare.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Key(std::cmp::Reverse<u64>);
+impl Key {
+    #[inline]
+    fn new(z: f32, i: u32) -> Key {
+        // as f32::total_cmp orders them, but as an unsigned number
+        let b = z.to_bits();
+        let b = if b >> 31 == 1 { !b } else { b | 1 << 31 };
+        Key(std::cmp::Reverse((b as u64) << 32 | i as u64))
     }
-}
-impl Ord for Key {
-    // lowest first in a max-heap
-    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        o.0.total_cmp(&self.0).then(o.1.cmp(&self.1))
+    #[inline]
+    fn place(self) -> u32 {
+        self.0 .0 as u32
     }
 }
 
@@ -530,12 +548,14 @@ fn drainage(v: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
             if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
                 let i = y * w + x;
                 done[i] = true;
-                heap.push(Key(filled[i], i as u32));
+                heap.push(Key::new(filled[i], i as u32));
             }
         }
     }
     const D8: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
-    while let Some(Key(z, i)) = heap.pop() {
+    while let Some(key) = heap.pop() {
+        let i = key.place();
+        let z = filled[i as usize];
         order.push(i);
         let (x, y) = ((i as usize % w) as i32, (i as usize / w) as i32);
         for (dx, dy) in D8 {
@@ -552,7 +572,7 @@ fn drainage(v: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
             if filled[j] <= z {
                 filled[j] = z + 1e-4;
             }
-            heap.push(Key(filled[j], j as u32));
+            heap.push(Key::new(filled[j], j as u32));
         }
     }
     // receivers: the steepest lower neighbour on the filled ground
@@ -598,7 +618,7 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
             let (filled, acc) = drainage(v, w, h);
             let sl = slopes(&filled, w, h, cell);
             // stream power: more water and steeper ground cut harder
-            let power: Vec<f32> = (0..n).map(|i| acc[i].sqrt() * sl[i].to_radians().tan().min(3.0)).collect();
+            let power: Vec<f32> = (0..n).into_par_iter().map(|i| acc[i].sqrt() * sl[i].to_radians().tan().min(3.0)).collect();
             let mut sorted: Vec<f32> = power.iter().copied().filter(|p| *p > 0.0).collect();
             let top = if sorted.is_empty() {
                 1.0
@@ -608,6 +628,7 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
             };
             let min_acc = (w.max(h) as f32 / 60.0).max(4.0);
             let cut: Vec<f32> = (0..n)
+                .into_par_iter()
                 .map(|i| if acc[i] < min_acc { 0.0 } else { (power[i] / top.max(1e-6)).clamp(0.0, 1.5).powf(0.7) })
                 .collect();
             // the cuts widened into valleys: a sharp V from a thin blur, opened up by a wider one
@@ -662,13 +683,13 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
         Kind::Terraces => {
             let steps = f.a.max(1.0);
             let sharp = 1.0 + 7.0 * f.b.clamp(0.0, 1.0);
-            let nz = noises(f.seed, 11, 2);
+            let nz = octaves(&noises(f.seed, 11, 2), 3);
             (0..n)
                 .into_par_iter()
                 .map(|i| {
                     let (x, y) = ((i % w) as f32, (i / w) as f32);
                     // the ledges wobble a little so they aren't contour lines
-                    let wob = 0.35 * fbm(&nz, x / 70.0, y / 70.0, 3, 0.5);
+                    let wob = 0.35 * fbm(&nz, x / 70.0, y / 70.0, 0.5);
                     let t = (v[i] - lo) / range * steps + wob;
                     let k = t.floor();
                     let fr = t - k;
@@ -679,7 +700,7 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
         }
         Kind::Ridges => {
             let size = f.a.max(2.0);
-            let nz = noises(f.seed, 23, 5);
+            let nz: Vec<NoiseSlice> = noises(f.seed, 23, 5).iter().enumerate().map(|(k, n)| n.slice(0.5 + k as f32)).collect();
             let around = blur(v, w, h, size * 0.25);
             (0..n)
                 .into_par_iter()
@@ -689,7 +710,7 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
                     let mut r = 0.0;
                     let (mut amp, mut fq, mut norm) = (1.0, 1.0 / size, 0.0);
                     for k in 0..4 {
-                        let s = 1.0 - nz[k].noise(x * fq, y * fq, 0.5 + k as f32).abs();
+                        let s = 1.0 - nz[k].noise(x * fq, y * fq).abs();
                         r += s * s * amp;
                         norm += amp;
                         amp *= 0.5;
@@ -707,12 +728,13 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
             let size = f.a.max(2.0);
             let d = f.b * size * 0.5;
             let nz = noises(f.seed, 37, 4);
+            let (nx, ny) = (octaves(&nz[..2], 3), octaves(&nz[2..], 3));
             (0..n)
                 .into_par_iter()
                 .map(|i| {
                     let (x, y) = ((i % w) as f32, (i / w) as f32);
-                    let ox = fbm(&nz[..2], x / size, y / size, 3, 0.5) * d * 2.0;
-                    let oy = fbm(&nz[2..], x / size + 17.3, y / size, 3, 0.5) * d * 2.0;
+                    let ox = fbm(&nx, x / size, y / size, 0.5) * d * 2.0;
+                    let oy = fbm(&ny, x / size + 17.3, y / size, 0.5) * d * 2.0;
                     sample(v, w, h, x + ox, y + oy)
                 })
                 .collect()
@@ -721,12 +743,12 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
             let size = f.a.max(0.5);
             let gain = 0.3 + 0.4 * f.b.clamp(0.0, 1.0);
             let amp = size * cell * 0.25;
-            let nz = noises(f.seed, 53, 5);
+            let nz = octaves(&noises(f.seed, 53, 5), 5);
             (0..n)
                 .into_par_iter()
                 .map(|i| {
                     let (x, y) = ((i % w) as f32, (i / w) as f32);
-                    v[i] + amp * fbm(&nz, x / size, y / size, 5, gain)
+                    v[i] + amp * fbm(&nz, x / size, y / size, gain)
                 })
                 .collect()
         }
@@ -737,6 +759,7 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
             let (ux, uy) = (-dir.sin(), dir.cos()); // downwind, in (east, south)
             let amp = lambda * cell * 0.07;
             let nz = noises(f.seed, 71, 3);
+            let (wind, sizes) = (octaves(&nz[..2], 3), octaves(&nz[2..], 2));
             let sl = slopes(v, w, h, cell);
             (0..n)
                 .into_par_iter()
@@ -745,8 +768,8 @@ fn run(f: &Filter, v: &[f32], w: usize, h: usize, cell: f32, lo: f32, range: f32
                     let along = x * ux + y * uy;
                     let across = -x * uy + y * ux;
                     // crests wander and break up
-                    let wander = fbm(&nz[..2], across / (lambda * 3.0), along / (lambda * 6.0), 3, 0.5) * lambda * 0.6;
-                    let size = 0.6 + 0.4 * fbm(&nz[2..], x / (lambda * 5.0), y / (lambda * 5.0), 2, 0.5);
+                    let wander = fbm(&wind, across / (lambda * 3.0), along / (lambda * 6.0), 0.5) * lambda * 0.6;
+                    let size = 0.6 + 0.4 * fbm(&sizes, x / (lambda * 5.0), y / (lambda * 5.0), 0.5);
                     let ph = ((along + wander) / lambda).rem_euclid(1.0);
                     // gentle windward slope up to the crest, then a steep slip face
                     let prof = if ph < 0.78 { ph / 0.78 } else { (1.0 - ph) / 0.22 };

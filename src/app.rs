@@ -1766,8 +1766,7 @@ impl JApp {
             let st = |s: &str| *crate::threads::PLock::plock(&*status) = s.to_string();
             if let Some((cp, sun_alt, darken, zs)) = cloud_job {
                 st("High quality: cloud shadows");
-                let f = crate::clouds::cloud_field(inp.hm.w, inp.hm.h, &cp, 320);
-                let g = f.ground_shadow(&inp.hm, &cp, sun_alt, zs);
+                let g = crate::clouds::cloud_shade(&inp.hm, &cp, sun_alt, zs);
                 inp.cloud_shadow = Some(g.map(|a| darken + a.clamp(0.0, 1.0) * (1.0 - darken)));
             }
             let (mut img, depth) = crate::hq::render_highquality(&inp, w, h, ss, &hq, &st);

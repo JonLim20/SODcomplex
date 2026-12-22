@@ -280,6 +280,11 @@ struct Line {
 }
 
 impl Scene {
+    /// Where every corner of the scene lies (for tests).
+    #[cfg(test)]
+    pub fn corners(&self) -> Vec<f32> {
+        self.verts.iter().flat_map(|v| [v.p[0], v.p[1], v.p[2], v.uv[0], v.uv[1]]).collect()
+    }
     /// The radius of the sphere the view fits (scene units = cells).
     pub fn radius(&self) -> f32 {
         self.radius

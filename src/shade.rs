@@ -299,9 +299,10 @@ pub fn lamb_shade(hm: &Grid, sunaltitude: f32, sunangle: f32, zscale: f32) -> Gr
         [v[0] / len, v[1] / len, 1.0 / len]
     };
     let mut g = Grid::new(w, h, 0.0);
-    let mut mx = f32::NEG_INFINITY;
-    for y in 0..h {
-        for x in 0..w {
+    // the brightest cell: the row maxima, then the highest of those
+    let row_max = |y: usize, row: &mut [f32]| -> f32 {
+        let mut mx = f32::NEG_INFINITY;
+        for (x, o) in row.iter_mut().enumerate() {
             let Some(c) = at(x, y) else { continue };
             let fwd = match (if x + 1 < w { at(x + 1, y) } else { Some(c) }, if y + 1 < h { at(x, y + 1) } else { Some(c) }) {
                 (Some(e), Some(s)) => Some(unit(e - c, s - c)),
@@ -317,14 +318,14 @@ pub fn lamb_shade(hm: &Grid, sunaltitude: f32, sunangle: f32, zscale: f32) -> Gr
                 (None, None) => [0.0, 0.0, 1.0],
             };
             let d = n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
-            g.set(x, y, d);
+            *o = d;
             mx = mx.max(d);
         }
-    }
+        mx
+    };
+    let mx = g.data.par_chunks_mut(w).enumerate().map(|(y, row)| row_max(y, row)).reduce(|| f32::NEG_INFINITY, f32::max);
     let mx = if mx > 0.0 { mx } else { 1.0 };
-    for v in g.data.iter_mut() {
-        *v = (*v / mx).max(0.0);
-    }
+    g.data.par_iter_mut().for_each(|v| *v = (*v / mx).max(0.0));
     g
 }
 
@@ -391,6 +392,287 @@ pub fn sun_anglebreaks(sunaltitude: f32, width: f32) -> Vec<f32> {
     (0..10).map(|i| lo + (hi - lo) * i as f32 / 9.0).collect()
 }
 
+/// Rays marched from the cells of a map towards the sun, one cell at a time.
+struct Rays<'a> {
+    /// the heights, without missing cells
+    land: &'a Grid,
+    /// the way to the sun, in cells east and south
+    dx: f32,
+    dy: f32,
+    zscale: f32,
+    /// the highest ground: a ray above it is clear
+    maxh: f32,
+    maxdist: f32,
+}
+
+impl Rays<'_> {
+    /// Whether the ground blocks the ray from a cell that climbs `t` per cell.
+    fn blocked(&self, x: usize, y: usize, t: f32) -> bool {
+        let (w, h) = (self.land.w as f32, self.land.h as f32);
+        let h0 = self.land.get(x, y);
+        let mut k = 1.0f32;
+        while k < self.maxdist {
+            let px = x as f32 + self.dx * k;
+            let py = y as f32 + self.dy * k;
+            // rayshader marches over a map padded by one copied edge cell (add_padding),
+            // so rays may run one cell past the edge; sample() clamps, which equals the copy
+            if px < -1.0 || py < -1.0 || px > w || py > h {
+                return false;
+            }
+            let rh = h0 + t * k * self.zscale;
+            if rh > self.maxh {
+                return false;
+            }
+            if rh < self.land.sample(px, py) {
+                return true;
+            }
+            k += 1.0;
+        }
+        false
+    }
+
+    /// The same for a whole fan of rays at once (`tans` climbing, none below the horizon): the
+    /// rays before the returned one are blocked, the others clear. One walk along the ground
+    /// follows the lowest ray that is still clear, and leaps over ground that lies wholly below
+    /// it. With three rays or more the lowest counts as blocked, as `shadow_search` never asks
+    /// about it.
+    #[inline]
+    fn blocked_below(&self, x: usize, y: usize, tans: &[f32], skips: &Skips) -> usize {
+        let n = tans.len();
+        let mut m = if n >= 3 { 1 } else { 0 };
+        let (w, h) = (self.land.w as f32, self.land.h as f32);
+        let (x0, y0) = (x as f32, y as f32);
+        let h0 = self.land.get(x, y);
+        let mut t = tans[m];
+        let mut k = 1.0f32;
+        while k < self.maxdist {
+            let px = x0 + self.dx * k;
+            let py = y0 + self.dy * k;
+            if px < -1.0 || py < -1.0 || px > w || py > h {
+                break;
+            }
+            let mut rh = h0 + t * k * self.zscale;
+            if rh > self.maxh {
+                break;
+            }
+            let leap = skips.leap(px, py, rh);
+            if leap > 0.0 {
+                k += leap;
+                continue;
+            }
+            let ground = self.land.sample(px, py);
+            while rh < ground {
+                m += 1;
+                if m == n {
+                    return n;
+                }
+                t = tans[m];
+                rh = h0 + t * k * self.zscale;
+            }
+            k += 1.0;
+        }
+        m
+    }
+}
+
+/// Room for `Rays::row_blocked_below` to work in, kept from row to row.
+#[derive(Default)]
+struct RowRoom {
+    /// how many altitudes are blocked, per cell (the answer)
+    blocked: Vec<u32>,
+    /// the climb of the lowest ray still clear, per cell (infinite once all are blocked)
+    climb: Vec<f32>,
+    /// whether the ground at this step blocks that ray (1 = yes)
+    hit: Vec<u32>,
+}
+
+impl Rays<'_> {
+    /// `blocked_below` for a whole row of cells, stepping them together: at each step the row
+    /// looks at one shifted row of ground, which the processor can do many cells at a time.
+    fn row_blocked_below(&self, y: usize, tans: &[f32], room: &mut RowRoom) {
+        let n = tans.len();
+        let first = if n >= 3 { 1 } else { 0 };
+        let (w, h) = (self.land.w, self.land.h);
+        let heights = &self.land.data[y * w..(y + 1) * w];
+        room.blocked.clear();
+        room.blocked.resize(w, first as u32);
+        room.climb.clear();
+        room.climb.resize(w, tans[first]);
+        room.hit.clear();
+        room.hit.resize(w, 0);
+        let mut k = 1.0f32;
+        while k < self.maxdist {
+            let (across, py) = (self.dx * k, y as f32 + self.dy * k);
+            if py < -1.0 || py > h as f32 {
+                break;
+            }
+            // the cells whose place (and its eastern neighbour) lies on the map
+            let shift = across.floor() as isize;
+            let lo = (-shift).clamp(0, w as isize) as usize;
+            let hi = (w as isize - 1 - shift).clamp(lo as isize, w as isize) as usize;
+            let yy = py.clamp(0.0, (h - 1) as f32);
+            let y0 = yy as usize;
+            let y1 = (y0 + 1).min(h - 1);
+            if lo < hi {
+                let at = (lo as isize + shift) as usize;
+                let ground = |yy: usize| &self.land.data[yy * w + at..yy * w + at + hi - lo + 1];
+                let step = RowStep { k, zscale: self.zscale, maxh: self.maxh, across, shift: shift as f32, first: lo, fy: yy - y0 as f32 };
+                step.run(ground(y0), ground(y1), &heights[lo..hi], &room.climb[lo..hi], &mut room.hit[lo..hi]);
+            }
+            let settle = |blocked: &mut u32, climb: &mut f32, height: f32, ground: f32| {
+                while height + *climb * k * self.zscale < ground {
+                    *blocked += 1;
+                    *climb = tans.get(*blocked as usize).copied().unwrap_or(f32::INFINITY);
+                }
+            };
+            for (c, hits) in room.hit[lo..hi].chunks(8).enumerate() {
+                if hits.iter().fold(0, |a, b| a | b) != 0 {
+                    for (j, _) in hits.iter().enumerate().filter(|(_, hit)| **hit != 0) {
+                        let x = lo + c * 8 + j;
+                        settle(&mut room.blocked[x], &mut room.climb[x], heights[x], self.land.sample(x as f32 + across, py));
+                    }
+                }
+            }
+            // the cells by the edge, one by one
+            for x in (0..lo).chain(hi..w) {
+                let px = x as f32 + across;
+                if px < -1.0 || px > w as f32 || heights[x] + room.climb[x] * k * self.zscale > self.maxh {
+                    continue;
+                }
+                settle(&mut room.blocked[x], &mut room.climb[x], heights[x], self.land.sample(px, py));
+            }
+            k += 1.0;
+        }
+    }
+}
+
+/// One step of `row_blocked_below`: what is the same for the whole row.
+struct RowStep {
+    k: f32,
+    zscale: f32,
+    maxh: f32,
+    /// how far the step reaches east, and the whole cells in it
+    across: f32,
+    shift: f32,
+    /// the first cell's place in the row
+    first: usize,
+    /// how far the step's row lies between two rows of ground
+    fy: f32,
+}
+
+impl RowStep {
+    /// Mark the cells whose ray lies below the ground, from the rows of ground north and south
+    /// of the step. (The same sums as `Grid::sample`, so the same answers.)
+    fn run(&self, north: &[f32], south: &[f32], heights: &[f32], climb: &[f32], hit: &mut [u32]) {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            /// The same, eight cells at a time.
+            #[target_feature(enable = "avx2")]
+            unsafe fn wide(s: &RowStep, north: &[f32], south: &[f32], heights: &[f32], climb: &[f32], hit: &mut [u32]) {
+                s.mark(north, south, heights, climb, hit)
+            }
+            // SAFETY: the processor has AVX2
+            return unsafe { wide(self, north, south, heights, climb, hit) };
+        }
+        self.mark(north, south, heights, climb, hit)
+    }
+
+    #[inline(always)]
+    fn mark(&self, north: &[f32], south: &[f32], heights: &[f32], climb: &[f32], hit: &mut [u32]) {
+        let n = hit.len();
+        let (heights, climb) = (&heights[..n], &climb[..n]);
+        let (a, b, c, d) = (&north[..n], &north[1..n + 1], &south[..n], &south[1..n + 1]);
+        let fy = self.fy;
+        for i in 0..n {
+            let x = (self.first + i) as i32 as f32;
+            let fx = (x + self.across) - (x + self.shift);
+            let ground = (a[i] * (1.0 - fx) + b[i] * fx) * (1.0 - fy) + (c[i] * (1.0 - fx) + d[i] * fx) * fy;
+            let ray = heights[i] + climb[i] * self.k * self.zscale;
+            hit[i] = ((ray < ground) & (ray <= self.maxh)) as u32;
+        }
+    }
+}
+
+/// The highest ground ahead of each part of a map, looking towards the sun, for leaping along
+/// rays: a ray above everything within the next few cells can't be blocked there.
+struct Skips {
+    w: usize,
+    h: usize,
+    /// for blocks of `1 << shift` cells: the highest ground in the block and as many cells
+    /// further on, shortest leap first
+    levels: Vec<(u32, usize, Vec<f32>)>,
+}
+
+impl Skips {
+    const SHIFTS: [u32; 3] = [2, 4, 6];
+
+    fn new(land: &Grid, dx: f32, dy: f32) -> Skips {
+        let (w, h) = (land.w, land.h);
+        // the highest ground in blocks of 4 x 4 cells
+        let s0 = Self::SHIFTS[0];
+        let b = 1usize << s0;
+        let (bw, bh) = (w.div_ceil(b), h.div_ceil(b));
+        let mut top = vec![f32::NEG_INFINITY; bw * bh];
+        top.par_chunks_mut(bw).enumerate().for_each(|(by, row)| {
+            for y in by * b..((by + 1) * b).min(h) {
+                for (x, v) in land.data[y * w..(y + 1) * w].iter().enumerate() {
+                    let r = &mut row[x >> s0];
+                    *r = r.max(*v);
+                }
+            }
+        });
+        // a little to spare, for rounding when heights are read between cells
+        let spare = top.iter().fold(0.0f32, |m, v| m.max(v.abs())) * 1e-6;
+        let levels = Self::SHIFTS
+            .iter()
+            .map(|&s| {
+                let size = 1isize << s;
+                let (lw, lh) = (w.div_ceil(size as usize), h.div_ceil(size as usize));
+                // the cells a block's rays can touch over the leap (with the neighbours read
+                // for heights between cells), as 4 x 4 blocks
+                let reach = |i: usize, d: f32, last: usize| {
+                    let on = d * size as f32;
+                    let lo = i as isize * size + on.min(0.0).floor() as isize - 1;
+                    let hi = (i as isize + 1) * size + on.max(0.0).ceil() as isize + 1;
+                    (lo.clamp(0, last as isize - 1) as usize >> s0, hi.clamp(0, last as isize - 1) as usize >> s0)
+                };
+                let mut v = vec![0.0f32; lw * lh];
+                v.par_chunks_mut(lw).enumerate().for_each(|(ly, row)| {
+                    let (y0, y1) = reach(ly, dy, h);
+                    for (lx, o) in row.iter_mut().enumerate() {
+                        let (x0, x1) = reach(lx, dx, w);
+                        let mut m = f32::NEG_INFINITY;
+                        for y in y0..=y1 {
+                            for t in &top[y * bw + x0..=y * bw + x1] {
+                                m = m.max(*t);
+                            }
+                        }
+                        *o = m + spare;
+                    }
+                });
+                (s, lw, v)
+            })
+            .collect();
+        Skips { w, h, levels }
+    }
+
+    /// How many steps a ray at this place and height can leap without meeting any ground
+    /// (0 = look at the ground here).
+    #[inline]
+    fn leap(&self, px: f32, py: f32, rh: f32) -> f32 {
+        let x = (px.max(0.0) as i32 as usize).min(self.w - 1);
+        let y = (py.max(0.0) as i32 as usize).min(self.h - 1);
+        let mut far = 0.0;
+        for (s, lw, v) in &self.levels {
+            if rh < v[(y >> s) * lw + (x >> s)] {
+                break;
+            }
+            far = (1u32 << s) as f32;
+        }
+        far
+    }
+}
+
 /// rayshader `ray_shade`: march from each cell toward the sun; the fraction of sun altitudes
 /// whose ray clears the terrain is the light value. Optionally multiplied by lamb_shade.
 pub fn ray_shade(
@@ -402,11 +684,18 @@ pub fn ray_shade(
     anglebreaks: Option<&[f32]>,
     maxsearch: Option<f32>,
 ) -> Grid {
-    let filled = hm.filled();
-    let mut angles: Vec<f32> = match anglebreaks {
+    // kept for the next time: the panel's map, a high-quality picture
+    let angles = match anglebreaks {
         Some(a) => a.to_vec(),
         None => sun_anglebreaks(sunaltitude, 0.533),
     };
+    let key = format!("ray shade {sunangle} {zscale} {lambert} {angles:?} {maxsearch:?} {}", crate::memo::grid_key(hm));
+    crate::memo::grid(key, hm.w, hm.h, || trace_shade(hm, sunangle, zscale, lambert, angles, maxsearch))
+}
+
+/// The work of `ray_shade`.
+fn trace_shade(hm: &Grid, sunangle: f32, zscale: f32, lambert: bool, mut angles: Vec<f32>, maxsearch: Option<f32>) -> Grid {
+    let filled = hm.filled();
     angles.sort_by(|a, b| a.partial_cmp(b).unwrap());
     if angles.iter().all(|&a| a <= 0.0) {
         return Grid::new(hm.w, hm.h, 0.0);
@@ -423,37 +712,36 @@ pub fn ray_shade(
     let az = sunangle.to_radians();
     let dx = az.sin();
     let dy = -az.cos();
-    let w = hm.w;
-    let hgt = hm.h;
-    let maxh = hi;
-    let mut out = Grid::new(w, hgt, 1.0);
-    out.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let h0 = filled.get(x, y);
-            let blocked = |t: f32| -> bool {
-                let mut k = 1.0f32;
-                while k < maxdist {
-                    let px = x as f32 + dx * k;
-                    let py = y as f32 + dy * k;
-                    // rayshader marches over a map padded by one copied edge cell (add_padding),
-                    // so rays may run one cell past the edge; sample() clamps, which equals the copy
-                    if px < -1.0 || py < -1.0 || px > w as f32 || py > hgt as f32 {
-                        return false;
-                    }
-                    let rh = h0 + t * k * zscale;
-                    if rh > maxh {
-                        return false;
-                    }
-                    if rh < filled.sample(px, py) {
-                        return true;
-                    }
-                    k += 1.0;
+    let mut out = Grid::new(hm.w, hm.h, 1.0);
+    let rays = Rays { land: &filled, dx, dy, zscale, maxh: hi, maxdist };
+    // the altitudes climb from the horizon at most to overhead (the usual case): a ray blocked at
+    // one altitude is blocked at every lower one, so a single walk finds them all
+    if tans[0] >= 0.0 && tans.windows(2).all(|t| t[0] <= t[1]) {
+        // the light for each number of blocked altitudes
+        let light: Vec<f32> = (0..=n).map(|m| shadow_search(n, &|i| i < m)).collect();
+        if maxdist <= 64.0 {
+            // a short search (ambient occlusion): a whole row of cells in step
+            out.data.par_chunks_mut(hm.w).enumerate().for_each_init(RowRoom::default, |room, (y, row)| {
+                rays.row_blocked_below(y, &tans, room);
+                for (o, m) in row.iter_mut().zip(&room.blocked) {
+                    *o = light[*m as usize];
                 }
-                false
-            };
-            row[x] = shadow_search(n, &|i| blocked(tans[i]));
+            });
+        } else {
+            let skips = Skips::new(&filled, dx, dy);
+            out.data.par_chunks_mut(hm.w).enumerate().for_each(|(y, row)| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = light[rays.blocked_below(x, y, &tans, &skips)];
+                }
+            });
         }
-    });
+    } else {
+        out.data.par_chunks_mut(hm.w).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                *o = shadow_search(n, &|i| rays.blocked(x, y, tans[i]));
+            }
+        });
+    }
     if lambert {
         let mean = angles.iter().sum::<f32>() / n as f32;
         let l = lamb_shade(hm, mean, sunangle, zscale);
@@ -477,15 +765,19 @@ pub fn ambient_anglebreaks() -> Vec<f32> {
 /// rayshader `ambient_shade`: average of ray_shade over `sunbreaks` directions with a sky of
 /// 17 altitudes and a short search distance.
 pub fn ambient_shade(hm: &Grid, sunbreaks: usize, maxsearch: f32, zscale: f32) -> Grid {
+    let key = format!("ambient shade {sunbreaks} {maxsearch} {zscale} {}", crate::memo::grid_key(hm));
+    crate::memo::grid(key, hm.w, hm.h, || trace_ambient(hm, sunbreaks, maxsearch, zscale))
+}
+
+/// The work of `ambient_shade`.
+fn trace_ambient(hm: &Grid, sunbreaks: usize, maxsearch: f32, zscale: f32) -> Grid {
     let sunbreaks = sunbreaks.max(3);
     let angles = ambient_anglebreaks();
     let mut acc = Grid::new(hm.w, hm.h, 0.0);
     for i in 0..sunbreaks {
         let az = 360.0 * i as f32 / sunbreaks as f32;
-        let r = ray_shade(hm, 45.0, az, zscale, false, Some(&angles), Some(maxsearch));
-        for (a, v) in acc.data.iter_mut().zip(r.data.iter()) {
-            *a += v;
-        }
+        let r = trace_shade(hm, az, zscale, false, angles.clone(), Some(maxsearch));
+        acc.data.par_iter_mut().zip(&r.data).for_each(|(a, v)| *a += v);
     }
     for a in acc.data.iter_mut() {
         *a /= sunbreaks as f32;
@@ -738,22 +1030,22 @@ pub fn add_water(img: &Img, mask: &Grid, color: &str) -> Img {
 pub fn add_shadow(img: &Img, shadow: &Grid, max_darken: f32) -> Img {
     let mut out = img.clone();
     let same = shadow.w == img.w && shadow.h == img.h;
-    for y in 0..out.h {
-        for x in 0..out.w {
+    let (w, h) = (out.w, out.h);
+    out.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.iter_mut().enumerate() {
             let s = if same {
                 shadow.get(x, y)
             } else {
                 shadow.sample(
-                    x as f32 * (shadow.w - 1) as f32 / (out.w - 1).max(1) as f32,
-                    y as f32 * (shadow.h - 1) as f32 / (out.h - 1).max(1) as f32,
+                    x as f32 * (shadow.w - 1) as f32 / (w - 1).max(1) as f32,
+                    y as f32 * (shadow.h - 1) as f32 / (h - 1).max(1) as f32,
                 )
             };
             let s = if s.is_finite() { s.clamp(0.0, 1.0) } else { 1.0 };
             let k = max_darken + s * (1.0 - max_darken);
-            let p = out.get(x, y);
-            out.set(x, y, [p[0] * k, p[1] * k, p[2] * k, p[3]]);
+            *p = [p[0] * k, p[1] * k, p[2] * k, p[3]];
         }
-    }
+    });
     out
 }
 
@@ -884,6 +1176,29 @@ pub fn base_shape(hm: &Grid, shape: &str) -> Grid {
 #[cfg(test)]
 mod tests {
     use super::shadow_search;
+    /// The quick walks give exactly what marching every ray on its own gives, both the short
+    /// search (whole rows) and the long one (leaping).
+    #[test]
+    fn quick_walks_match_marching_each_ray() {
+        use super::*;
+        let (g, _) = crate::terrain::sample("benmacdhui", 400, 1);
+        let g = g.resized(181, 143);
+        for (angles, far) in [(ambient_anglebreaks(), 30.0f32), (sun_anglebreaks(12.0, 9.0), 500.0), (vec![20.0, 25.0], 40.0), (vec![5.0, 30.0], 90.0)] {
+            for az in [0.0f32, 33.0, 90.0, 135.0, 180.0, 201.5, 270.0, 300.0] {
+                let quick = trace_shade(&g, az, 30.0, false, angles.clone(), Some(far));
+                let mut up = angles.clone();
+                up.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let (land, a) = (g.filled(), az.to_radians());
+                let rays = Rays { land: &land, dx: a.sin(), dy: -a.cos(), zscale: 30.0, maxh: land.min_max().1, maxdist: far.min(((181 * 181 + 143 * 143) as f32).sqrt()) };
+                for y in 0..g.h {
+                    for x in 0..g.w {
+                        let slow = shadow_search(up.len(), &|i| rays.blocked(x, y, up[i].to_radians().tan()));
+                        assert_eq!(quick.get(x, y), slow, "{x} {y}, sun from {az}");
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn matches_rayshade_cpp_bisection() {
         // 10 sun altitudes, ray blocked for indices below k
