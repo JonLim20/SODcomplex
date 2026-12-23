@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/logo.png" width="110" alt="SODcomplex logo" />
+<img src="docs/images/logo.webp" width="220" alt="SODcomplex logo" />
 
 # SODcomplex
 
