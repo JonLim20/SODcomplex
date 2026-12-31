@@ -696,7 +696,7 @@ impl JApp {
     }
 
     /// Make an export once its options are set: ask where, then save.
-    fn run_export(&mut self, kind: ExportKind) {
+    pub(super) fn run_export(&mut self, kind: ExportKind) {
         if self.export_rx.is_some() && matches!(kind, ExportKind::HighQuality | ExportKind::Turntable) {
             self.output.push(("Please wait for the current export to finish.".into(), true));
             return;

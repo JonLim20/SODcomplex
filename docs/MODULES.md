@@ -43,7 +43,7 @@ Main functions:
 | `screenshot_step` | `--screenshot` mode |
 
 `app.rs` declares submodules that extend `JApp` in their own files (`export_ui`,
-`fetch_ui`, `autoscene`, `objects_ui` and `points`):
+`fetch_ui`, `autoscene`, `wizard`, `objects_ui` and `points`):
 
 ### `export_ui.rs`: the Export menu
 `ExportKind` (Map, Snapshot, HighQuality, Turntable, Html, Obj, Stl), each with a title,
@@ -55,6 +55,17 @@ A slippy map with tiles drawn from the cache, place search, the sampling square 
 sizes, unlock up to 200 km), the source choices (30 m or GMRT elevation; Basemap:
 topographic or satellite), the readout of cells and resolution, and the download buttons.
 It runs jobs from `fetch.rs` on a thread and shows their progress.
+
+### `wizard.rs`: the start page and Wizard Mode
+`Mode` says what the window shows: the start page (`splash_view`), the full program, or Wizard
+Mode (`wizard_view`), whose five steps press the full program's own settings. Each row of
+choices is a `Group`: `Snap::choose` changes that group's settings and no others, and
+`Snap::selected` finds which choice the settings are now. Entering Wizard Mode (`enter_wizard`)
+keeps settings made by hand as an extra "Yours" choice per group (`keep_own`), and every change
+made there pushes the project as it was (`Snap`, large parts shared) for Undo. `painted` holds
+the samples' colour layers with their altitudes moved to the new place's heights, `water_level`
+finds the sea or the largest lake, and `wiz_make` downloads a place without asking for files.
+The pictures are in `assets/wizard/`.
 
 ### `autoscene.rs`: the Auto Generate Scene view
 A form (the person's data: the open elevation, a colour raster, vector files, OBJ models and

@@ -22,6 +22,8 @@ mod objects_ui;
 mod fetch_ui;
 #[path = "autoscene.rs"]
 mod autoscene;
+#[path = "wizard.rs"]
+mod wizard;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -280,6 +282,8 @@ pub struct JApp {
     terrain: crate::detail::TerrainDetail,
     /// how many times finer the terrain detail made the grid (1 = not at all)
     refine_eff: usize,
+    /// the start page and Wizard Mode
+    wiz: wizard::Wizard,
 }
 
 const MAX_WORKING: usize = 1000;
@@ -307,6 +311,7 @@ pub fn logo_icon() -> egui::IconData {
 
 impl JApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, open: Vec<PathBuf>, script: Option<PathBuf>) -> Self {
+        let quiet = screenshot.is_some() || !open.is_empty() || script.is_some();
         let ctx = cc.egui_ctx.clone();
         let mut style = (*ctx.style()).clone();
         style.spacing.slider_width = 150.0;
@@ -518,6 +523,7 @@ impl JApp {
             update_settle: 0,
             terrain: crate::detail::TerrainDetail::default(),
             refine_eff: 1,
+            wiz: wizard::Wizard::new(&ctx, quiet),
         };
         app.code = app.make_code();
         app.code_snapshot = app.code.clone();
@@ -623,6 +629,7 @@ impl JApp {
         self.data_path = None;
         self.data_sample = None;
         let mut note = String::new();
+        self.wiz.shrunk = (MAX_WORKING as f32 / g.w.max(g.h) as f32).min(1.0);
         if g.w.max(g.h) > MAX_WORKING {
             let s = MAX_WORKING as f32 / g.w.max(g.h) as f32;
             note = format!(" Reduced from {} x {} to keep things quick.", g.w, g.h);
@@ -755,10 +762,14 @@ impl JApp {
     }
 
     fn open_new_data(&mut self, p: &Path) {
+        let before = self.wiz_before();
         self.reset_project();
         self.code_snapshot.clear();
         self.output.push(("New elevation data: the project's settings were reset.".into(), false));
         self.open_file(p);
+        if let Some(b) = before {
+            self.wiz_opened(b);
+        }
     }
 
     fn open_many(&mut self, paths: &[PathBuf]) {
@@ -2176,6 +2187,11 @@ impl JApp {
                     self.cam = Camera::default();
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui.button("Start page").on_hover_text("The page that asks how you would like to start: the full SODcomplex or Wizard Mode. Your scene is kept").clicked() {
+                    self.open_start_page();
+                    ui.close_menu();
+                }
             });
             ui.menu_button("Help", |ui| {
                 if ui.button("List code commands").on_hover_text(tip("List code commands")).clicked() {
@@ -2183,6 +2199,12 @@ impl JApp {
                     ui.close_menu();
                 }
                 ui.label("SODcomplex turns elevation data into shaded\n2D maps and 3D models with water, clouds\nand sunlight.");
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = egui::Button::new(RichText::new("  Wizard Mode  ").color(Color32::from_rgb(74, 47, 0))).fill(Color32::from_rgb(255, 226, 168));
+                if ui.add(b).on_hover_text("Swap to Wizard Mode: the same scene, with simple guided steps. Every setting you made here is kept, and you can swap back at any time").clicked() {
+                    self.enter_wizard();
+                }
             });
         });
     }
@@ -2261,6 +2283,7 @@ impl JApp {
             self.preset_ask = None;
         }
         if go {
+            self.wiz_mark();
             self.reset_project();
             self.open_preset(&key);
         }
@@ -2269,6 +2292,7 @@ impl JApp {
     /// A sample preset: its built-in data and its whole project, run as an opened project is.
     fn open_preset(&mut self, key: &str) {
         let Some((k, label, code)) = crate::terrain::PRESETS.iter().find(|(k, ..)| *k == key).or(crate::terrain::PRESETS.first()) else { return };
+        self.wiz_example();
         self.preset_kind = k.to_string();
         self.output.push((format!("Opened the sample preset {label}"), false));
         self.project_path = None;
@@ -3694,18 +3718,25 @@ impl JApp {
                 }
             }
         }
-        let cam_text = if self.cam.pan == [0.0, 0.0] {
+        let cam_text = if self.wizard_on() {
+            "Drag to turn · Scroll to zoom".to_string()
+        } else if self.cam.pan == [0.0, 0.0] {
             format!("θ {:.0}°  φ {:.0}°  zoom {:.2}  fov {:.0}°", self.cam.theta, self.cam.phi, self.cam.zoom, self.cam.fov)
         } else {
             format!("θ {:.0}°  φ {:.0}°  zoom {:.2}  fov {:.0}°  moved {:.0}, {:.0}", self.cam.theta, self.cam.phi, self.cam.zoom, self.cam.fov, self.cam.pan[0], self.cam.pan[1])
         };
+        let back = painter.add(egui::Shape::Noop);
         let cam_rect = painter.text(
             rect.right_bottom() + Vec2::new(-10.0, -10.0),
             egui::Align2::RIGHT_BOTTOM,
             if hover.is_empty() { cam_text } else { format!("{hover}    {cam_text}") },
-            egui::FontId::monospace(12.0),
-            hint_col,
+            if self.wizard_on() { egui::FontId::proportional(13.0) } else { egui::FontId::monospace(12.0) },
+            if self.wizard_on() { Color32::from_rgb(59, 76, 86) } else { hint_col },
         );
+        if self.wizard_on() {
+            // (readable over a dark base too)
+            painter.set(back, egui::Shape::rect_filled(cam_rect.expand2(Vec2::new(8.0, 4.0)), 7.0, Color32::from_white_alpha(210)));
+        }
         // "Scene locked!" beside the camera readout for a moment after trying to move a locked view
         if let Some(at) = self.locked_nudge {
             let t = at.elapsed().as_secs_f32();
@@ -3738,6 +3769,9 @@ impl JApp {
             z = -z;
         }
         let unit = if self.cell_known { " m" } else { "" };
+        if self.wizard_on() {
+            return format!("Height here {z:.0}{unit}");
+        }
         let mut s = format!("Elevation {:.1}{unit}   (cell {:.0}, {:.0})", z, gx + 1.0, gy + 1.0);
         // longitude and latitude, for data with a map position (not swapped or code-made)
         if let (Some(g), None, false) = (&self.geo, &self.custom_hm, self.swap) {
@@ -3759,6 +3793,7 @@ impl JApp {
     }
 
     fn screenshot_step(&mut self, ctx: &egui::Context) {
+        let wiz_done = self.wiz_script_done();
         let Some(shot) = &mut self.shot else { return };
         shot.frames += 1;
         ctx.request_repaint();
@@ -3794,14 +3829,15 @@ impl JApp {
             && self.export_rx.is_none()
             && self.fetch.running.is_none()
             && self.fetch_test.is_none()
-            && self.view_tex.is_some()
+            && wiz_done
+            && (self.view_tex.is_some() || self.wiz.mode != wizard::Mode::Full)
             && self.map_img.is_some();
         if !idle {
             shot.idle_frames = 0;
         } else {
             shot.idle_frames += 1;
         }
-        if !shot.requested && ((shot.frames >= 120 && shot.idle_frames >= 15) || shot.start.elapsed().as_secs() > 60) {
+        if !shot.requested && ((shot.frames >= 120 && shot.idle_frames >= 15) || shot.start.elapsed().as_secs() > if std::env::var("JT_WIZARD").is_ok() { 240 } else { 60 }) {
             shot.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
         }
@@ -3866,6 +3902,23 @@ impl eframe::App for JApp {
             self.picked(&key, paths);
         }
         self.drop_hint(ctx);
+        self.wiz_tick();
+        if self.wiz.mode != wizard::Mode::Full {
+            if !self.paint_stroke && crate::layers::displacing(&self.map.colour_layers) != self.disp_key {
+                self.apply_displacement();
+            }
+            self.autosave_tick();
+            self.unsaved_tick();
+            if self.wizard_on() {
+                self.wizard_view(ctx);
+                self.point_window(ctx);
+                self.preset_window(ctx);
+            } else {
+                self.splash_view(ctx);
+            }
+            self.screenshot_step(ctx);
+            return;
+        }
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu(ui));
         egui::TopBottomPanel::bottom("code").resizable(true).default_height(230.0).min_height(120.0).show(ctx, |ui| self.code_panel(ui));
         egui::SidePanel::left("controls").resizable(true).default_width(360.0).min_width(300.0).show(ctx, |ui| {

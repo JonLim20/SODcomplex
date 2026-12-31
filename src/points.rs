@@ -23,7 +23,7 @@ pub struct PointEdit {
 
 impl JApp {
     /// The coordinate system new points are kept in: the elevation data's own.
-    fn point_crs(&self) -> Crs {
+    pub(super) fn point_crs(&self) -> Crs {
         match &self.geo {
             Some(g) if g.crs == Crs::Unknown => {
                 let x1 = g.x0 + g.dx * g.w as f64;
@@ -228,6 +228,10 @@ impl JApp {
 
     /// The bar over the 2D map / 3D view while adding points.
     pub(super) fn point_hint(&mut self, painter: &egui::Painter, at: egui::Pos2) {
+        if self.wizard_on() {
+            painter.text(at, egui::Align2::LEFT_TOP, "Click a spot to name it", egui::FontId::proportional(14.0), Color32::from_rgb(20, 34, 43));
+            return;
+        }
         if let Some(pe) = &self.point_edit {
             let n = self.point_layer_index().map(|i| self.map.vectors[i].data.features.len()).unwrap_or(0);
             painter.text(
@@ -286,9 +290,10 @@ impl JApp {
             .point_layer_index()
             .map(|i| self.map.vectors[i].data.unique_values("class").into_iter().filter(|c| !c.is_empty()).collect())
             .unwrap_or_default();
+        let simple = self.wizard_on();
         let (mut add, mut cancel) = (false, false);
         let pe = self.point_edit.as_mut().unwrap();
-        egui::Window::new(RichText::new("New point").strong())
+        egui::Window::new(RichText::new(if simple { "What is here?" } else { "New point" }).strong())
             .id(egui::Id::new("point_window"))
             .collapsible(false)
             .resizable(false)
@@ -302,11 +307,13 @@ impl JApp {
                         pe.focus = false;
                     }
                     ui.end_row();
-                    ui.label("Class");
-                    ui.add(egui::TextEdit::singleline(&mut pe.class).desired_width(220.0).hint_text("e.g. peak, village, well"));
-                    ui.end_row();
+                    if !simple {
+                        ui.label("Class");
+                        ui.add(egui::TextEdit::singleline(&mut pe.class).desired_width(220.0).hint_text("e.g. peak, village, well"));
+                        ui.end_row();
+                    }
                 });
-                if !classes.is_empty() {
+                if !classes.is_empty() && !simple {
                     ui.horizontal_wrapped(|ui| {
                         ui.small("Used so far:");
                         for c in &classes {
@@ -318,7 +325,7 @@ impl JApp {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Add point").strong()).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if ui.button(RichText::new(if simple { "Add name" } else { "Add point" }).strong()).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         add = true;
                     }
                     if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -343,6 +350,7 @@ impl JApp {
             return;
         };
         let path = self.point_edit.as_ref().map(|pe| pe.path.clone()).unwrap();
+        self.wiz_mark();
         let mut d = (*self.map.vectors[i].data).clone();
         for f in ["name", "class"] {
             if d.field_index(f).is_none() {
