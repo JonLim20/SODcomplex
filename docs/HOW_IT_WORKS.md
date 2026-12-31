@@ -87,7 +87,7 @@ New data reaches the window in one of these ways:
 ### `set_data` and `rederive`
 
 `set_data` stores the grid as `original`. Grids larger than 1000 cells on a side
-(`MAX_WORKING`) are scaled down first so everything stays interactive. It records the cell
+(`MAX_WORKING`) are scaled down first so everything stays interactive, with larger cells to match. It records the cell
 size (`base_cell`), resets the exaggeration to 1 and calls `rederive`.
 
 `rederive` builds the working grid from `original`, in this order:

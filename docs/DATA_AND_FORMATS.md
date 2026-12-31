@@ -17,7 +17,7 @@ The cell size in metres drives true vertical proportions. Cell sizes below 0.1 a
 degrees and converted (× 111 320 m).
 
 Grids above 1000 cells a side are scaled down on loading to keep everything interactive
-(`MAX_WORKING`). Downloads from Get data stay within that limit or are reduced the same way.
+(`MAX_WORKING`), and the metres per cell grow to match, so heights and scale bars stay true. Downloads from Get data stay within that limit or are reduced the same way.
 
 ### Map position (`vector::GeoRef`)
 
