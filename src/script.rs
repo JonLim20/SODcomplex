@@ -640,6 +640,18 @@ const OLD_TERRAIN_NOTE: &str =
 /// Biggest working grid side: larger files are reduced to this when loaded (as the panel does).
 pub const MAX_WORKING: usize = 1000;
 
+/// The grid the window and use_heightmap() work with: at most MAX_WORKING cells across. A bigger
+/// one is made with fewer, larger cells, so the metres per cell grow to match.
+pub fn working_grid(g: Grid, cell: Option<f32>) -> (Grid, Option<f32>) {
+    let side = g.w.max(g.h);
+    if side <= MAX_WORKING {
+        return (g, cell);
+    }
+    let small = g.scale(MAX_WORKING as f32 / side as f32);
+    let k = side as f32 / small.w.max(small.h) as f32;
+    (small, cell.map(|c| c * k))
+}
+
 /// Which elevation data and panel settings a heightmap is, for use_heightmap: the same text means
 /// the same grid, so it needn't be loaded again.
 pub fn data_key(path: Option<&str>, sample: Option<(&str, usize, u32)>, detail: f32, swap: bool, flip: bool, upside_down: bool, terrain: &crate::detail::TerrainDetail) -> String {
@@ -1598,10 +1610,7 @@ impl<'a> Interp<'a> {
                         }
                         _ => unreachable!(),
                     };
-                    let mut g = g;
-                    if g.w.max(g.h) > MAX_WORKING {
-                        g = g.scale(MAX_WORKING as f32 / g.w.max(g.h) as f32);
-                    }
+                    let (mut g, cell) = working_grid(g, cell);
                     self.geo_grid = Some(match &geo {
                         Some(r) => (r.w, r.h),
                         None => (g.w, g.h),
@@ -2760,6 +2769,16 @@ mod tests {
         let (e, k, _) = exaggeration("use_heightmap(\"a.tif\", beta_refine = 4)\nplot_3d(m, hm, zscale = 15)", 30.0).unwrap();
         assert_eq!(k, 1);
         assert!((e - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn big_grids_keep_their_ground_size() {
+        let big = Grid { w: 2500, h: 1250, data: vec![1.0; 2500 * 1250] };
+        let (g, cell) = working_grid(big, Some(30.0));
+        assert_eq!((g.w, g.h), (1000, 500));
+        assert!((cell.unwrap() * g.w as f32 - 75_000.0).abs() < 1.0);
+        let (g, cell) = working_grid(Grid { w: 1000, h: 3, data: vec![1.0; 3000] }, Some(30.0));
+        assert_eq!((g.w, g.h, cell), (1000, 3, Some(30.0)));
     }
 
     #[test]

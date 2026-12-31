@@ -286,7 +286,6 @@ pub struct JApp {
     wiz: wizard::Wizard,
 }
 
-const MAX_WORKING: usize = 1000;
 
 /// The SODcomplex logo (the person's sodsymbol picture, cropped square, 256 px, transparent
 /// around it).
@@ -623,17 +622,18 @@ impl JApp {
     }
 
     fn set_data(&mut self, g: Grid, name: String, info: String, zscale: Option<f32>, geo: Option<crate::vector::GeoRef>) {
-        let mut g = g;
+        let (full_w, full_h) = (g.w, g.h);
+        let (g, zscale) = crate::script::working_grid(g, zscale);
         self.geo = geo;
         // the caller says where it came from (a file or a sample); code-made data has no source
         self.data_path = None;
         self.data_sample = None;
         let mut note = String::new();
-        self.wiz.shrunk = (MAX_WORKING as f32 / g.w.max(g.h) as f32).min(1.0);
-        if g.w.max(g.h) > MAX_WORKING {
-            let s = MAX_WORKING as f32 / g.w.max(g.h) as f32;
-            note = format!(" Reduced from {} x {} to keep things quick.", g.w, g.h);
-            g = g.scale(s);
+        if (g.w, g.h) != (full_w, full_h) {
+            note = format!(" Reduced from {full_w} x {full_h} to keep things quick.");
+            if let Some(c) = zscale {
+                note += &format!(" Each cell now covers {} m.", crate::text::fmt_num(((c * 100.0).round() / 100.0) as _));
+            }
         }
         self.original = Arc::new(g);
         self.data_name = name;
@@ -1405,8 +1405,8 @@ impl JApp {
                 crate::credits::note_file(p, crate::credits::Role::Elevation);
                 self.data_path = Some(full_path(p));
                 self.output.push((msg, false));
-                if let Some(z) = l.suggested_zscale {
-                    self.output.push((format!("Vertical scale set to {z:.1} from the file's cell size."), false));
+                if l.suggested_zscale.is_some() {
+                    self.output.push((format!("Vertical scale set to {:.1} from the file's cell size.", self.base_cell), false));
                 }
                 self.code = self.make_code();
         self.code_snapshot = self.code.clone();
@@ -2411,8 +2411,9 @@ impl JApp {
                 let r = ui
                     .add(egui::DragValue::new(&mut self.base_cell).range(0.000001..=1.0e6).speed(0.5).suffix(" m"))
                     .on_hover_text(
-                        "Ground distance between neighbouring cells in the original file, in metres. Read from GeoTIFF and .asc files; \
-                         samples set it themselves. Used for true proportions and scale bars.",
+                        "Ground distance between neighbouring cells, in metres. Read from GeoTIFF and .asc files; samples set it themselves. \
+                         A file over 1000 cells across is opened with fewer, larger cells, and this is the size of those. \
+                         Used for true proportions and scale bars.",
                     );
                 if r.changed() {
                     self.cell_known = true;

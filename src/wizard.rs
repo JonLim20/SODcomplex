@@ -752,8 +752,6 @@ pub struct Wizard {
     export: usize,
     size: usize,
     note: (String, bool),
-    /// how much smaller the newest elevation data was made when it opened (1 = as it is)
-    pub(super) shrunk: f32,
     seen_output: usize,
     remember: bool,
     /// the full program's Lock view and Pause, put back when leaving
@@ -835,7 +833,6 @@ impl Wizard {
             export: 0,
             size: 0,
             note: (String::new(), false),
-            shrunk: 1.0,
             seen_output: 0,
             remember: !saved.trim().is_empty(),
             paused: (false, false),
@@ -1075,10 +1072,6 @@ impl JApp {
             self.put(before);
             return;
         }
-        // a big file is opened with fewer, larger cells: heights are drawn to scale with those
-        self.base_cell /= self.wiz.shrunk;
-        self.default_zscale = self.base_cell;
-        self.apply_scale();
         let land = self.land();
         let mut s = self.snap();
         s.kept = Default::default();
