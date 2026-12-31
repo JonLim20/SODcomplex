@@ -77,9 +77,9 @@ impl Group {
             ],
             Group::Colour => &[
                 ("Satellite photo", "The real colours from space (Sentinel-2, free for any use with credit)"),
-                ("Classic map", "The soft greens of an old atlas"),
-                ("By height", "Green lowlands up to pale summits"),
-                ("Plain model", "One pale colour, like an architect's model"),
+                ("Classic map", "Coloured by the way each slope faces the sun, like an old atlas. Press it to choose from eight sets of colours"),
+                ("By height", "One colour for low ground, changing up to the summits. Press it to choose from eight sets of colours"),
+                ("Plain model", "One colour all over, like an architect's model. Press it to choose from eight colours"),
                 ("Rainforest", "Deep green forest down to the shore. From the Tasik Kenyir example"),
                 ("Highland heather", "Grass, grey rock and purple heather. From the Ben MacDhui example"),
                 ("Dry savanna", "Warm earth with scattered woodland. From the Kayira example"),
@@ -97,9 +97,9 @@ impl Group {
             ],
             Group::Cloud => &[
                 ("Clear sky", "No clouds"),
-                ("Puffy", "Fair-weather clouds with rounded tops (cumulus)"),
-                ("Wispy", "High, thin streaks (cirrus)"),
-                ("Overcast", "A low, lumpy sheet of cloud (stratocumulus)"),
+                ("Puffy", "Fair-weather clouds with rounded tops (cumulus). Press again for a new pattern"),
+                ("Wispy", "High, thin streaks (cirrus). Press again for a new pattern"),
+                ("Overcast", "A low, lumpy sheet of cloud (stratocumulus). Press again for a new pattern"),
             ],
             Group::Ground => &[
                 ("As it is", "The land as it was measured"),
@@ -131,6 +131,42 @@ const BASES: [(&str, &str); 4] = [("#312005", "#5b452c"), ("#74746f", "#5c5c57")
 const LIGHTS: [(f32, f32, &str); 3] = [(75.0, 18.0, "#f1e6de"), (330.0, 58.0, "#dcebf0"), (290.0, 11.0, "#f7dcb9")];
 const GROUND: [&str; 6] = ["", "Eroded mountains", "Alpine", "Canyon mesas", "Desert dunes", "Rolling hills"];
 const TALL: [f32; 3] = [1.0, 1.5, 3.0];
+
+/// The colours of the Classic map, By height and Plain model looks (`Group::Colour` choices 1 to
+/// 3), the usual one first: (name, palette). A palette is a built-in name or colours with commas
+/// between them (for the Classic map: sunlit, shaded, left, right and level ground).
+const SHADES: [[(&str, &str); 8]; 3] = [
+    [
+        ("Atlas green", "imhof1"),
+        ("Meadow", "verdant"),
+        ("Stone", "imhof4"),
+        ("Desert", "desert"),
+        ("Rust and slate", "imhof3"),
+        ("Copper and teal", "imhof2"),
+        ("Ice blue", "#f4fbff,#3f6d8e,#a9cde0,#6f9dbb,#cfe4ee"),
+        ("Black and white", "bw"),
+    ],
+    [
+        ("Green hills", "default"),
+        ("Bright atlas", "terrain"),
+        ("Autumn", "#3d5a40,#a3a847,#e0a83e,#b4532a,#f4e3d0"),
+        ("Sand", "sand"),
+        ("Sunset", "#2e1a47,#8a2f62,#e0604c,#f7b267,#fff1d0"),
+        ("Violet to yellow", "viridis"),
+        ("Ocean blue", "bathymetry"),
+        ("Black to white", "grey"),
+    ],
+    [
+        ("Ivory", "#efe9dd"),
+        ("White", "#ffffff"),
+        ("Gold", "#d9b56d"),
+        ("Terracotta", "#c8775a"),
+        ("Rose", "#dcb0ac"),
+        ("Sage", "#a9b999"),
+        ("Slate blue", "#8fa9bd"),
+        ("Charcoal", "#55585c"),
+    ],
+];
 
 /// (name, what it makes, the save button's words, the export)
 const EXPORTS: [(&str, &str, &str, super::ExportKind); 7] = [
@@ -483,9 +519,7 @@ impl Snap {
                             m.raster = Some(s.clone());
                         }
                     }
-                    1 => (m.surface, m.palette, m.colorintensity) = (Surface::Sphere, "imhof1".into(), 1.0),
-                    2 => (m.surface, m.height_palette) = (Surface::Height, MapSettings::default().height_palette),
-                    3 => (m.surface, m.constant_color) = (Surface::Constant, "#efe9dd".into()),
+                    1..=3 => self.shade(i, 0),
                     _ => {
                         let (s, colour, layers) = painted(i, land);
                         m.surface = s;
@@ -559,6 +593,33 @@ impl Snap {
         }
     }
 
+    /// Colour the Classic map, By height or Plain model look (1 to 3) with one of its `SHADES`.
+    fn shade(&mut self, look: usize, i: usize) {
+        let (m, colours) = (&mut self.map, SHADES[look - 1][i].1);
+        match look {
+            1 => {
+                (m.surface, m.colorintensity) = (Surface::Sphere, 1.0);
+                let own: Vec<String> = colours.split(',').map(|c| c.to_string()).collect();
+                match <[String; 5]>::try_from(own) {
+                    Ok(c) => (m.palette, m.custom) = ("custom".into(), c),
+                    Err(_) => m.palette = colours.into(),
+                }
+            }
+            2 => (m.surface, m.height_palette) = (Surface::Height, colours.into()),
+            _ => (m.surface, m.constant_color) = (Surface::Constant, colours.into()),
+        }
+    }
+
+    /// Which of a look's `SHADES` the colours are now.
+    fn shade_now(&self, look: usize, land: &Land) -> Option<usize> {
+        (0..SHADES[look - 1].len()).find(|&i| {
+            let mut t = self.clone();
+            t.choose(Group::Colour, look, land);
+            t.shade(look, i);
+            self.same(&t, Group::Colour)
+        })
+    }
+
     /// Move the sun (for the land and the clouds alike).
     fn set_sun(&mut self, angle: f32, height: f32) {
         self.map.sun_angle = angle;
@@ -569,17 +630,31 @@ impl Snap {
 
     /// Which choice a group's settings are: one of the wizard's, the kept ones, or neither.
     fn selected(&self, g: Group, land: &Land) -> Option<usize> {
+        let kept = || self.kept[g as usize].as_ref().is_some_and(|k| self.same(&k.from, g));
+        // (a cloud pattern set by hand is worth keeping, though any pattern counts as "Puffy")
+        if g == Group::Cloud && kept() {
+            return Some(KEPT);
+        }
         for i in 0..g.choices().len() {
             if (g == Group::Water && i == SET_LEVEL) || (g == Group::Colour && i == 0 && land.sat.is_none()) {
                 continue;
             }
+            if g == Group::Colour && (1..=3).contains(&i) {
+                if self.shade_now(i, land).is_some() {
+                    return Some(i);
+                }
+                continue;
+            }
             let mut t = self.clone();
             t.choose(g, i, land);
+            if g == Group::Cloud {
+                t.map.clouds.seed = self.map.clouds.seed;
+            }
             if self.same(&t, g) {
                 return Some(i);
             }
         }
-        if self.kept[g as usize].as_ref().is_some_and(|k| self.same(&k.from, g)) {
+        if kept() {
             return Some(KEPT);
         }
         // any other level is the slider's
@@ -596,7 +671,8 @@ impl Snap {
             if since.is_some_and(|s| self.same(s, g)) && !by_code {
                 continue;
             }
-            if by_code || self.selected(g, land).is_none() {
+            let by_hand = g == Group::Cloud && since.is_some() && self.clouds3d;
+            if by_code || by_hand || self.selected(g, land).is_none() {
                 self.kept[g as usize] = Some(KeptOne { example, from: from.clone() });
             }
         }
@@ -656,6 +732,8 @@ pub struct Wizard {
     opening: bool,
     example: bool,
     level: Option<f32>,
+    /// the colours last used for each of the three looks that have a choice of them
+    shades: [usize; 3],
     title: String,
     place: String,
     place_at: Option<(f64, f64)>,
@@ -738,6 +816,7 @@ impl Wizard {
             opening: false,
             example: false,
             level: None,
+            shades: [0; 3],
             title: String::new(),
             place: String::new(),
             place_at: None,
@@ -1008,6 +1087,9 @@ impl JApp {
                 _ => usual,
             };
             s.choose(g, i, &land);
+            if g == Group::Colour && *c == Some(i) && (1..=3).contains(&i) {
+                s.shade(i, self.wiz.shades[i - 1]);
+            }
         }
         // a sun and a base set by hand suit any place
         for g in [Group::Light, Group::Base] {
@@ -1124,7 +1206,7 @@ impl JApp {
                     let land = self.land();
                     let mut s = self.snap();
                     // (the classic map stood in for it)
-                    if asked || s.selected(Group::Colour, &land) == Some(1) {
+                    if asked || s.shade_now(1, &land) == Some(0) {
                         if asked {
                             let before = s.clone();
                             self.wiz_push(before);
@@ -1193,6 +1275,9 @@ impl JApp {
         }
         let mut t = s.clone();
         t.choose(Group::Colour, i, land);
+        if (1..=3).contains(&i) {
+            t.shade(i, self.wiz.shades[i - 1]);
+        }
         t.choose(Group::Light, 1, land);
         let (mut map, mut view) = (t.map, t.view);
         map.cell_size = s.base_cell * k;
@@ -1302,6 +1387,43 @@ fn tile(ui: &mut egui::Ui, w: f32, tall: f32, name: &str, tip: &str, on: bool, e
     } else {
         false
     }
+}
+
+/// The stripes on a colour's button: lit to shaded, high to low, or the one colour.
+fn shade_stripes(look: usize, colours: &str) -> Vec<Color32> {
+    match look {
+        1 => {
+            let c = crate::shade::palette_colors(colours).map(|c| c.to_vec()).unwrap_or_else(|| colours.split(',').map(|c| c.to_string()).collect());
+            [0, 4, 2, 3, 1].iter().map(|&k| hex(&c[k])).collect()
+        }
+        2 => {
+            let p = crate::shade::height_palette(colours);
+            let f = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+            (0..14).rev().map(|k| p[k * (p.len() - 1) / 13]).map(|c| Color32::from_rgb(f(c[0]), f(c[1]), f(c[2]))).collect()
+        }
+        _ => vec![hex(colours)],
+    }
+}
+
+/// A small button showing colours.
+fn swatch(ui: &mut egui::Ui, w: f32, name: &str, stripes: &[Color32], on: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name));
+    let p = ui.painter();
+    let inner = r.shrink(3.0);
+    let h = inner.height() / stripes.len() as f32;
+    for (k, c) in stripes.iter().enumerate() {
+        let y = inner.top() + h * k as f32;
+        p.rect_filled(egui::Rect::from_min_max(egui::pos2(inner.left(), y), egui::pos2(inner.right(), (y + h + 0.5).min(inner.bottom()))), 0.0, *c);
+    }
+    let hot = resp.hovered() || resp.has_focus();
+    p.rect_stroke(r.shrink(1.0), 5.0, Stroke::new(if on { 2.5f32 } else { 1.5 }, if on || hot { BLUE } else { LINE }));
+    if on {
+        let c = r.right_top() + Vec2::new(-5.0, 5.0);
+        p.circle_filled(c, 6.5, BLUE);
+        p.add(egui::Shape::line(vec![c + Vec2::new(-3.0, 0.2), c + Vec2::new(-0.9, 2.4), c + Vec2::new(3.1, -2.2)], Stroke::new(1.6f32, Color32::WHITE)));
+    }
+    resp.on_hover_text(format!("{name}. Colours this look with these; the look's little picture changes to match")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// Lay tiles out in a grid; the index of the one pressed.
@@ -1708,6 +1830,9 @@ impl JApp {
         if g == Group::Colour {
             let a: Vec<_> = (0..4).map(|i| item(self, i)).collect();
             hit = tiles(ui, cols, &a);
+            if let Some(look @ 1..=3) = sel {
+                self.shade_row(ui, s, land, look);
+            }
             title(ui, "Or paint it like somewhere else");
             let b: Vec<_> = (4..8).map(|i| item(self, i)).collect();
             hit = tiles(ui, cols, &b).map(|i| i + 4).or(hit);
@@ -1732,6 +1857,27 @@ impl JApp {
         self.press(s, land, g, hit);
     }
 
+    /// The colours to choose from for the Classic map, By height and Plain model looks.
+    fn shade_row(&mut self, ui: &mut egui::Ui, s: &mut Snap, land: &Land, look: usize) {
+        let now = s.shade_now(look, land).unwrap_or(0);
+        if self.wiz.shades[look - 1] != now {
+            self.wiz.shades[look - 1] = now;
+            // its little picture follows
+            self.wiz.thumb_todo.push(look);
+        }
+        let all = &SHADES[look - 1];
+        ui.label(RichText::new(format!("{} colours: {}", Group::Colour.choices()[look].0, all[now].0)).size(14.0).color(SOFT));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let w = ((ui.available_width() - 8.0 * 7.0) / 8.0).floor();
+            for (i, (name, colours)) in all.iter().enumerate() {
+                if swatch(ui, w, name, &shade_stripes(look, colours), i == now) {
+                    s.shade(look, i);
+                }
+            }
+        });
+    }
+
     /// A choice was pressed.
     fn press(&mut self, s: &mut Snap, land: &Land, g: Group, hit: Option<usize>) {
         let Some(i) = hit else { return };
@@ -1745,7 +1891,15 @@ impl JApp {
             self.wiz_get_photo();
             return;
         }
+        let pattern = s.map.clouds.seed;
         s.choose(g, i, land);
+        if g == Group::Cloud && i > 0 {
+            // each press brings new clouds (the numbers run through all of 0 to 1000)
+            s.map.clouds.seed = (pattern + 379) % 1001;
+        }
+        if g == Group::Colour && (1..=3).contains(&i) {
+            s.shade(i, self.wiz.shades[i - 1]);
+        }
         if g == Group::Water && i == SET_LEVEL {
             // the level set last time, or one to start from
             let l = self.wiz.level.unwrap_or_else(|| land.level.map(|l| l + land.span() * 0.02).unwrap_or(land.lo + land.span() * 0.1));
@@ -2069,6 +2223,16 @@ impl JApp {
                 self.wiz_make();
             }
             "sun" => (self.map.sun_angle, self.map.sun_altitude) = (num(0) as f32, num(1) as f32),
+            "shade" => {
+                let land = self.land();
+                let mut s = self.snap();
+                if let Some(look @ 1..=3) = s.selected(Group::Colour, &land) {
+                    let before = s.clone();
+                    s.shade(look, num(0) as usize);
+                    self.wiz_push(before);
+                    self.put(s);
+                }
+            }
             "export" => self.wiz.export = num(0) as usize,
             _ => {
                 if let Some(g) = GROUPS.into_iter().find(|g| format!("{g:?}") == what) {
@@ -2176,6 +2340,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_colour_belongs_to_its_look() {
+        let mut s = project();
+        let land = Land::of(&s.original, 30.0);
+        for look in 1..=3 {
+            for i in 0..SHADES[look - 1].len() {
+                s.choose(Group::Colour, look, &land);
+                s.shade(look, i);
+                assert_eq!((s.selected(Group::Colour, &land), s.shade_now(look, &land)), (Some(look), Some(i)));
+                assert!(shade_stripes(look, SHADES[look - 1][i].1).len() > 0);
+            }
+        }
+        // colours of the person's own are none of them
+        s.map.constant_color = "#123456".into();
+        assert_eq!(s.selected(Group::Colour, &land), None);
+    }
+
+    #[test]
+    fn any_cloud_pattern_counts_but_one_set_by_hand_is_kept() {
+        let mut s = project();
+        let land = Land::of(&s.original, 30.0);
+        s.choose(Group::Cloud, 1, &land);
+        s.map.clouds.seed = 386;
+        assert_eq!(s.selected(Group::Cloud, &land), Some(1));
+        let left = s.clone();
+        s.map.clouds.seed = 42;
+        s.keep_own(&land, false, Some(&left));
+        assert_eq!(s.selected(Group::Cloud, &land), Some(KEPT));
+        s.map.clouds.seed = 43;
+        assert_eq!(s.selected(Group::Cloud, &land), Some(1));
     }
 
     #[test]
