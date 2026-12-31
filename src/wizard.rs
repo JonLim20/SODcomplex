@@ -257,8 +257,6 @@ struct Land {
     hi: f32,
     /// where the sea or the biggest lake stands (None: no water found)
     level: Option<f32>,
-    width_m: f32,
-    area_km2: f32,
     cell: f32,
     side: usize,
     /// the satellite picture of this place, once it is here
@@ -268,8 +266,7 @@ struct Land {
 impl Land {
     fn of(g: &Arc<Grid>, cell: f32) -> Land {
         let (lo, hi) = g.min_max();
-        let (w, h) = ((g.w.max(2) - 1) as f32 * cell, (g.h.max(2) - 1) as f32 * cell);
-        Land { key: Arc::as_ptr(g) as usize, lo, hi, level: water_level(g), width_m: w, area_km2: w * h / 1.0e6, cell, side: g.w.max(g.h), sat: None }
+        Land { key: Arc::as_ptr(g) as usize, lo, hi, level: water_level(g), cell, side: g.w.max(g.h), sat: None }
     }
     fn span(&self) -> f32 {
         (self.hi - self.lo).max(1.0)
@@ -689,6 +686,21 @@ impl Snap {
             || self.view.scalebar != o.view.scalebar
             || self.view.compass != o.view.compass
             || !same_arc(&self.custom_tex, &o.custom_tex)
+    }
+
+    /// Stand the north arrow at the edge opposite the scale bar, unless it was moved by hand
+    /// (it starts at the south-east corner). It never stays on the scale bar's own edge.
+    fn arrow_opposite(&mut self) {
+        let v = &mut self.view;
+        if v.compass_position == "SE" || v.compass_position == v.sb_position {
+            v.compass_position = match v.sb_position.as_str() {
+                "N" => "S",
+                "E" => "W",
+                "S" => "N",
+                _ => "E",
+            }
+            .into();
+        }
     }
 
     fn names_layer(&self) -> Option<usize> {
@@ -1536,7 +1548,7 @@ impl JApp {
                     ui.add_space(((full.x - w * 2.0 - 28.0) / 2.0).max(0.0));
                     let cards = [
                         (Mode::Full, "SODcomplex", "The full SODcomplex experience, for geospatial veterans and unrepentant nerds.", "Open the full program: every panel, slider and the code box. You can swap to Wizard Mode at any time.\nPicture: Red Lake, Qikertaq (a built-in sample)"),
-                        (Mode::Wizard, "Wizard Mode", "An easy guided experience: Rapidly make a 3D diorama of anywhere on earth.", "Five short steps from a place on the map to a finished picture. You can swap to the full SODcomplex at any time.\nPicture: Tasik Kenyir, Malaysia. Imagery: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016 & 2017), CC BY 4.0"),
+                        (Mode::Wizard, "Wizard Mode", "An easy guided experience: Rapidly make a 3D diorama of anywhere on earth.", "Five short steps from a place on the map to a finished picture. You can swap to the full SODcomplex at any time.\nPicture: Suungaaciq, Alaska (a built-in sample). Heights: Global Multi-Resolution Topography (GMRT) synthesis, Ryan et al. (2009), CC BY 4.0"),
                     ];
                     for ((mode, name, caption, tip), pic) in cards.into_iter().zip(&pics) {
                         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::click());
@@ -1774,7 +1786,6 @@ impl JApp {
                 }
                 self.group(ui, &mut s, &land, Group::Cloud, "Clouds", 4);
                 self.group(ui, &mut s, &land, Group::Ground, "Ground texture", 3);
-                trees_row(ui, &mut s, &land);
                 self.group(ui, &mut s, &land, Group::Base, "Base colour", 4);
                 self.group(ui, &mut s, &land, Group::Thick, "Base thickness", 3);
             }
@@ -1950,7 +1961,7 @@ impl JApp {
             ("Title", "A heading across the top of your saved pictures".to_string(), title_on, true, Pic::None),
             ("Place names", "Floating names with a line down to the spot".to_string(), names_on, true, Pic::None),
             ("Scale bar", "Shows how far a kilometre is, beside the diorama".to_string(), s.view.scalebar, true, Pic::None),
-            ("North arrow", "Shows which way is north, beside the diorama".to_string(), s.view.compass, true, Pic::None),
+            ("North arrow", "Shows which way is north. It stands on the opposite side of the diorama from the scale bar".to_string(), s.view.compass, true, Pic::None),
             ("Height key", if by_height { "A small key of the heights and their colours".into() } else { "A small key of the heights and their colours. It goes with the By height colours: choose those under Colour and Light first".to_string() }, key_on, by_height, Pic::None),
         ];
         match tiles(ui, 2, &items) {
@@ -1969,9 +1980,13 @@ impl JApp {
                 }
                 None => self.wiz_new_names(s, land),
             },
-            Some(2) => s.view.scalebar = !s.view.scalebar,
+            Some(2) => {
+                s.view.scalebar = !s.view.scalebar;
+                s.arrow_opposite();
+            }
             Some(3) => {
                 s.view.compass = !s.view.compass;
+                s.arrow_opposite();
                 if s.view.compass {
                     // room for it in front of the diorama
                     s.cam.zoom = s.cam.zoom.max(0.82);
@@ -2233,6 +2248,14 @@ impl JApp {
                     self.put(s);
                 }
             }
+            "labels" => {
+                // the scale bar and the north arrow
+                let mut s = self.snap();
+                (s.view.scalebar, s.view.compass) = (true, true);
+                s.arrow_opposite();
+                s.cam.zoom = s.cam.zoom.max(0.82);
+                self.put(s);
+            }
             "export" => self.wiz.export = num(0) as usize,
             _ => {
                 if let Some(g) = GROUPS.into_iter().find(|g| format!("{g:?}") == what) {
@@ -2264,41 +2287,6 @@ fn kept_item(s: &Snap, g: Group, sel: Option<usize>) -> (&'static str, String, b
     } else {
         ("Yours", "As you set it by hand in the full SODcomplex. It stays here, so you can always come back to it".into(), on, true, Pic::None)
     }
-}
-
-/// Woodland, pines and boulders, each on or off. Turning one off only hides it, so a forest set
-/// up by hand comes back as it was.
-fn trees_row(ui: &mut egui::Ui, s: &mut Snap, land: &Land) {
-    title(ui, "On the ground");
-    let kinds = [("tree", "Woodland", "Broadleaf trees in the valleys"), ("pine", "Pines", "Conifers on the hillsides"), ("rock", "Boulders", "Boulders on steep ground")];
-    let on = |s: &Snap, k: &str| s.scatters.iter().any(|x| x.on && x.kind == k);
-    let items: Vec<_> = kinds.iter().map(|(k, n, t)| (*n, format!("{t}. Press again to take them away"), on(s, k), true, Pic::None)).collect();
-    if let Some(i) = tiles(ui, 3, &items) {
-        toggle_trees(s, land, kinds[i].0);
-    }
-}
-
-fn toggle_trees(s: &mut Snap, land: &Land, kind: &str) {
-    let on = s.scatters.iter().any(|x| x.on && x.kind == kind);
-    if s.scatters.iter().any(|x| x.kind == kind) {
-        s.scatters.iter_mut().filter(|x| x.kind == kind).for_each(|x| x.on = !on);
-        return;
-    }
-    use crate::beta::Limits;
-    // heights above the water, so woods stand on land
-    let lo = land.level.unwrap_or(land.lo);
-    let span = (land.hi - lo).max(1.0);
-    let limits = match kind {
-        "tree" => Limits { max_alt: Some([lo + span * 0.5, span * 0.1]), max_slope: Some([25.0, 10.0]), ..Default::default() },
-        "pine" => Limits { min_alt: Some([lo + span * 0.25, span * 0.08]), max_alt: Some([lo + span * 0.75, span * 0.08]), min_slope: Some([8.0, 6.0]), max_slope: Some([40.0, 8.0]), ..Default::default() },
-        _ => Limits { min_slope: Some([25.0, 10.0]), ..Default::default() },
-    };
-    let rock = kind == "rock";
-    let size = crate::objects::visible_size(kind, land.width_m) * if rock { 0.5 } else { 0.6 };
-    let mut f = Scatter::new(kind, Scatter::density_for(if rock { 600.0 } else { 1500.0 }, land.area_km2), size.round().max(1.0));
-    f.limits = limits;
-    f.seed = s.scatters.len() as u32 + 1;
-    s.scatters.push(f);
 }
 
 #[cfg(test)]
@@ -2442,15 +2430,15 @@ mod tests {
     }
 
     #[test]
-    fn trees_set_by_hand_are_hidden_not_removed() {
+    fn north_arrow_stands_opposite_the_scale_bar() {
         let mut s = project();
-        let land = Land::of(&s.original, 30.0);
-        toggle_trees(&mut s, &land, "tree");
-        assert!(s.scatters.len() == 1 && s.scatters[0].on);
-        s.scatters[0].size = 77.0;
-        toggle_trees(&mut s, &land, "tree");
-        assert!(s.scatters.len() == 1 && !s.scatters[0].on);
-        toggle_trees(&mut s, &land, "tree");
-        assert!(s.scatters[0].on && s.scatters[0].size == 77.0);
+        s.arrow_opposite();
+        assert_eq!((s.view.sb_position.as_str(), s.view.compass_position.as_str()), ("W", "E"));
+        s.view.sb_position = "E".into();
+        s.arrow_opposite();
+        assert_eq!(s.view.compass_position, "W");
+        s.view.compass_position = "N".into();
+        s.arrow_opposite();
+        assert_eq!(s.view.compass_position, "N");
     }
 }

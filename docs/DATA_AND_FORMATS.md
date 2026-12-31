@@ -111,9 +111,9 @@ squares.
 | OpenTopoMap | The browsing map only (EOX terrain tiles as a fallback) | `{a,b,c}.tile.opentopomap.org/{z}/{x}/{y}.png` |
 | Nominatim | Place search | `nominatim.openstreetmap.org/search` |
 
-The start page's Wizard Mode picture (`assets/wizard/splash_wizard.jpg`) was made with Sentinel-2
-cloudless 2016: *EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified
-Copernicus Sentinel data 2016 & 2017)*, CC BY 4.0. Wizard Mode downloads that same imagery.
+The start page's Wizard Mode picture (`assets/wizard/splash_wizard.jpg`) shows the Suungaaciq
+sample, whose heights are from GMRT (Ryan et al. 2009, CC BY 4.0). Wizard Mode downloads
+Sentinel-2 cloudless 2016 imagery (CC BY 4.0).
 
 Tiles are fetched with Windows' `curl.exe`, without a window and with timeouts: 60 s per
 tile, 600 s for a GMRT grid. They are cached in `%TEMP%\sodcomplex_tiles` and decoded with
