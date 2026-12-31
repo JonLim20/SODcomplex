@@ -142,8 +142,23 @@ impl FetchUi {
         }
     }
 
-    fn square(&self) -> Option<Square> {
+    pub(super) fn square(&self) -> Option<Square> {
         self.centre.map(|(lat, lon)| Square::new(lat, lon, self.km))
+    }
+    pub(super) fn centre(&self) -> Option<(f64, f64)> {
+        self.centre
+    }
+    /// The name of the search result the square is on (None: not on one, or found by coordinates).
+    pub(super) fn found_here(&self) -> Option<String> {
+        let name = &self.results.iter().find(|r| Some((r.1, r.2)) == self.centre)?.0;
+        let short = name.split(',').next().unwrap_or("").trim();
+        (!short.is_empty() && short.parse::<f64>().is_err()).then(|| short.to_string())
+    }
+    pub(super) fn km(&self) -> f64 {
+        self.km
+    }
+    pub(super) fn set_km(&mut self, km: f64) {
+        self.km = km;
     }
 }
 
@@ -166,22 +181,7 @@ impl JApp {
     /// The Get data view.
     pub(super) fn fetch_view(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.fetch.loaders(&ctx);
-        #[cfg(target_arch = "wasm32")]
-        self.fetch.web_tiles();
-        // first visit: the map opens over the current elevation data, if it has a map position
-        if !self.fetch.started {
-            self.fetch.started = true;
-            if let Some(g) = &self.geo {
-                let c = crate::vector::reproject([g.x0 + g.dx * g.w as f64 / 2.0, g.y0 - g.dy * g.h as f64 / 2.0], g.crs, crate::vector::Crs::Geographic);
-                if c[0].is_finite() && c[1].is_finite() && c[1].abs() < 85.0 {
-                    self.fetch.view_lat = c[1];
-                    self.fetch.view_lon = c[0];
-                    self.fetch.zoom = 10.0;
-                    self.fetch.centre = Some((c[1], c[0]));
-                }
-            }
-        }
+        self.fetch_prepare(&ctx, true);
         ui.horizontal_top(|ui| {
             let h = ui.available_height();
             ui.allocate_ui_with_layout(Vec2::new(300.0, h), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -193,6 +193,26 @@ impl JApp {
             ui.separator();
             self.fetch_map(ui);
         });
+    }
+
+    /// The map's loaders, and (`over_data`) where it opens: over the current elevation data.
+    pub(super) fn fetch_prepare(&mut self, ctx: &egui::Context, over_data: bool) {
+        self.fetch.loaders(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.fetch.web_tiles();
+        // first visit: the map opens over the current elevation data, if it has a map position
+        if over_data && !self.fetch.started {
+            self.fetch.started = true;
+            if let Some(g) = &self.geo {
+                let c = crate::vector::reproject([g.x0 + g.dx * g.w as f64 / 2.0, g.y0 - g.dy * g.h as f64 / 2.0], g.crs, crate::vector::Crs::Geographic);
+                if c[0].is_finite() && c[1].is_finite() && c[1].abs() < 85.0 {
+                    self.fetch.view_lat = c[1];
+                    self.fetch.view_lon = c[0];
+                    self.fetch.zoom = 10.0;
+                    self.fetch.centre = Some((c[1], c[0]));
+                }
+            }
+        }
     }
 
     /// Searches and downloads that have finished.
@@ -217,6 +237,9 @@ impl JApp {
         let done = self.fetch.running.as_ref().and_then(|r| r.rx.try_recv().ok());
         if let Some(result) = done {
             let r = self.fetch.running.take().unwrap();
+            if self.wiz_fetched(&result) {
+                return;
+            }
             match result {
                 Ok(path) => {
                     self.output.push((format!("Saved the {} {}", r.what, path.display()), false));
@@ -237,7 +260,7 @@ impl JApp {
         }
     }
 
-    fn fetch_go_to(&mut self, lat: f64, lon: f64) {
+    pub(super) fn fetch_go_to(&mut self, lat: f64, lon: f64) {
         let f = &mut self.fetch;
         f.view_lat = lat;
         f.view_lon = lon;
@@ -245,16 +268,11 @@ impl JApp {
         f.centre = Some((lat, lon));
     }
 
-    fn fetch_controls(&mut self, ui: &mut egui::Ui) {
+    /// The search box and what it found. Returns the name of a result that was just chosen.
+    pub(super) fn fetch_find(&mut self, ui: &mut egui::Ui, width: f32) -> Option<String> {
         let f = &mut self.fetch;
-        ui.label(RichText::new("Get elevation and imagery").strong().size(16.0));
-        ui.small("Click the map to place the square; drag to move around, scroll to zoom.");
-        ui.add_space(6.0);
-
-        // ---- find a place
-        ui.label(RichText::new("Find a place").strong());
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut f.search).desired_width(200.0).hint_text("name, or latitude, longitude"));
+            let r = ui.add(egui::TextEdit::singleline(&mut f.search).desired_width(width).hint_text("name, or latitude, longitude"));
             let go = ui.add_enabled(f.searching.is_none() && !f.search.trim().is_empty(), egui::Button::new("Search")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if go && f.searching.is_none() && !f.search.trim().is_empty() {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -295,16 +313,27 @@ impl JApp {
                 ui.small("Searching…");
             });
         }
-        let mut go: Option<(f64, f64)> = None;
+        let mut go: Option<(f64, f64, String)> = None;
         for (name, lat, lon) in &f.results {
             if ui.selectable_label(false, RichText::new(name).small()).on_hover_text(format!("{lat:.4}, {lon:.4}")).clicked() {
-                go = Some((*lat, *lon));
+                go = Some((*lat, *lon, name.clone()));
             }
         }
-        if let Some((lat, lon)) = go {
+        go.map(|(lat, lon, name)| {
             self.fetch.results.clear();
             self.fetch_go_to(lat, lon);
-        }
+            name.split(',').next().unwrap_or("").trim().to_string()
+        })
+    }
+
+    fn fetch_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Get elevation and imagery").strong().size(16.0));
+        ui.small("Click the map to place the square; drag to move around, scroll to zoom.");
+        ui.add_space(6.0);
+
+        // ---- find a place
+        ui.label(RichText::new("Find a place").strong());
+        self.fetch_find(ui, 200.0);
         let f = &mut self.fetch;
         ui.add_space(6.0);
 
@@ -471,7 +500,7 @@ impl JApp {
     }
 
     /// The web map with the sampling square (and the current elevation data's outline).
-    fn fetch_map(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn fetch_map(&mut self, ui: &mut egui::Ui) {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(222, 228, 232));
