@@ -1991,6 +1991,22 @@ impl JApp {
                         self.wiz_go(self.wiz.tab + 1);
                     }
                 });
+            } else {
+                // the last step: keep it all for another day
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let again = self.project_path.is_some();
+                    let mut tip = String::from("Keeps the whole scene, with every choice you made, so you can open it another day from the Place step, or in the full SODcomplex. ");
+                    tip += match (cfg!(target_arch = "wasm32"), again) {
+                        (true, _) => "It is kept in this browser, and a copy is saved as a file. Open it in this same browser, which also keeps the map data it needs",
+                        (false, false) => "You choose where the file goes. Open it on this same computer, which also keeps the map data it needs",
+                        (false, true) => "It goes to the same file as last time",
+                    };
+                    let b = egui::Button::new(RichText::new(if again { "Save project again" } else { "Save project for later…" }).size(15.0).color(BLUE)).fill(Color32::WHITE).stroke(Stroke::new(1.5f32, BLUE)).rounding(9.0);
+                    if ui.add_enabled(!self.wiz.opening && self.wiz.making.is_none(), b).on_hover_text(tip).on_disabled_hover_text("Your diorama is on its way. This is ready in a moment").clicked() {
+                        self.wiz.note = (String::new(), false);
+                        self.save_project();
+                    }
+                });
             }
         });
     }
@@ -2397,18 +2413,6 @@ impl JApp {
         let credit = crate::credits::lines();
         if !credit.is_empty() {
             ui.label(RichText::new(format!("Data credit: {}", credit.join("; "))).size(12.0).color(SOFT)).on_hover_text("This diorama uses downloaded data whose makers ask to be credited. Give this credit wherever you show it");
-        }
-        title(ui, "Not finished yet?");
-        let again = self.project_path.is_some();
-        let mut tip = String::from("Keeps the whole scene, with every choice you made, so you can open it another day from the Place step, or in the full SODcomplex. ");
-        tip += match (cfg!(target_arch = "wasm32"), again) {
-            (true, _) => "It is kept in this browser, and a copy is saved as a file. Open it in this same browser, which also keeps the map data it needs",
-            (false, false) => "You choose where the file goes. Open it on this same computer, which also keeps the map data it needs",
-            (false, true) => "It goes to the same file as last time",
-        };
-        if tiles(ui, 1, &[(if again { "Save the project again" } else { "Save the project for later…" }, tip, false, true, Pic::None)]).is_some() {
-            self.wiz.note = (String::new(), false);
-            self.save_project();
         }
     }
 
