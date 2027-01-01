@@ -60,7 +60,7 @@ Environment variables used by the automatic checks:
 
 | Variable | Effect |
 |---|---|
-| `JT_WIZARD="wizard;example redlake;tab 1;Light 2"` | With `--screenshot`: start on the start page and take these steps in turn (`splash`, `wizard`, `full`, `tab n`, `example key`, `make lat lon km name`, `undo`, `shade n`, `cover percent`, `labels`, or a group of choices and its number; see `wiz_script`) |
+| `JT_WIZARD="wizard;example redlake;tab 1;Light 2"` | With `--screenshot`: start on the start page and take these steps in turn (`splash`, `wizard`, `full`, `tab n`, `example key`, `make lat lon km name`, `undo`, `shade n`, `cover percent`, `title words`, `save file`, `open file`, `labels`, or a group of choices and its number; see `wiz_script`) |
 | `JT_TAB=fetch` | Start on the Get data view |
 | `JT_FETCH_TEST=<folder>` | Download a small test square into the folder and open it (checks the downloader end to end) |
 | `JT_POINT_TEST=<file.geojson>` | Make a point layer in that file and add points to it without clicking (checks the "New point layer" tool) |

@@ -65,7 +65,8 @@ keeps settings made by hand as an extra "Yours" choice per group (`keep_own`), a
 made there pushes the project as it was (`Snap`, large parts shared) for Undo. `painted` holds
 the samples' colour layers with their altitudes moved to the new place's heights, `water_level`
 finds the sea or the largest lake, and `wiz_make` downloads a place without asking for files.
-The pictures are in `assets/wizard/`.
+`remember_project` lists the projects saved last (the browser keeps its own copies), and
+`wiz_open_project` opens one again. The pictures are in `assets/wizard/`.
 
 ### `autoscene.rs`: the Auto Generate Scene view
 A form (the person's data: the open elevation, a colour raster, vector files, OBJ models and

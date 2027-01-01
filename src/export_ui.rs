@@ -62,8 +62,14 @@ impl JApp {
     }
 
     pub(super) fn open_project_path(&mut self, p: &std::path::Path) {
+        if self.wizard_on() {
+            self.wiz_open_project(p);
+            return;
+        }
         match crate::vfs::read_to_string(p) {
             Ok(code) => {
+                // (only a project with a title names one)
+                self.extras = Default::default();
                 self.output.push((format!("Opened project {}", p.display()), false));
                 // in the browser, saving goes to a download rather than back over the opened file
                 if !cfg!(target_arch = "wasm32") {

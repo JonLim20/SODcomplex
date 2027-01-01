@@ -61,6 +61,8 @@ pub enum Effect {
     Plot3D { texture: Arc<Img>, hm: Arc<Grid>, view: View3D, cam: Camera },
     Camera(Camera),
     View(View3D),
+    /// the title, picture on top and vignette of every picture made from now on
+    Extras(crate::hq::SnapshotExtras),
     Clouds(Option<CloudParams>),
     /// A 3D picture: `extras`/`dof` override the panel's snapshot extras and depth of field;
     /// `hq` asks for the high-quality render.
@@ -889,6 +891,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         ],
         "render_mist" => &["amount", "depth", "settle", "patchiness", "patch_size", "seed", "color", "clear_mist"],
         "render_haze" => &["amount", "start", "color", "clear_haze"],
+        "picture_extras" => &["title_text", "title_color", "title_size", "title_font", "title_just", "title_offset", "title_bar_color", "title_bar_alpha", "image_overlay", "image_overlay_alpha", "vignette", "vignette_color", "vignette_radius"],
         "plot_map" => &["hillshade", "rotate", "asp", "title_text"],
         "plot_3d" => &[
             "hillshade", "heightmap", "zscale", "baseshape", "solid", "soliddepth", "solidcolor", "solidlinecolor", "shadow", "shadowdepth", "shadowcolor",
@@ -962,7 +965,7 @@ pub const COMMANDS: &[&str] = &[
     "print", "help", "add_colour_layer", "add_layer_displacement", "ls", "create_texture", "sphere_shade", "height_shade", "constant_shade",
     "ray_shade", "lamb_shade", "ambient_shade", "detect_water", "add_water", "add_shadow", "add_overlay", "generate_raster_overlay",
     "render_vector_3d", "render_label", "render_legend", "render_points", "generate_vector_overlay", "add_vector_layer",
-    "generate_contour_overlay", "cloud_shade", "render_clouds", "render_mist", "render_haze", "plot_map", "plot_3d", "render_camera", "render_water", "render_snapshot",
+    "generate_contour_overlay", "cloud_shade", "render_clouds", "render_mist", "render_haze", "picture_extras", "plot_map", "plot_3d", "render_camera", "render_water", "render_snapshot",
     "save_png", "save_obj", "add_object", "scatter_objects", "save_html", "render_base_picture", "render_scalebar",
     "generate_scalebar_overlay", "render_compass", "generate_compass_overlay", "render_movie", "render_depth", "render_highquality",
     "save_matrix", "save_3dprint", "c",
@@ -2325,6 +2328,12 @@ impl<'a> Interp<'a> {
                 self.out.effects.push(Effect::View(self.view.clone()));
                 Ok(Value::Null)
             }
+            "picture_extras" => {
+                let mut x = snapshot_extras(a)?.unwrap_or_default();
+                x.overlay_alpha = a.f("image_overlay_alpha", x.overlay_alpha)?.clamp(0.0, 1.0);
+                self.out.effects.push(Effect::Extras(x));
+                Ok(Value::Null)
+            }
             "render_haze" => {
                 let d = crate::mist::Haze::default();
                 self.view.haze = crate::mist::Haze {
@@ -2836,6 +2845,28 @@ mod tests {
         let (e, k, _) = exaggeration("use_heightmap(\"a.tif\", beta_refine = 4)\nplot_3d(m, hm, zscale = 15)", 30.0).unwrap();
         assert_eq!(k, 1);
         assert!((e - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_pictures_title_is_saved_and_read_back() {
+        let run = |x: &crate::hq::SnapshotExtras| {
+            let code = x.to_code().unwrap();
+            let stage = |_: &str| {};
+            let g = Arc::new(Grid { w: 2, h: 2, data: vec![0.0; 4] });
+            let out = Interp::new(g, View3D::default(), Camera::default(), &stage).run(&code);
+            assert!(!out.log.iter().any(|(_, e)| *e), "{code}\n{:?}", out.log);
+            out.effects.into_iter().find_map(|e| if let Effect::Extras(x) = e { Some(x) } else { None }).unwrap()
+        };
+        let d = crate::hq::SnapshotExtras::default();
+        assert_eq!(d.to_code(), None);
+        let plain = crate::hq::SnapshotExtras { title: "Mont \"Blanc\" \\ Zürich's".into(), ..d.clone() };
+        assert_eq!(run(&plain), plain);
+        let all = crate::hq::SnapshotExtras {
+            title_color: "#102030".into(), title_size: 44.0, title_font: "Georgia".into(), title_just: "right".into(), title_offset: [12.0, 34.0],
+            title_bar: true, title_bar_color: "#ffeedd".into(), title_bar_alpha: 0.25, overlay_path: Some("C:/maps/logo.png".into()), overlay_alpha: 0.6,
+            vignette: 0.35, vignette_color: "#200000".into(), vignette_radius: 0.9, ..plain
+        };
+        assert_eq!(run(&all), all);
     }
 
     #[test]

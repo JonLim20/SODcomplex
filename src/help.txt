@@ -242,6 +242,10 @@ Quick start
       (0 to 1); start = where it begins (0 = the near edge, 0.5 = halfway across);
       color = "background" melts into the background, or give a colour;
       clear_haze = TRUE (remove it)
+  picture_extras(title_text = "Kayira", title_color = "black", title_size = 30, ...)
+      The title, picture on top and vignette of every picture and film made from now on (saved
+      with the project). The same settings as render_snapshot, and image_overlay_alpha = 1;
+      picture_extras() takes them all off
 
 
 7. 3D LABELS AND POINTS (after plot_3d)

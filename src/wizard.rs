@@ -749,10 +749,8 @@ impl Snap {
             if since.is_some_and(|s| self.same(s, g)) && !by_code {
                 continue;
             }
-            // (any pattern and amount count as the wizard's clouds, so look at what was set by hand)
-            let by_hand = g == Group::Cloud
-                && self.clouds3d
-                && (since.is_some() || self.selected(g, land).is_some_and(|i| i != KEPT && self.usual_cover(i, land) != self.map.clouds.cloud_cover));
+            // (a coverage of their own needs no keeping on the way in: it stays whichever cloud is pressed)
+            let by_hand = g == Group::Cloud && since.is_some() && self.clouds3d;
             if by_code || by_hand || self.selected(g, land).is_none() {
                 self.kept[g as usize] = Some(KeptOne { example, from: from.clone() });
             }
@@ -847,6 +845,10 @@ pub struct Wizard {
     /// the colours last used for each of the three looks that have a choice of them
     shades: [usize; 3],
     title: String,
+    /// projects saved last, newest first
+    saved: Vec<PathBuf>,
+    /// the name of the place in the project being opened
+    opening_name: Option<String>,
     place: String,
     place_at: Option<(f64, f64)>,
     export: usize,
@@ -892,6 +894,41 @@ fn start_file() -> PathBuf {
     }
 }
 
+/// How many saved projects are remembered (the first few are shown).
+const SAVED_KEPT: usize = 12;
+/// Before a path in `preset_ask`: the question is about a saved project.
+pub(super) const SAVED_PROJECT: &str = "project:";
+
+/// The list of projects saved last, newest first, one path a line.
+fn saved_list() -> PathBuf {
+    if cfg!(target_arch = "wasm32") {
+        PathBuf::from("/local/saved_projects.txt")
+    } else {
+        JApp::autosave_file().with_file_name("saved_projects.txt")
+    }
+}
+/// A saved project's name as people read it ("Red_Lake_sodcomplex.R" is "Red Lake").
+pub(super) fn project_label(p: &Path) -> String {
+    let s = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    s.trim_end_matches("_sodcomplex").replace('_', " ").trim().to_string()
+}
+/// A name that can be a file's on any system.
+fn file_words(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|.".contains(c) { ' ' } else { c }).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join("_");
+    if s.is_empty() { "project".into() } else { s.chars().take(60).collect() }
+}
+/// The elevation file a project's code opens, if it opens one.
+fn project_data(code: &str) -> Option<&str> {
+    let rest = code.lines().find_map(|l| l.trim_start().strip_prefix("use_heightmap(\""))?;
+    rest.split_once('"').map(|(p, _)| p)
+}
+/// The place's name in the first line of a project's code.
+fn project_place(code: &str) -> Option<&str> {
+    let (_, n) = code.lines().next()?.split_once("made from the panel settings (")?;
+    n.strip_suffix(')').filter(|n| !n.is_empty())
+}
+
 impl Wizard {
     /// `quiet`: opened with a file, a script or for an automatic check, so no start page.
     pub fn new(ctx: &egui::Context, quiet: bool) -> Wizard {
@@ -929,6 +966,8 @@ impl Wizard {
             level: None,
             shades: [0; 3],
             title: String::new(),
+            saved: crate::vfs::read_to_string(saved_list()).unwrap_or_default().lines().map(PathBuf::from).filter(|p| crate::vfs::metadata(p).is_ok()).take(SAVED_KEPT).collect(),
+            opening_name: None,
             place: String::new(),
             place_at: None,
             export: 0,
@@ -1157,6 +1196,11 @@ impl JApp {
         }
         if self.wiz.opening && settled {
             self.wiz.opening = false;
+            if let Some(n) = self.wiz.opening_name.take() {
+                // (its data goes by the name of the file, the project knows the place)
+                self.data_name = n;
+                self.last_saved_code = self.make_code();
+            }
             // the example's edge line in a shade that goes with its base
             if self.wiz.example && self.view.solidlinecolor.as_deref() == Some("grey30") {
                 self.view.solidlinecolor = Some(edge_for(&self.view.solidcolor));
@@ -1173,7 +1217,9 @@ impl JApp {
             // what the full program would say in its Output panel
             self.wiz.seen_output = self.wiz.seen_output.min(self.output.len());
             for (t, err) in &self.output[self.wiz.seen_output..] {
-                if *err || t.starts_with("Saved") {
+                if t.starts_with("Saved the project") {
+                    self.wiz.note = ("Your project is saved. To carry on with it another day, open it from the Place step.".into(), false);
+                } else if *err || t.starts_with("Saved") {
                     self.wiz.note = (t.clone(), *err);
                 }
             }
@@ -1371,6 +1417,83 @@ impl JApp {
             self.wiz.level = None;
             self.wiz.place.clear();
         }
+    }
+
+    // -------------------------------------------------------------- saved projects
+
+    /// The file name to suggest for the project: its title, or else its place. (In the browser
+    /// there is no dialog to choose another, so an earlier project's name isn't used again.)
+    pub(super) fn project_file_name(&self) -> String {
+        let t = self.extras.title.trim();
+        let name = if t.is_empty() { self.html_title() } else { t.to_string() };
+        let name = name.strip_suffix(".tif").or_else(|| name.strip_suffix(".tiff")).unwrap_or(&name);
+        let name = file_words(name);
+        if cfg!(target_arch = "wasm32") {
+            let taken = |n: &str| crate::vfs::metadata(format!("/local/projects/{n}_sodcomplex.R")).is_ok();
+            if taken(&name) {
+                if let Some(n) = (2..1000).map(|i| format!("{name}_{i}")).find(|n| !taken(n)) {
+                    return format!("{n}_sodcomplex.R");
+                }
+            }
+        }
+        format!("{name}_sodcomplex.R")
+    }
+
+    /// A project was saved: Wizard Mode offers it again. The browser keeps a copy of its own, as
+    /// the program can't read what was downloaded.
+    pub(super) fn remember_project(&mut self, p: &Path) {
+        let p = if cfg!(target_arch = "wasm32") {
+            let kept = PathBuf::from("/local/projects").join(p.file_name().unwrap_or_default());
+            if crate::vfs::write(&kept, &self.last_saved_code).is_err() {
+                return;
+            }
+            kept
+        } else {
+            p.to_path_buf()
+        };
+        self.wiz.saved.retain(|q| *q != p && crate::vfs::metadata(q).is_ok());
+        self.wiz.saved.insert(0, p);
+        self.wiz.saved.truncate(SAVED_KEPT);
+        let f = saved_list();
+        if let Some(d) = f.parent() {
+            let _ = crate::vfs::create_dir_all(d);
+        }
+        let _ = crate::vfs::write(f, self.wiz.saved.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+    }
+
+    /// Open a saved project in Wizard Mode, asking first when there are changes not saved yet.
+    pub(super) fn wiz_open_project(&mut self, p: &Path) {
+        if !self.wiz_untouched() && self.make_code() != self.last_saved_code {
+            self.preset_ask = Some(format!("{SAVED_PROJECT}{}", p.display()));
+        } else {
+            self.wiz_load_project(p);
+        }
+    }
+
+    pub(super) fn wiz_load_project(&mut self, p: &Path) {
+        let code = match crate::vfs::read_to_string(p) {
+            Ok(c) => c,
+            Err(e) => {
+                self.wiz.note = (format!("\"{}\" couldn't be opened, so nothing was changed. ({e})", project_label(p)), true);
+                self.wiz.saved.retain(|q| q != p);
+                return;
+            }
+        };
+        if let Some(d) = project_data(&code).filter(|d| crate::vfs::metadata(d).is_err()) {
+            self.wiz.note = (format!("\"{}\" needs its elevation file, {d}, which isn't here any more. Nothing was changed.", project_label(p)), true);
+            return;
+        }
+        self.wiz_mark();
+        self.reset_project();
+        // saving again goes to the same file (in the browser, a download of the same name)
+        self.project_path = Some(if cfg!(target_arch = "wasm32") { PathBuf::from("/downloads").join(p.file_name().unwrap_or_default()) } else { p.to_path_buf() });
+        self.wiz_example();
+        self.wiz.example = false;
+        self.wiz.tab = 0;
+        self.wiz.note = (String::new(), false);
+        self.wiz.opening_name = Some(project_place(&code).map(|n| n.to_string()).unwrap_or_else(|| project_label(p)));
+        self.code = code;
+        self.run_code();
     }
 
     // -------------------------------------------------------------- the little pictures
@@ -2275,6 +2398,18 @@ impl JApp {
         if !credit.is_empty() {
             ui.label(RichText::new(format!("Data credit: {}", credit.join("; "))).size(12.0).color(SOFT)).on_hover_text("This diorama uses downloaded data whose makers ask to be credited. Give this credit wherever you show it");
         }
+        title(ui, "Not finished yet?");
+        let again = self.project_path.is_some();
+        let mut tip = String::from("Keeps the whole scene, with every choice you made, so you can open it another day from the Place step, or in the full SODcomplex. ");
+        tip += match (cfg!(target_arch = "wasm32"), again) {
+            (true, _) => "It is kept in this browser, and a copy is saved as a file. Open it in this same browser, which also keeps the map data it needs",
+            (false, false) => "You choose where the file goes. Open it on this same computer, which also keeps the map data it needs",
+            (false, true) => "It goes to the same file as last time",
+        };
+        if tiles(ui, 1, &[(if again { "Save the project again" } else { "Save the project for later…" }, tip, false, true, Pic::None)]).is_some() {
+            self.wiz.note = (String::new(), false);
+            self.save_project();
+        }
     }
 
     /// Where on earth: search, square size, the button, and the finished examples.
@@ -2299,6 +2434,15 @@ impl JApp {
         let tip = if self.fetch.running.is_some() { "Your diorama is on its way" } else if have { "Fetches the heights and the satellite colours for the square, then builds the 3D diorama. No files to choose" } else { "Choose a place first: search for it, or click the map" };
         if big_button(ui, "Make my diorama", tip, have && self.fetch.running.is_none()) {
             self.wiz_make();
+        }
+        if !self.wiz.saved.is_empty() {
+            title(ui, "Or carry on with a saved project");
+            let free = self.fetch.running.is_none();
+            let names: Vec<(String, PathBuf)> = self.wiz.saved.iter().take(3).map(|p| (project_label(p), p.clone())).collect();
+            let items: Vec<_> = names.iter().map(|(n, p)| (n.as_str(), format!("Open this project as you saved it{}", if cfg!(target_arch = "wasm32") { String::new() } else { format!(": {}", p.display()) }), false, free, Pic::None)).collect();
+            if let Some(i) = tiles(ui, 3, &items) {
+                self.wiz_open_project(&names[i].1);
+            }
         }
         title(ui, "Or open a finished example");
         let own = "Open an elevation file of your own: GeoTIFF, .asc, CSV or greyscale PNG";
@@ -2327,6 +2471,10 @@ impl JApp {
                 }
             }
             None => {}
+        }
+        ui.add_space(4.0);
+        if tiles(ui, 1, &[("Open a saved project…", "Choose a project you saved before, here or in the full SODcomplex (a file ending in .R)".into(), false, free, Pic::None)]).is_some() {
+            self.open_project_dialog();
         }
         if !self.wiz_untouched() {
             ui.add_space(8.0);
@@ -2430,6 +2578,17 @@ impl JApp {
                 s.arrow_opposite();
                 s.cam.zoom = s.cam.zoom.max(0.82);
                 self.put(s);
+            }
+            // save the project to a file, and open one
+            "save" => {
+                let p = PathBuf::from(rest.join(" "));
+                self.project_path = Some(p.clone());
+                self.save_project_to(&p, false);
+            }
+            "open" => self.wiz_load_project(Path::new(&rest.join(" "))),
+            "title" => {
+                self.extras.title = rest.join(" ");
+                self.wiz.title = self.extras.title.clone();
             }
             "export" => self.wiz.export = num(0) as usize,
             _ => {
@@ -2573,11 +2732,12 @@ mod tests {
         let kept = s.kept[Group::Cloud as usize].clone().unwrap();
         s.take(&kept.from, Group::Cloud);
         assert_eq!(s.map.clouds.cloud_cover, 0.9);
+        // one of the wizard's clouds with another amount is still that cloud, as in a saved project
         let mut s = project();
         s.choose(Group::Cloud, 1, &land);
         s.map.clouds.cloud_cover = 0.9;
         s.keep_own(&land, false, None);
-        assert_eq!(s.selected(Group::Cloud, &land), Some(KEPT));
+        assert_eq!(s.selected(Group::Cloud, &land), Some(1));
     }
 
     #[test]
@@ -2586,6 +2746,18 @@ mod tests {
             assert!(flash_glow(t) < 1e-3);
             assert!(flash_glow(t + 0.25) > 0.999);
         }
+    }
+
+    #[test]
+    fn saved_projects_have_readable_names() {
+        assert_eq!(file_words("Red Lake, Qikertaq"), "Red_Lake,_Qikertaq");
+        assert_eq!(file_words("45.98° N / 7.66° E"), "45_98°_N_7_66°_E");
+        assert_eq!(file_words(" ?"), "project");
+        assert_eq!(project_label(Path::new("/a/b/Red_Lake,_Qikertaq_sodcomplex.R")), "Red Lake, Qikertaq");
+        let code = "# SODcomplex script made from the panel settings (Matterhorn (CH))\n# Edit\n# Elevation data\nuse_heightmap(\"C:/x y/a.tif\", detail = 1)\n";
+        assert_eq!(project_place(code), Some("Matterhorn (CH)"));
+        assert_eq!(project_data(code), Some("C:/x y/a.tif"));
+        assert_eq!(project_data("use_heightmap(sample = \"kayira\")"), None);
     }
 
     #[test]
