@@ -287,8 +287,9 @@ impl Land {
 
 /// A satellite picture as the wizard shows it: a little brighter than it comes, because the
 /// diorama's shadows are laid over it.
-fn photo(data: Arc<crate::raster::Raster>) -> RasterLayer {
-    let style = RasterStyle { gamma: 1.5, ..RasterStyle::for_raster(&data) };
+/// `sharpen`: how crisp it was made before.
+fn photo(data: Arc<crate::raster::Raster>, sharpen: f32) -> RasterLayer {
+    let style = RasterStyle { gamma: 1.5, sharpen, ..RasterStyle::for_raster(&data) };
     RasterLayer { data, style }
 }
 
@@ -463,6 +464,15 @@ impl Snap {
         }
     }
 
+    /// Whether the colours are the same but for how crisp the picture is: that is the slider's.
+    fn same_colours(&self, o: &Snap) -> bool {
+        let mut t = self.clone();
+        if let (Some(a), Some(b)) = (&mut t.map.raster, &o.map.raster) {
+            (a.style.sharpen, a.style.sharpen_radius) = (b.style.sharpen, b.style.sharpen_radius);
+        }
+        t.same(o, Group::Colour)
+    }
+
     /// Take a group's settings from another project.
     fn take(&mut self, o: &Snap, g: Group) {
         let (a, b) = (&mut self.map, &o.map);
@@ -535,7 +545,12 @@ impl Snap {
                         m.surface = Surface::Constant;
                         m.constant_color = "#ffffff".into();
                         if let Some(s) = &land.sat {
-                            m.raster = Some(s.clone());
+                            let mut s = s.clone();
+                            // (how crisp it is stays as it was set)
+                            if let Some(r) = m.raster.as_ref().filter(|r| Arc::ptr_eq(&r.data, &s.data)) {
+                                (s.style.sharpen, s.style.sharpen_radius) = (r.style.sharpen, r.style.sharpen_radius);
+                            }
+                            m.raster = Some(s);
                         }
                     }
                     1..=3 => self.shade(i, 0),
@@ -692,7 +707,7 @@ impl Snap {
 
     /// Which choice a group's settings are: one of the wizard's, the kept ones, or neither.
     fn selected(&self, g: Group, land: &Land) -> Option<usize> {
-        let kept = || self.kept[g as usize].as_ref().is_some_and(|k| self.same(&k.from, g));
+        let kept = || self.kept[g as usize].as_ref().is_some_and(|k| if g == Group::Colour { self.same_colours(&k.from) } else { self.same(&k.from, g) });
         // (a cloud pattern set by hand is worth keeping, though any pattern counts as "Puffy")
         if g == Group::Cloud && kept() {
             return Some(KEPT);
@@ -709,6 +724,12 @@ impl Snap {
             }
             let mut t = self.clone();
             t.choose(g, i, land);
+            if g == Group::Colour && i == 0 {
+                if self.same_colours(&t) {
+                    return Some(0);
+                }
+                continue;
+            }
             if g == Group::Cloud {
                 // (any pattern, and any amount: that is the slider's)
                 t.map.clouds.seed = self.map.clouds.seed;
@@ -750,7 +771,10 @@ impl Snap {
                 continue;
             }
             // (a coverage of their own needs no keeping on the way in: it stays whichever cloud is pressed)
-            let by_hand = g == Group::Cloud && since.is_some() && self.clouds3d;
+            let by_hand = since.is_some()
+                && (g == Group::Cloud && self.clouds3d
+                    // (their own colours, with the picture made crisper or softer since)
+                    || g == Group::Colour && self.selected(g, land) == Some(KEPT));
             if by_code || by_hand || self.selected(g, land).is_none() {
                 self.kept[g as usize] = Some(KeptOne { example, from: from.clone() });
             }
@@ -866,6 +890,8 @@ pub struct Wizard {
     worker: Worker<ThumbJob, (ThumbKey, usize, egui::ColorImage)>,
     thumb_key: Option<ThumbKey>,
     thumb_todo: Vec<usize>,
+    /// how crisp the satellite photo was last made, for the next place's photo
+    sharpen: f32,
     thumbs: Vec<Option<egui::TextureHandle>>,
     pictures: Vec<egui::TextureHandle>,
     /// steps for automatic checks (JT_WIZARD)
@@ -983,6 +1009,7 @@ impl Wizard {
             worker,
             thumb_key: None,
             thumb_todo: Vec::new(),
+            sharpen: 0.0,
             thumbs: vec![None; Group::Colour.choices().len()],
             pictures: Vec::new(),
             script,
@@ -1006,7 +1033,7 @@ impl JApp {
         // a satellite picture that is already on this place (from the full program, or a saved project)
         if land.sat.is_none() {
             if let Some(r) = self.map.raster.as_ref().filter(|r| r.data.path.contains("cloudless")) {
-                land.sat = Some(photo(r.data.clone()));
+                land.sat = Some(photo(r.data.clone(), r.style.sharpen));
             }
         }
         land.clone()
@@ -1208,6 +1235,11 @@ impl JApp {
             let land = self.land();
             let mut s = self.snap();
             s.kept = Default::default();
+            // a saved project that the panel's settings make up in full has no picture made by
+            // hand-written code to keep
+            if self.code.trim() == self.make_code().trim() {
+                s.custom_tex = None;
+            }
             s.keep_own(&land, self.wiz.example, None);
             self.wiz.title = self.extras.title.clone();
             self.wiz.kept = s.kept;
@@ -1384,7 +1416,7 @@ impl JApp {
                 Ok(r) => {
                     self.land();
                     if let Some(l) = &mut self.wiz.land {
-                        l.sat = Some(photo(Arc::new(r)));
+                        l.sat = Some(photo(Arc::new(r), self.wiz.sharpen));
                     }
                     let land = self.land();
                     let mut s = self.snap();
@@ -1537,6 +1569,9 @@ impl JApp {
         t.choose(Group::Colour, i, land);
         if (1..=3).contains(&i) {
             t.shade(i, self.wiz.shades[i - 1]);
+        }
+        if let Some(r) = &mut t.map.raster {
+            r.style.sharpen = 0.0;
         }
         t.choose(Group::Light, 1, land);
         let (mut map, mut view) = (t.map, t.view);
@@ -2149,6 +2184,7 @@ impl JApp {
             if let Some(look @ 1..=3) = sel {
                 self.shade_row(ui, s, land, look);
             }
+            self.sharpness_row(ui, s);
             title(ui, "Or paint it like somewhere else");
             let b: Vec<_> = (4..8).map(|i| item(self, i)).collect();
             hit = tiles(ui, cols, &b).map(|i| i + 4).or(hit);
@@ -2192,6 +2228,22 @@ impl JApp {
                 }
             }
         });
+    }
+
+    /// How crisp the satellite photo is, while a photo colours the land.
+    fn sharpness_row(&mut self, ui: &mut egui::Ui, s: &mut Snap) {
+        if let Some(r) = s.map.raster.as_mut().filter(|r| r.style.show && crate::raster::can_sharpen(&r.data)) {
+            let tip = "Makes ridges, rivers and field edges in the photo stand out more crisply. Left is the photo as it came, the middle suits most places, right is very crisp and can look grainy over forest. Your amount stays when you try other colours or another place";
+            ui.horizontal(|ui| {
+                ui.label("Photo sharpness").on_hover_text(tip);
+                ui.spacing_mut().slider_width = 160.0;
+                let mut c = r.style.sharpen * 100.0;
+                if ui.add(egui::Slider::new(&mut c, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).on_hover_text(tip).changed() {
+                    r.style.sharpen = c / 100.0;
+                }
+                self.wiz.sharpen = r.style.sharpen;
+            });
+        }
     }
 
     /// A choice was pressed.
@@ -2564,6 +2616,15 @@ impl JApp {
                 self.wiz_push(before);
                 self.put(s);
             }
+            "sharp" => {
+                let mut s = self.snap();
+                let before = s.clone();
+                if let Some(r) = &mut s.map.raster {
+                    r.style.sharpen = num(0) as f32 / 100.0;
+                }
+                self.wiz_push(before);
+                self.put(s);
+            }
             "sun" => (self.map.sun_angle, self.map.sun_altitude) = (num(0) as f32, num(1) as f32),
             "shade" => {
                 let land = self.land();
@@ -2742,6 +2803,47 @@ mod tests {
         s.map.clouds.cloud_cover = 0.9;
         s.keep_own(&land, false, None);
         assert_eq!(s.selected(Group::Cloud, &land), Some(1));
+    }
+
+    fn satellite() -> RasterLayer {
+        let band: Vec<f32> = (0..1600).map(|i| (i % 251) as f32).collect();
+        let r = crate::raster::Raster {
+            name: String::new(), path: "s2cloudless.tif".into(), w: 40, h: 40, bands: vec![band; 3], colour: true, geo: None, min: 0.0, max: 1.0, info: String::new(),
+            full_scale: 255.0, band_min: vec![], band_max: vec![], band_lo: vec![], band_hi: vec![], stats: vec![], classes: None,
+        };
+        photo(Arc::new(r), 0.0)
+    }
+
+    #[test]
+    fn photo_sharpness_is_the_sliders_and_stays_between_colours() {
+        let mut s = project();
+        let land = Land { sat: Some(satellite()), ..Land::of(&s.original, 30.0) };
+        s.choose(Group::Colour, 0, &land);
+        s.map.raster.as_mut().unwrap().style.sharpen = 0.6;
+        assert_eq!(s.selected(Group::Colour, &land), Some(0));
+        for i in [1, 4, 0] {
+            s.choose(Group::Colour, i, &land);
+            assert_eq!(s.selected(Group::Colour, &land), Some(i));
+        }
+        assert_eq!(s.raster_shown().unwrap().style.sharpen, 0.6);
+    }
+
+    #[test]
+    fn own_photo_colours_stay_kept_when_sharpened() {
+        let mut s = project();
+        let land = Land { sat: Some(satellite()), ..Land::of(&s.original, 30.0) };
+        s.choose(Group::Colour, 0, &land);
+        s.map.raster.as_mut().unwrap().style.contrast = 1.4;
+        s.keep_own(&land, false, None);
+        let left = s.clone();
+        s.map.raster.as_mut().unwrap().style.sharpen = 0.5;
+        assert_eq!(s.selected(Group::Colour, &land), Some(KEPT));
+        // sharpened in the full program: "Yours" comes back that crisp
+        s.keep_own(&land, false, Some(&left));
+        let kept = s.kept[Group::Colour as usize].clone().unwrap();
+        s.choose(Group::Colour, 1, &land);
+        s.take(&kept.from, Group::Colour);
+        assert_eq!(s.raster_shown().unwrap().style.sharpen, 0.5);
     }
 
     #[test]
