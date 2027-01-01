@@ -621,7 +621,8 @@ impl Snap {
                 match i.checked_sub(BASES.len()) {
                     // rock layers, in front of a base in the colour of the deep rock
                     Some(rock) => {
-                        *strata = Strata::preset(rock, strata.seed);
+                        // (a transparency set with the slider stays)
+                        *strata = Strata { fade: strata.fade, ..Strata::preset(rock, strata.seed) };
                         self.view.solidcolor = strata.colors[3].clone();
                         self.view.solidlinecolor = Some(edge_for(&strata.colors[2]));
                     }
@@ -735,8 +736,8 @@ impl Snap {
                 t.map.clouds.cloud_cover = self.map.clouds.cloud_cover;
             }
             if g == Group::Base {
-                // (any pattern of the layers)
-                t.view.strata.seed = self.view.strata.seed;
+                // (any pattern of the layers, and any transparency: that is the slider's)
+                (t.view.strata.seed, t.view.strata.fade) = (self.view.strata.seed, self.view.strata.fade);
             }
             if self.same(&t, g) {
                 return Some(i);
@@ -1970,6 +1971,17 @@ impl JApp {
                 self.group(ui, &mut s, &land, Group::Air, "Mist and haze", 4);
                 self.group(ui, &mut s, &land, Group::Ground, "Ground texture", 3);
                 self.group(ui, &mut s, &land, Group::Base, "Base", 4);
+                if s.view.strata.on && s.view.solid && s.base_src.is_none() {
+                    let tip = "How see-through the rock layers are. Left is solid rock, right shows only the plain colour behind them. Your amount stays when you press another kind of rock";
+                    ui.horizontal(|ui| {
+                        ui.label("Layer transparency").on_hover_text(tip);
+                        ui.spacing_mut().slider_width = 160.0;
+                        let mut c = s.view.strata.fade * 100.0;
+                        if ui.add(egui::Slider::new(&mut c, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).on_hover_text(tip).changed() {
+                            s.view.strata.fade = c / 100.0;
+                        }
+                    });
+                }
                 self.group(ui, &mut s, &land, Group::Thick, "Base thickness", 3);
             }
             3 => self.labels_step(ui, &mut s, &land),

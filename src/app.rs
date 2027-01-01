@@ -5639,7 +5639,7 @@ fn strata_ui(ui: &mut egui::Ui, view: &mut View3D, picture: bool) {
             .show_ui(ui, |ui| {
                 for (i, p) in PRESETS.iter().enumerate() {
                     if ui.selectable_label(now == Some(i), p.0).on_hover_text(p.2).clicked() {
-                        *s = Strata::preset(i, s.seed);
+                        *s = Strata { fade: s.fade, ..Strata::preset(i, s.seed) };
                     }
                 }
             })
@@ -5659,6 +5659,7 @@ fn strata_ui(ui: &mut egui::Ui, view: &mut View3D, picture: bool) {
             let step = if *r.end() > 1.0 { 1.0 } else { 0.01 };
             ui.add(egui::Slider::new(v, r).step_by(step).text(name)).on_hover_text(tip);
         };
+        slide(&mut s.fade, 0.0..=1.0, "Transparency", "How far the plain Base colour shows through the rock layers. 0 = solid rock, 0.5 = soft, muted layers, 1 = only the base colour. The base itself stays solid");
         slide(&mut s.layers, 3.0..=60.0, "Number of layers", "How many layers there are from the highest ground down to the bottom of the base. Few = thick, bold layers; many = thin, fine ones");
         slide(&mut s.follow, 0.0..=1.0, "Follow the land", "1 = the layers rise and fall with the hills. 0 = the layers are level and the land cuts through them, as in a canyon. In between is a mix");
         slide(&mut s.folds, 0.0..=1.0, "Folds", "Big, slow bends in the layers, as if the ground had been squeezed. 0 = none, 1 = strongly folded");

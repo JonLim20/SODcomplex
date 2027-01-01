@@ -34,6 +34,8 @@ pub struct Strata {
     pub deep: f32,
     /// how much the layers differ from each other
     pub contrast: f32,
+    /// how far the plain base colour shows through: 0 = solid rock, 1 = only the base colour
+    pub fade: f32,
     pub seed: u32,
 }
 
@@ -51,6 +53,7 @@ impl Default for Strata {
             top_band: 0.06,
             deep: 0.3,
             contrast: 0.6,
+            fade: 0.0,
             seed: 1,
         }
     }
@@ -81,9 +84,9 @@ impl Strata {
         s
     }
 
-    /// The preset these settings are, whatever the pattern number.
+    /// The preset these settings are, whatever the pattern number and transparency.
     pub fn preset_now(&self) -> Option<usize> {
-        (0..PRESETS.len()).find(|&i| Strata { on: self.on, ..Strata::preset(i, self.seed) } == *self)
+        (0..PRESETS.len()).find(|&i| Strata { on: self.on, fade: self.fade, ..Strata::preset(i, self.seed) } == *self)
     }
 
     /// The four colours made from one (the base colour).
@@ -164,14 +167,16 @@ static MADE: Mutex<Vec<(String, Mips)>> = Mutex::new(Vec::new());
 /// so thin layers don't flicker.
 pub type Mips = Arc<Vec<Arc<Img>>>;
 
-/// The rock for the sides of the base. `base_y` is the bottom of the base in scene units.
-pub fn picture(hm: &Grid, zs: f32, base_y: f32, s: &Strata) -> Mips {
-    let key = format!("{s:?} {zs} {base_y} {}", crate::memo::grid_key(hm));
+/// The rock for the sides of the base. `base_y` is the bottom of the base in scene units, and
+/// `base` the plain base colour, which shows through as the rock fades.
+pub fn picture(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str) -> Mips {
+    let under = if s.fade > 0.0 { base } else { "" };
+    let key = format!("{s:?} {under} {zs} {base_y} {}", crate::memo::grid_key(hm));
     if let Some(m) = MADE.plock().iter().find(|m| m.0 == key) {
         return m.1.clone();
     }
     let (w, h) = (((hm.w + hm.h) * 3).clamp(1536, if cfg!(target_arch = "wasm32") { 3072 } else { 6144 }), 384);
-    let mut made = vec![Arc::new(paint(hm, zs, base_y, s, w, h))];
+    let mut made = vec![Arc::new(paint(hm, zs, base_y, s, base, w, h))];
     while made.last().unwrap().h > 16 {
         let a = made.last().unwrap();
         let mut b = Img::new(a.w, a.h / 2, [0.0; 4]);
@@ -192,7 +197,7 @@ pub fn picture(hm: &Grid, zs: f32, base_y: f32, s: &Strata) -> Mips {
     made
 }
 
-fn paint(hm: &Grid, zs: f32, base_y: f32, s: &Strata, w: usize, h: usize) -> Img {
+fn paint(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str, w: usize, h: usize) -> Img {
     let whole = !hm.has_missing();
     let mut spots: Vec<Spot> = (0..w).into_par_iter().map(|c| spot(hm, zs, whole, c, w)).collect();
     let low = hm.min_max().0 / zs;
@@ -212,6 +217,7 @@ fn paint(hm: &Grid, zs: f32, base_y: f32, s: &Strata, w: usize, h: usize) -> Img
     let lean = s.tilt.clamp(-60.0, 60.0).to_radians().tan();
     let (ta, tb) = (s.tilt_direction.to_radians().sin(), -s.tilt_direction.to_radians().cos());
     let cols = s.colors.each_ref().map(|c| parse_color(c).unwrap_or([0.4, 0.3, 0.2]));
+    let (base, fade) = (parse_color(base).unwrap_or([0.38, 0.29, 0.14]), s.fade.clamp(0.0, 1.0));
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
 
     // what depends on the column alone: how far the layers are pushed down or up there
@@ -300,7 +306,7 @@ fn paint(hm: &Grid, zs: f32, base_y: f32, s: &Strata, w: usize, h: usize) -> Img
                     }
                     // a little darker with depth, as less light gets there
                     light *= 1.0 - 0.14 * t;
-                    let o = lin3(col.map(|v| (v * light).clamp(0.0, 1.0)));
+                    let o = lin3(mix(col.map(|v| (v * light).clamp(0.0, 1.0)), base, fade));
                     [o[0], o[1], o[2], 1.0]
                 })
                 .collect()
@@ -333,14 +339,18 @@ mod tests {
         for i in 0..PRESETS.len() {
             let s = Strata::preset(i, 3);
             assert_eq!(s.preset_now(), Some(i));
-            let img = paint(&g, 5.0, 2.0, &s, 400, 64);
+            let img = paint(&g, 5.0, 2.0, &s, "#624924", 400, 64);
             // the picture's two ends are the same corner of the model
             for y in 0..64 {
                 let (a, b) = (img.get(0, y), img.get(399, y));
                 assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-3), "{i} row {y}: {a:?} {b:?}");
             }
             assert!(img.data.iter().all(|p| p.iter().all(|v| v.is_finite())));
-            assert!(img.data != paint(&g, 5.0, 2.0, &Strata { seed: 4, ..s }, 400, 64).data);
+            assert!(img.data != paint(&g, 5.0, 2.0, &Strata { seed: 4, fade: 0.0, ..s.clone() }, "#624924", 400, 64).data);
+            // fully faded, only the base colour is left
+            let bare = paint(&g, 5.0, 2.0, &Strata { fade: 1.0, ..s }, "#336699", 400, 64);
+            let want = lin3(parse_color("#336699").unwrap());
+            assert!(bare.data.iter().all(|p| (0..3).all(|k| (p[k] - want[k]).abs() < 1e-4)));
         }
     }
 
@@ -355,7 +365,7 @@ mod tests {
             }
         }
         for (g, base) in [(g, 2.0), (Grid::new(20, 20, 5.0), 5.0)] {
-            let m = picture(&g, 1.0, base, &Strata::preset(0, 1));
+            let m = picture(&g, 1.0, base, &Strata::preset(0, 1), "#624924");
             assert!(m.iter().all(|i| i.data.iter().all(|p| p.iter().all(|v| v.is_finite()))));
         }
     }
@@ -367,7 +377,7 @@ mod tests {
         let g = hill().resized(500, 500);
         for w in [3072, 6144] {
             let t = std::time::Instant::now();
-            paint(&g, 5.0, 2.0, &Strata::preset(0, 1), w, 384);
+            paint(&g, 5.0, 2.0, &Strata::preset(0, 1), "#624924", w, 384);
             println!("{w} x 384: {} ms", t.elapsed().as_millis());
         }
     }
