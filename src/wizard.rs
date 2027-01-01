@@ -625,6 +625,32 @@ impl Snap {
         self.map.clouds.sun_altitude = height.max(30.0);
     }
 
+    /// The cloud coverage that comes with one of the wizard's clouds.
+    fn usual_cover(&self, i: usize, land: &Land) -> f32 {
+        let mut t = self.clone();
+        t.choose(Group::Cloud, i, land);
+        t.map.clouds.cloud_cover
+    }
+
+    /// Put one of the wizard's clouds in the sky, with a new pattern each time. A coverage that
+    /// was set with the slider stays, also after a clear sky.
+    fn new_clouds(&mut self, i: usize, land: &Land) {
+        let (pattern, cover) = (self.map.clouds.seed, self.map.clouds.cloud_cover);
+        let mut t = self.clone();
+        t.kept = Default::default();
+        (t.clouds3d, t.map.cloud_shadows) = (true, true);
+        let was = t.selected(Group::Cloud, land).filter(|&w| w != KEPT);
+        let set = was.is_some_and(|w| self.usual_cover(w, land) != cover);
+        self.choose(Group::Cloud, i, land);
+        if i > 0 {
+            // (the numbers run through all of 0 to 1000)
+            self.map.clouds.seed = (pattern + 379) % 1001;
+            if set {
+                self.map.clouds.cloud_cover = cover;
+            }
+        }
+    }
+
     /// Which choice a group's settings are: one of the wizard's, the kept ones, or neither.
     fn selected(&self, g: Group, land: &Land) -> Option<usize> {
         let kept = || self.kept[g as usize].as_ref().is_some_and(|k| self.same(&k.from, g));
@@ -645,7 +671,9 @@ impl Snap {
             let mut t = self.clone();
             t.choose(g, i, land);
             if g == Group::Cloud {
+                // (any pattern, and any amount: that is the slider's)
                 t.map.clouds.seed = self.map.clouds.seed;
+                t.map.clouds.cloud_cover = self.map.clouds.cloud_cover;
             }
             if self.same(&t, g) {
                 return Some(i);
@@ -653,6 +681,16 @@ impl Snap {
         }
         if kept() {
             return Some(KEPT);
+        }
+        // clouds of their own with another amount are still their own
+        if g == Group::Cloud && self.clouds3d {
+            if let Some(k) = &self.kept[g as usize] {
+                let mut t = self.clone();
+                t.map.clouds.cloud_cover = k.from.map.clouds.cloud_cover;
+                if t.same(&k.from, g) {
+                    return Some(KEPT);
+                }
+            }
         }
         // any other level is the slider's
         (g == Group::Water && self.view.water && self.map.water2d && self.map.water_by_level).then_some(SET_LEVEL)
@@ -668,7 +706,10 @@ impl Snap {
             if since.is_some_and(|s| self.same(s, g)) && !by_code {
                 continue;
             }
-            let by_hand = g == Group::Cloud && since.is_some() && self.clouds3d;
+            // (any pattern and amount count as the wizard's clouds, so look at what was set by hand)
+            let by_hand = g == Group::Cloud
+                && self.clouds3d
+                && (since.is_some() || self.selected(g, land).is_some_and(|i| i != KEPT && self.usual_cover(i, land) != self.map.clouds.cloud_cover));
             if by_code || by_hand || self.selected(g, land).is_none() {
                 self.kept[g as usize] = Some(KeptOne { example, from: from.clone() });
             }
@@ -706,6 +747,22 @@ impl Snap {
     fn names_layer(&self) -> Option<usize> {
         self.map.vectors.iter().position(|l| Path::new(&l.data.path).file_name().is_some_and(|f| f.to_string_lossy().starts_with(NAMES_FILE)))
     }
+}
+
+/// The full program's Wizard Mode button, flashing after a swap from there.
+#[derive(Clone, Copy, PartialEq)]
+enum Flash {
+    Off,
+    /// from the next time the button is drawn
+    Due,
+    Since(f64),
+}
+const FLASH_SECONDS: f64 = 2.0;
+
+/// How strongly the button glows, 0 to 1: four soft flashes (two a second, gentle on the eyes),
+/// starting and ending at its usual colour.
+fn flash_glow(t: f64) -> f32 {
+    (0.5 - 0.5 * (t * 4.0 * std::f64::consts::PI).cos()) as f32
 }
 
 struct ThumbJob {
@@ -754,6 +811,7 @@ pub struct Wizard {
     note: (String, bool),
     seen_output: usize,
     remember: bool,
+    flash: Flash,
     /// the full program's Lock view and Pause, put back when leaving
     paused: (bool, bool),
     /// the starting scene's code: while the project still matches it, there is nothing to keep
@@ -835,6 +893,7 @@ impl Wizard {
             note: (String::new(), false),
             seen_output: 0,
             remember: !saved.trim().is_empty(),
+            flash: Flash::Off,
             paused: (false, false),
             // (a project opened with the program is somebody's work, not the starting scene)
             start_code: (quiet && script.is_empty()).then(String::new),
@@ -997,13 +1056,43 @@ impl JApp {
             self.point_edit = None;
             self.obj_mode = 0;
             self.tab = Tab::View3D;
+            self.wiz.flash = Flash::Due;
         }
         self.wiz.mode = Mode::Full;
+    }
+
+    /// The full program's button to Wizard Mode. It flashes for two seconds after swapping from
+    /// there, to show the way back.
+    pub(super) fn wiz_button(&mut self, ui: &mut egui::Ui) {
+        let now = ui.input(|i| i.time);
+        if self.wiz.flash == Flash::Due {
+            self.wiz.flash = Flash::Since(now);
+        }
+        let mut glow = 0.0;
+        if let Flash::Since(t) = self.wiz.flash {
+            if now - t < FLASH_SECONDS {
+                glow = flash_glow(now - t);
+                ui.ctx().request_repaint();
+            } else {
+                self.wiz.flash = Flash::Off;
+            }
+        }
+        let mix = |a: Color32, b: Color32| Color32::from(egui::Rgba::from(a) * (1.0 - glow) + egui::Rgba::from(b) * glow);
+        let b = egui::Button::new(RichText::new("  Wizard Mode  ").color(Color32::from_rgb(74, 47, 0))).fill(mix(Color32::from_rgb(255, 226, 168), Color32::from_rgb(255, 140, 26)));
+        let r = ui.add(b).on_hover_text("Swap to Wizard Mode: the same scene, with simple guided steps. Every setting you made here is kept, and you can swap back at any time");
+        if glow > 0.0 {
+            // (painted over the button, so nothing moves)
+            ui.painter().rect_stroke(r.rect.expand(1.0), 4.0, Stroke::new(3.0 * glow, Color32::from_rgb(196, 74, 0)));
+        }
+        if r.clicked() {
+            self.enter_wizard();
+        }
     }
 
     pub(super) fn open_start_page(&mut self) {
         if self.wizard_on() {
             self.enter_full();
+            self.wiz.flash = Flash::Off;
         }
         self.wiz.mode = Mode::Splash;
     }
@@ -1778,6 +1867,17 @@ impl JApp {
                     }
                 }
                 self.group(ui, &mut s, &land, Group::Cloud, "Clouds", 4);
+                if s.clouds3d {
+                    let tip = "How much of the sky the clouds fill. Left is a clear sky, right is cloud everywhere, hiding much of the land. Your amount stays when you press another kind of cloud";
+                    ui.horizontal(|ui| {
+                        ui.label("Cloud coverage").on_hover_text(tip);
+                        ui.spacing_mut().slider_width = 160.0;
+                        let mut c = s.map.clouds.cloud_cover * 100.0;
+                        if ui.add(egui::Slider::new(&mut c, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).on_hover_text(tip).changed() {
+                            s.map.clouds.cloud_cover = c / 100.0;
+                        }
+                    });
+                }
                 self.group(ui, &mut s, &land, Group::Ground, "Ground texture", 3);
                 self.group(ui, &mut s, &land, Group::Base, "Base colour", 4);
                 self.group(ui, &mut s, &land, Group::Thick, "Base thickness", 3);
@@ -1895,12 +1995,11 @@ impl JApp {
             self.wiz_get_photo();
             return;
         }
-        let pattern = s.map.clouds.seed;
-        s.choose(g, i, land);
-        if g == Group::Cloud && i > 0 {
-            // each press brings new clouds (the numbers run through all of 0 to 1000)
-            s.map.clouds.seed = (pattern + 379) % 1001;
+        if g == Group::Cloud {
+            s.new_clouds(i, land);
+            return;
         }
+        s.choose(g, i, land);
         if g == Group::Colour && (1..=3).contains(&i) {
             s.shade(i, self.wiz.shades[i - 1]);
         }
@@ -2230,6 +2329,13 @@ impl JApp {
                 self.wiz.place = rest[3..].join(" ");
                 self.wiz_make();
             }
+            "cover" => {
+                let mut s = self.snap();
+                let before = s.clone();
+                s.map.clouds.cloud_cover = num(0) as f32 / 100.0;
+                self.wiz_push(before);
+                self.put(s);
+            }
             "sun" => (self.map.sun_angle, self.map.sun_altitude) = (num(0) as f32, num(1) as f32),
             "shade" => {
                 let land = self.land();
@@ -2353,6 +2459,57 @@ mod tests {
         assert_eq!(s.selected(Group::Cloud, &land), Some(KEPT));
         s.map.clouds.seed = 43;
         assert_eq!(s.selected(Group::Cloud, &land), Some(1));
+    }
+
+    #[test]
+    fn cloud_coverage_is_the_sliders_and_stays_between_clouds() {
+        let mut s = project();
+        let land = Land::of(&s.original, 30.0);
+        // until it is set, each kind of cloud brings its own amount
+        s.new_clouds(1, &land);
+        assert_eq!(s.map.clouds.cloud_cover, 0.42);
+        s.new_clouds(3, &land);
+        assert_eq!(s.map.clouds.cloud_cover, 0.65);
+        // once set it stays: pressed again, another kind, and after a clear sky
+        s.map.clouds.cloud_cover = 0.2;
+        assert_eq!(s.selected(Group::Cloud, &land), Some(3));
+        for i in [3, 2, 0, 1] {
+            s.new_clouds(i, &land);
+            assert_eq!(s.selected(Group::Cloud, &land), Some(i));
+            assert_eq!(s.map.clouds.cloud_cover, 0.2);
+        }
+    }
+
+    #[test]
+    fn a_coverage_set_by_hand_is_kept() {
+        let mut s = project();
+        let land = Land::of(&s.original, 30.0);
+        s.choose(Group::Cloud, 1, &land);
+        s.keep_own(&land, false, None);
+        assert!(s.kept[Group::Cloud as usize].is_none());
+        // the amount, and clouds unlike any of the wizard's, on first entering Wizard Mode
+        s.map.clouds.cloud_cover = 0.9;
+        s.map.clouds.density = 0.123;
+        s.keep_own(&land, false, None);
+        assert_eq!(s.selected(Group::Cloud, &land), Some(KEPT));
+        s.map.clouds.cloud_cover = 0.3;
+        assert_eq!(s.selected(Group::Cloud, &land), Some(KEPT));
+        let kept = s.kept[Group::Cloud as usize].clone().unwrap();
+        s.take(&kept.from, Group::Cloud);
+        assert_eq!(s.map.clouds.cloud_cover, 0.9);
+        let mut s = project();
+        s.choose(Group::Cloud, 1, &land);
+        s.map.clouds.cloud_cover = 0.9;
+        s.keep_own(&land, false, None);
+        assert_eq!(s.selected(Group::Cloud, &land), Some(KEPT));
+    }
+
+    #[test]
+    fn the_flash_starts_and_ends_at_the_usual_colour() {
+        for t in [0.0, 0.5, 1.0, 1.5, FLASH_SECONDS] {
+            assert!(flash_glow(t) < 1e-3);
+            assert!(flash_glow(t + 0.25) > 0.999);
+        }
     }
 
     #[test]

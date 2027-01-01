@@ -2201,10 +2201,7 @@ impl JApp {
                 ui.label("SODcomplex turns elevation data into shaded\n2D maps and 3D models with water, clouds\nand sunlight.");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = egui::Button::new(RichText::new("  Wizard Mode  ").color(Color32::from_rgb(74, 47, 0))).fill(Color32::from_rgb(255, 226, 168));
-                if ui.add(b).on_hover_text("Swap to Wizard Mode: the same scene, with simple guided steps. Every setting you made here is kept, and you can swap back at any time").clicked() {
-                    self.enter_wizard();
-                }
+                self.wiz_button(ui);
             });
         });
     }
