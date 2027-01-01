@@ -722,6 +722,11 @@ pub struct RasterStyle {
     pub brightness: f32,
     /// spread of the displayed colours around mid-grey (0..3; 1 = as it is)
     pub contrast: f32,
+    /// how much a colour picture is sharpened on the map (0..1; 0 = as it is)
+    pub sharpen: f32,
+    /// the size of the details the sharpening brings out, in picture pixels or map cells,
+    /// whichever are larger (see `sharpen`)
+    pub sharpen_radius: f32,
     /// show the raster in the key, as "auto", "continuous" (a colour bar) or "discrete" (one entry
     /// per value or colour), with its title and your labels (automatic label, your label)
     pub legend: bool,
@@ -752,6 +757,8 @@ impl RasterStyle {
             gamma: 1.0,
             brightness: 0.0,
             contrast: 1.0,
+            sharpen: 0.0,
+            sharpen_radius: 1.0,
             legend: false,
             legend_type: "auto".into(),
             legend_title: String::new(),
@@ -885,6 +892,109 @@ pub fn resample(r: &Raster, st: &RasterStyle, w: usize, h: usize, pl: &Placement
     for (y, row) in rows.into_iter().enumerate() {
         out.data[y * w..(y + 1) * w].copy_from_slice(&row);
     }
+    out
+}
+
+/// Whether a raster can be sharpened: colour pictures, but not values (they pass through a
+/// palette) or a few flat colours (classes such as land cover, which would stop matching the key).
+pub fn can_sharpen(r: &Raster) -> bool {
+    r.colour && r.classes.is_none()
+}
+
+/// How many map cells one pixel of the raster covers (at least 1).
+fn cells_per_pixel(r: &Raster, st: &RasterStyle, w: usize, h: usize, pl: &Placement) -> f32 {
+    let (gw, gh) = if pl.swap { (h, w) } else { (w, h) };
+    let by_size = (gw as f64 / r.w.max(1) as f64).max(gh as f64 / r.h.max(1) as f64);
+    let k = match (&pl.geo, &r.geo) {
+        (Some(g), Some(rg)) if !st.stretch => {
+            // metres to a unit of each map, so a raster in degrees measures up to one in metres
+            let unit = |g: &GeoRef| if g.crs == Crs::Geographic || (g.crs == Crs::Unknown && g.x0.abs() <= 361.0 && g.y0.abs() <= 91.0) { 110_574.0 } else { 1.0 };
+            (rg.dy * unit(rg)) / (g.dy * unit(g) * g.h as f64 / gh.max(1) as f64)
+        }
+        _ => by_size,
+    };
+    if k.is_finite() { k.clamp(1.0, 12.0) as f32 } else { 1.0 }
+}
+
+/// Sharpen a raster's colours on the map (the picture `resample` made), as its settings ask.
+///
+/// An unsharp mask: each cell moves away from the average of its surroundings. It works on
+/// brightness alone, so colours keep their hue, and a cell may pass the darkest and brightest of
+/// its neighbours only by a little, so strong edges get no halos. It works on the map's cells
+/// rather than the file's pixels: the map usually has fewer cells, and detail finer than a cell
+/// would only turn into speckle.
+pub fn sharpen(img: &Img, r: &Raster, st: &RasterStyle, pl: &Placement) -> Img {
+    use rayon::prelude::*;
+    let (w, h) = (img.w, img.h);
+    if st.sharpen <= 0.0 || !can_sharpen(r) || w < 3 || h < 3 {
+        return img.clone();
+    }
+    /// how strong the mask is at full sharpening
+    const GAIN: f32 = 3.0;
+    /// how far past its neighbours a cell may go, as a share of their own range
+    const SLACK: f32 = 0.25;
+    let gain = st.sharpen.min(1.0) * GAIN;
+    let sigma = (st.sharpen_radius.clamp(0.5, 5.0) * cells_per_pixel(r, st, w, h, pl)).min(20.0);
+    // brightness as displayed, and where there is a picture at all
+    let (y, seen): (Vec<f32>, Vec<f32>) = img
+        .data
+        .par_iter()
+        .map(|p| if p[3] > 0.0 { (0.2126 * linear_to_srgb(p[0]) + 0.7152 * linear_to_srgb(p[1]) + 0.0722 * linear_to_srgb(p[2]), 1.0) } else { (0.0, 0.0) })
+        .unzip();
+    let reach = (sigma * 3.0).ceil() as usize;
+    let mut weights: Vec<f32> = (0..=2 * reach).map(|i| (-0.5 * ((i as f32 - reach as f32) / sigma).powi(2)).exp()).collect();
+    let sum: f32 = weights.iter().sum();
+    weights.iter_mut().for_each(|v| *v /= sum);
+    // (cells outside the map or the picture have no say: their weight is left out below)
+    let blur = |v: &[f32]| {
+        window(&window(v, w, h, true, reach, 0.0, |a, b, k| a + b * weights[k]), w, h, false, reach, 0.0, |a, b, k| a + b * weights[k])
+    };
+    let (mean, weight) = (blur(&y), blur(&seen));
+    let near = sigma.ceil() as usize;
+    let extreme = |gone: f32, f: fn(f32, f32) -> f32| {
+        let v: Vec<f32> = y.iter().zip(&seen).map(|(y, s)| if *s > 0.0 { *y } else { gone }).collect();
+        window(&window(&v, w, h, true, near, gone, |a, b, _| f(a, b)), w, h, false, near, gone, |a, b, _| f(a, b))
+    };
+    let (lo, hi) = (extreme(f32::INFINITY, f32::min), extreme(f32::NEG_INFINITY, f32::max));
+    let mut out = img.clone();
+    out.data.par_iter_mut().enumerate().for_each(|(i, p)| {
+        if p[3] <= 0.0 || weight[i] <= 0.0 {
+            return;
+        }
+        let room = SLACK * (hi[i] - lo[i]);
+        let to = (y[i] + gain * (y[i] - mean[i] / weight[i])).clamp(lo[i] - room, hi[i] + room);
+        let c = [linear_to_srgb(p[0]), linear_to_srgb(p[1]), linear_to_srgb(p[2])];
+        // the same step for red, green and blue, and no further than the first to reach black or white
+        let (least, most) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+        let d = (to - y[i]).clamp(-least.max(0.0), (1.0 - most).max(0.0));
+        for k in 0..3 {
+            p[k] = srgb_to_linear(c[k] + d);
+        }
+    });
+    out
+}
+
+/// Each cell's `reach` neighbours either side along its row or column (and itself) folded into
+/// one value: `f(so far, neighbour, its place 0..=2*reach)`, starting from `start`.
+fn window(v: &[f32], w: usize, h: usize, along_row: bool, reach: usize, start: f32, f: impl Fn(f32, f32, usize) -> f32 + Sync) -> Vec<f32> {
+    use rayon::prelude::*;
+    let mut out = vec![start; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for k in 0..=2 * reach {
+            if along_row {
+                let from = &v[y * w..(y + 1) * w];
+                // neighbour = x + k - reach
+                for x in reach.saturating_sub(k)..w.min((w + reach).saturating_sub(k)) {
+                    row[x] = f(row[x], from[x + k - reach], k);
+                }
+            } else if y + k >= reach && y + k - reach < h {
+                let n = y + k - reach;
+                for (o, b) in row.iter_mut().zip(&v[n * w..(n + 1) * w]) {
+                    *o = f(*o, *b, k);
+                }
+            }
+        }
+    });
     out
 }
 
@@ -1120,6 +1230,19 @@ fn stretch_args(s: &RasterStyle) -> String {
     a
 }
 
+/// The code arguments for the sharpening (none when it is off).
+fn sharpen_args(s: &RasterStyle) -> String {
+    let n = |v: f32| format!("{}", (v * 1000.0).round() / 1000.0);
+    if s.sharpen <= 0.0 {
+        return String::new();
+    }
+    let mut a = format!(", sharpen = {}", n(s.sharpen));
+    if s.sharpen_radius != 1.0 {
+        a += &format!(", sharpen_radius = {}", n(s.sharpen_radius));
+    }
+    a
+}
+
 /// The code line that puts the raster, with its settings, in the panel's Surface colour section.
 pub fn to_code_layer(l: &RasterLayer) -> String {
     let s = &l.style;
@@ -1137,6 +1260,7 @@ pub fn to_code_layer(l: &RasterLayer) -> String {
         a += &format!(", palette = \"{}\", range = c({}, {})", s.palette, n(s.min), n(s.max));
     }
     a += &stretch_args(s);
+    a += &sharpen_args(s);
     a += &format!(", before_shadows = {}, stretch = {}, smooth = {}", b(s.before_shadows), b(s.stretch), b(s.smooth));
     if !s.show {
         a += ", show = FALSE";
@@ -1177,12 +1301,93 @@ pub fn to_code(l: &RasterLayer) -> String {
     if s.color_stretch != "none" || (s.gamma - 1.0).abs() > 1e-4 || s.brightness != 0.0 || s.contrast != 1.0 {
         a += &stretch_args(s);
     }
+    a += &sharpen_args(s);
     format!("add_overlay(generate_raster_overlay({a}), alphalayer = {}, blend_mode = \"{}\")", n(s.opacity), s.mode)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn picture(w: usize, h: usize, px: impl Fn(usize, usize) -> [f32; 4]) -> (Raster, Img) {
+        let mut img = Img::new(w, h, [0.0; 4]);
+        for y in 0..h {
+            for x in 0..w {
+                let c = px(x, y);
+                img.set(x, y, [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]]);
+            }
+        }
+        let r = Raster {
+            name: String::new(), path: String::new(), w, h, bands: vec![], colour: true, geo: None, min: 0.0, max: 1.0, info: String::new(), full_scale: 255.0,
+            band_min: vec![], band_max: vec![], band_lo: vec![], band_hi: vec![], stats: vec![], classes: None,
+        };
+        (r, img)
+    }
+    fn shown(i: &Img, x: usize, y: usize) -> [f32; 3] {
+        let p = i.get(x, y);
+        [linear_to_srgb(p[0]), linear_to_srgb(p[1]), linear_to_srgb(p[2])]
+    }
+
+    #[test]
+    fn sharpening_steepens_edges_without_halos_or_colour_shifts() {
+        // a soft edge between two greens, and a hole with no picture
+        let (r, img) = picture(40, 20, |x, y| {
+            let t = ((x as f32 - 17.0) / 6.0).clamp(0.0, 1.0);
+            [0.2 + 0.2 * t, 0.4 + 0.2 * t, 0.1 + 0.2 * t, if x < 4 && y < 4 { 0.0 } else { 1.0 }]
+        });
+        let mut st = RasterStyle::for_raster(&r);
+        let pl = Placement::default();
+        assert_eq!(sharpen(&img, &r, &st, &pl).data, img.data, "off leaves the picture alone");
+        st.sharpen = 1.0;
+        let s = sharpen(&img, &r, &st, &pl);
+        let slope = |i: &Img| (1..40).map(|x| shown(i, x, 10)[1] - shown(i, x - 1, 10)[1]).fold(0.0, f32::max);
+        assert!(slope(&s) > slope(&img) * 1.1, "{} {}", slope(&s), slope(&img));
+        for x in 0..40 {
+            let (a, b) = (shown(&img, x, 10), shown(&s, x, 10));
+            // red, green and blue move together, and hardly past the two sides of the edge
+            assert!(((b[0] - a[0]) - (b[1] - a[1])).abs() < 2e-3 && ((b[2] - a[2]) - (b[1] - a[1])).abs() < 2e-3);
+            assert!(b[1] > 0.4 - 0.03 && b[1] < 0.6 + 0.03, "{x} {b:?}");
+        }
+        // flat ground stays as it is, beside the hole and at the map's edge too
+        for (x, y) in [(4, 0), (4, 3), (0, 4), (0, 19), (39, 0)] {
+            assert!((shown(&s, x, y)[1] - shown(&img, x, y)[1]).abs() < 2e-3, "{x} {y}");
+        }
+        assert_eq!(s.get(1, 1)[3], 0.0);
+    }
+
+    #[test]
+    fn projects_keep_the_sharpening() {
+        let (r, _) = picture(8, 8, |_, _| [0.5, 0.5, 0.5, 1.0]);
+        let mut l = RasterLayer { style: RasterStyle::for_raster(&r), data: Arc::new(r) };
+        assert!(!to_code_layer(&l).contains("sharpen") && !to_code(&l).contains("sharpen"));
+        (l.style.sharpen, l.style.sharpen_radius) = (0.45, 2.5);
+        for code in [to_code_layer(&l), to_code(&l)] {
+            assert!(code.contains(", sharpen = 0.45, sharpen_radius = 2.5"), "{code}");
+        }
+    }
+
+    #[test]
+    fn only_pictures_are_sharpened() {
+        let (mut r, img) = picture(8, 8, |x, _| [x as f32 / 8.0, 0.5, 0.5, 1.0]);
+        let st = RasterStyle { sharpen: 1.0, ..RasterStyle::for_raster(&r) };
+        assert_ne!(sharpen(&img, &r, &st, &Placement::default()).data, img.data);
+        r.classes = Some(vec![[0.0; 3]]);
+        assert_eq!(sharpen(&img, &r, &st, &Placement::default()).data, img.data);
+    }
+
+    #[test]
+    fn coarse_pictures_are_sharpened_over_more_cells() {
+        let (mut r, _) = picture(10, 10, |_, _| [0.5, 0.5, 0.5, 1.0]);
+        let st = RasterStyle::for_raster(&r);
+        assert_eq!(cells_per_pixel(&r, &st, 40, 40, &Placement::default()), 4.0);
+        assert_eq!(cells_per_pixel(&r, &st, 5, 5, &Placement::default()), 1.0);
+        let at = |d: f64, n: usize| GeoRef { x0: 5e5, y0: 6e6, dx: d, dy: d, w: n, h: n, crs: Crs::Utm { zone: 30, north: true } };
+        r.geo = Some(at(10.0, 300));
+        // 30 m cells, then made ten times finer: 3 m cells under 10 m pixels
+        let pl = Placement { geo: Some(at(30.0, 100)), grid: (100, 100), swap: false, flip: false };
+        assert_eq!(cells_per_pixel(&r, &st, 100, 100, &pl), 1.0);
+        assert!((cells_per_pixel(&r, &st, 1000, 1000, &pl) - 10.0 / 3.0).abs() < 1e-3);
+    }
+
     #[test]
     fn blend_formulas() {
         assert!((comp("multiply", 0.5, 0.5) - 0.25).abs() < 1e-6);
