@@ -1031,7 +1031,7 @@ pub fn build_scene(
             // the base's rock layers: one picture once around, from the ground down to the bottom
             None if v.strata.on => {
                 let lit = hq.is_some_and(|q| !q.headlight);
-                mats.push(Material { kind: MatKind::Rock(crate::strata::picture(hm, zs, base_y, &v.strata)), alpha: 1.0, lit, cloud: false, oriented: false, water: false, haze: Fade::FarSide, mist: false });
+                mats.push(Material { kind: MatKind::Rock(crate::strata::picture(hm, zs, base_y, &v.strata, &v.solidcolor)), alpha: 1.0, lit, cloud: false, oriented: false, water: false, haze: Fade::FarSide, mist: false });
                 m + 1
             }
             None => m,
