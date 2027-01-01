@@ -615,6 +615,22 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
             if v.compass_shift_x != 0.0 { format!(", shift_x = {}", n(v.compass_shift_x)) } else { String::new() }
         );
     }
+    if v.mist.on {
+        let m = &v.mist;
+        o += &format!(
+            "\nrender_mist(amount = {}, depth = {}, settle = {}, patchiness = {}, patch_size = {}, seed = {}, color = {})\n",
+            n(m.amount),
+            n(m.depth),
+            n(m.settle),
+            n(m.patchiness),
+            n(m.patch_size),
+            m.seed,
+            q(&m.color)
+        );
+    }
+    if v.haze.on {
+        o += &format!("\nrender_haze(amount = {}, start = {}, color = {})\n", n(v.haze.amount), n(v.haze.start), q(&v.haze.color));
+    }
     if clouds3d {
         o += &format!("\nrender_clouds(hm, zscale = {}, sun_altitude = {}, sun_angle = {},\n  {cloud_args})\n", n(v.zscale), n(c.sun_altitude), n(c.sun_angle));
     }

@@ -189,6 +189,10 @@ Perlin and fractal noise (`Perlin`, also used by layers and the terrain filters)
 `cloud_field` (density layers), `layer_images` (the 3D cloud layer pictures with light
 attenuation), `ground_shadow` (cloud shadows on the map) and `fill_between`.
 
+### `mist.rs`
+`Mist` and `Haze` (the settings, part of `View3D`), `stack` (the sheets of low mist over the
+valley floors and water) and `HazeView` (how much a distance fades, for one camera).
+
 ### `scalebar.rs` and `text.rs`
 The 2D scale bar and north arrow, and the 3D bar's settings. `text.rs` holds the label
 fonts: TrueType fonts found on the system (`FONT_CHOICES`, drawn with `ab_glyph`) with a

@@ -83,7 +83,7 @@ error still apply.
 2. the layers the panel keeps: vector layers (with their 3D points and labels), the raster
    and the colour layers (`project_head`);
 3. the map recipe `map = hm |> ...` and `plot_map(map)`, `plot_3d(...)` with every 3D and
-   camera setting, and `render_clouds(...)` when clouds are on (`pipeline::to_code`).
+   camera setting, and `render_mist(...)`, `render_haze(...)` and `render_clouds(...)` when they are on (`pipeline::to_code`).
 
 Saving a project writes exactly this script. Running it rebuilds the same panel state, so
 code and panel stay two views of one thing.

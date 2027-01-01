@@ -2,6 +2,7 @@
 //! soft ground shadow, transparent water, floating cloud layers) and draws it with a
 //! z-buffered software rasterizer so snapshots are exact and need no GPU features.
 
+use crate::mist::{Haze, HazeView, Mist};
 use crate::grid::{darken_color, lin3, linear_to_srgb, parse_color, Grid, Img};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -100,6 +101,9 @@ pub struct View3D {
     pub water_cloud_refl: bool,
     /// sun direction and height for the ripples (from Sun and shadows)
     pub water_sun: [f32; 2],
+    /// low-lying mist, and the softening of distance (see mist.rs)
+    pub mist: Mist,
+    pub haze: Haze,
 }
 
 /// Something placed on the 3D model at a spot of the elevation grid: a small sphere, a floating
@@ -214,6 +218,8 @@ impl Default for View3D {
             water_deep_sim: false,
             water_cloud_refl: true,
             water_sun: [315.0, 45.0],
+            mist: Mist::default(),
+            haze: Haze::default(),
         }
     }
 }
@@ -256,6 +262,16 @@ enum MatKind {
     Flat([f32; 3]),
 }
 
+/// Which things fade with distance in haze: the land, water and clouds do; the ground and things
+/// to read don't. Of the base only the sides facing away do: they peep out along the far edge of
+/// the land, while the sides in view stay solid like a plinth.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fade {
+    No,
+    Yes,
+    FarSide,
+}
+
 struct Material {
     kind: MatKind,
     alpha: f32,
@@ -265,6 +281,10 @@ struct Material {
     oriented: bool,
     /// the shaded water surface: reflects more sky at low viewing angles
     water: bool,
+    /// whether it fades with distance when there is haze
+    haze: Fade,
+    /// a sheet of mist
+    mist: bool,
 }
 
 struct Line {
@@ -277,6 +297,8 @@ struct Line {
     width: f32,
     /// dash length in pixels (0 = solid)
     dash: f32,
+    /// fades with distance when there is haze (not the base's or the labels' lines)
+    haze: bool,
 }
 
 impl Scene {
@@ -305,6 +327,9 @@ pub struct WebMat {
     /// the shaded water surface (it shows the reflections) / a cloud layer
     pub water: bool,
     pub cloud: bool,
+    /// how it fades in haze / a sheet of mist
+    pub haze: Fade,
+    pub mist: bool,
 }
 
 /// How the shaded water reflects, for the HTML export: the water level (scene units), how
@@ -330,8 +355,8 @@ pub struct WebParts {
     /// (material, see-through, triangles)
     pub groups: Vec<(usize, bool, Vec<[u32; 3]>)>,
     pub mats: Vec<WebMat>,
-    /// (a, b, linear colour, opacity)
-    pub lines: Vec<([f32; 3], [f32; 3], [f32; 3], f32)>,
+    /// (a, b, linear colour, opacity, fades with haze)
+    pub lines: Vec<([f32; 3], [f32; 3], [f32; 3], f32, bool)>,
     /// (position, text, linear colour, size)
     pub labels: Vec<([f32; 3], String, [f32; 3], f32)>,
     /// the ground shadow, drawn see-through so it suits any background: (material, the colour
@@ -339,6 +364,8 @@ pub struct WebParts {
     pub shadow: Option<(usize, Option<[f32; 3]>, f32)>,
     /// the water's reflections, when the shaded water reflects
     pub water: Option<WebWater>,
+    /// the haze, and the corners of the land it is measured over
+    pub haze: Option<(Haze, [[f32; 3]; 8])>,
 }
 
 /// Take a scene apart for the HTML export. `skip_terrain` leaves out the terrain surface
@@ -381,14 +408,14 @@ pub fn web_parts(scene: &Scene, skip_terrain: bool) -> WebParts {
                 MatKind::Wrap(img) => (Some((img.clone(), true)), [1.0; 3]),
                 MatKind::Flat(c) => (None, *c),
             };
-            WebMat { tex, color, alpha: m.alpha, lit: m.lit, water: m.water, cloud: m.cloud }
+            WebMat { tex, color, alpha: m.alpha, lit: m.lit, water: m.water, cloud: m.cloud, haze: m.haze, mist: m.mist }
         })
         .collect();
-    let lines = scene.lines.iter().map(|l| (l.a, l.b, l.color, l.alpha)).collect();
+    let lines = scene.lines.iter().map(|l| (l.a, l.b, l.color, l.alpha, l.haze)).collect();
     let labels = scene.labels.iter().filter(|l| !l.depth_test).map(|l| (l.pos, l.text.clone(), l.color, l.size)).collect();
     let shadow = scene.shadow_mask.as_ref().map(|(m, mask, color, dark)| {
         let m = *m as usize;
-        mats[m] = WebMat { tex: Some((mask.clone(), false)), color: [1.0; 3], alpha: 1.0, lit: false, water: false, cloud: false };
+        mats[m] = WebMat { tex: Some((mask.clone(), false)), color: [1.0; 3], alpha: 1.0, lit: false, water: false, cloud: false, haze: Fade::No, mist: false };
         (m, *color, *dark)
     });
     let water = scene.mirror_y.filter(|_| scene.water_sky > 0.0).map(|y| {
@@ -420,7 +447,7 @@ pub fn web_parts(scene: &Scene, skip_terrain: bool) -> WebParts {
             rough,
         }
     });
-    WebParts { pos, uv, groups, mats, lines, labels, shadow, water }
+    WebParts { pos, uv, groups, mats, lines, labels, shadow, water, haze: scene.haze.clone().map(|h| (h, scene.land)) }
 }
 
 pub struct Scene {
@@ -457,6 +484,9 @@ pub struct Scene {
     shadow_mask: Option<(u16, Arc<Img>, Option<[f32; 3]>, f32)>,
     /// the water level the reflections mirror in (when the shaded water reflects)
     mirror_y: Option<f32>,
+    /// the haze, and the corners of the land it is measured over
+    haze: Option<Haze>,
+    land: [[f32; 3]; 8],
 }
 
 struct Label3D {
@@ -965,7 +995,7 @@ pub fn build_scene(
     let mut mirror_y: Option<f32> = None;
 
     // --- terrain surface (unlit, textured: rgl lit = FALSE)
-    mats.push(Material { kind: MatKind::Tex(tex), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false });
+    mats.push(Material { kind: MatKind::Tex(tex), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::Yes, mist: false });
     for t in &cell_tris {
         opaque.push(Tri { i: [t[0] as u32, t[1] as u32, t[2] as u32], m: 0 });
     }
@@ -985,11 +1015,11 @@ pub fn build_scene(
     if v.solid {
         let m = mats.len() as u16;
         // make_base draws the sides unlit (lit = FALSE): one flat colour on every face
-        mats.push(Material { kind: MatKind::Flat(col(&v.solidcolor)), alpha: 1.0, lit: hq.is_some(), cloud: false, oriented: false, water: false });
+        mats.push(Material { kind: MatKind::Flat(col(&v.solidcolor)), alpha: 1.0, lit: hq.is_some(), cloud: false, oriented: false, water: false, haze: Fade::FarSide, mist: false });
         // sides: flat colour, or the person's picture wrapped around them
         let side_m = match base_pic {
             Some(bp) => {
-                mats.push(Material { kind: MatKind::Wrap(bp.img.clone()), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false });
+                mats.push(Material { kind: MatKind::Wrap(bp.img.clone()), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::FarSide, mist: false });
                 m + 1
             }
             None => m,
@@ -1077,13 +1107,13 @@ pub fn build_scene(
             for &(a, b) in &edges {
                 let pa = verts[a].p;
                 let pb = verts[b].p;
-                lines.push(Line { a: pa, b: pb, color: c, alpha: 1.0, through: v.edge_through_clouds, width: v.linewidth, dash: 0.0 });
-                lines.push(Line { a: [pa[0], base_y, pa[2]], b: [pb[0], base_y, pb[2]], color: c, alpha: 1.0, through: v.edge_through_clouds, width: v.linewidth, dash: 0.0 });
+                lines.push(Line { a: pa, b: pb, color: c, alpha: 1.0, through: v.edge_through_clouds, width: v.linewidth, dash: 0.0, haze: true });
+                lines.push(Line { a: [pa[0], base_y, pa[2]], b: [pb[0], base_y, pb[2]], color: c, alpha: 1.0, through: v.edge_through_clouds, width: v.linewidth, dash: 0.0, haze: false });
             }
             if !hm.has_missing() {
                 for &(i, j) in &[(0usize, 0usize), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1)] {
                     let p = verts[j * nx + i].p;
-                    lines.push(Line { a: p, b: [p[0], base_y, p[2]], color: c, alpha: 1.0, through: v.edge_through_clouds, width: v.linewidth, dash: 0.0 });
+                    lines.push(Line { a: p, b: [p[0], base_y, p[2]], color: c, alpha: 1.0, through: v.edge_through_clouds, width: v.linewidth, dash: 0.0, haze: false });
                 }
             }
         }
@@ -1097,7 +1127,7 @@ pub fn build_scene(
         // one shadow width around the model
         let sw = d.shadow_width;
         let m = mats.len() as u16;
-        mats.push(Material { kind: MatKind::Tex(hq.ground_tex.clone()), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false });
+        mats.push(Material { kind: MatKind::Tex(hq.ground_tex.clone()), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::No, mist: false });
         let y = d.shadow;
         let (x0, x1, z0, z1) = (-ox - sw, ox + sw, -oy - sw, oy + sw);
         quad(
@@ -1140,7 +1170,7 @@ pub fn build_scene(
         }
         let m = mats.len() as u16;
         shadow_mask = Some((m, Arc::new(mask), v.shadowcolor.as_ref().map(|s| parse_color(s).unwrap_or([0.3; 3])), v.shadow_darkness));
-        mats.push(Material { kind: MatKind::Tex(Arc::new(img)), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false });
+        mats.push(Material { kind: MatKind::Tex(Arc::new(img)), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::No, mist: false });
         let y = d.shadow;
         let x0 = -ox - sw;
         let x1 = x0 + (tw - 1) as f32 * k;
@@ -1162,11 +1192,11 @@ pub fn build_scene(
         if wy > floor {
             let wc = col(&crate::shade::water_color_3d(&v.watercolor));
             let m = mats.len() as u16;
-            mats.push(Material { kind: MatKind::Flat(wc), alpha: v.wateralpha.clamp(0.0, 1.0), lit: false, cloud: false, oriented: false, water: false });
+            mats.push(Material { kind: MatKind::Flat(wc), alpha: v.wateralpha.clamp(0.0, 1.0), lit: false, cloud: false, oriented: false, water: false, haze: Fade::Yes, mist: false });
             // the water surface: flat colour (rayshader), or the shaded surface texture
             let top = if v.water_shader {
                 let mt = mats.len() as u16;
-                mats.push(Material { kind: MatKind::Tex(Arc::new(water_texture(hm, v))), alpha: 1.0, lit: false, cloud: false, oriented: false, water: true });
+                mats.push(Material { kind: MatKind::Tex(Arc::new(water_texture(hm, v))), alpha: 1.0, lit: false, cloud: false, oriented: false, water: true, haze: Fade::Yes, mist: false });
                 mt
             } else {
                 m
@@ -1229,7 +1259,7 @@ pub fn build_scene(
                     let pa = verts[a].p;
                     let pb = verts[b].p;
                     if pa[1] < wy || pb[1] < wy {
-                        lines.push(Line { a: out([pa[0], wy, pa[2]]), b: out([pb[0], wy, pb[2]]), color: c, alpha: al, through: v.shore_through_clouds, width: v.waterline_width, dash: 0.0 });
+                        lines.push(Line { a: out([pa[0], wy, pa[2]]), b: out([pb[0], wy, pb[2]]), color: c, alpha: al, through: v.shore_through_clouds, width: v.waterline_width, dash: 0.0, haze: true });
                     }
                 }
                 // vertical edges of the water box at the model's corners, from where the water
@@ -1239,7 +1269,7 @@ pub fn build_scene(
                         let p = verts[j * nx + i].p;
                         if p[1] < wy {
                             let bottom = if v.solid { p[1].max(base_y) } else { p[1] };
-                            lines.push(Line { a: out([p[0], bottom, p[2]]), b: out([p[0], wy, p[2]]), color: c, alpha: al, through: v.shore_through_clouds, width: v.waterline_width, dash: 0.0 });
+                            lines.push(Line { a: out([p[0], bottom, p[2]]), b: out([p[0], wy, p[2]]), color: c, alpha: al, through: v.shore_through_clouds, width: v.waterline_width, dash: 0.0, haze: true });
                         }
                     }
                 }
@@ -1266,7 +1296,7 @@ pub fn build_scene(
                                 }
                             }
                             if pts.len() == 2 {
-                                lines.push(Line { a: pts[0], b: pts[1], color: c, alpha: al, through: v.shore_through_clouds, width: v.waterline_width, dash: 0.0 });
+                                lines.push(Line { a: pts[0], b: pts[1], color: c, alpha: al, through: v.shore_through_clouds, width: v.waterline_width, dash: 0.0, haze: true });
                             }
                         }
                     }
@@ -1275,10 +1305,34 @@ pub fn build_scene(
         }
     }
 
+    // --- mist: sheets draped over the valley floors
+    if let Some(mist) = crate::mist::stack(hm, &v.mist, v.water.then_some(v.waterdepth)) {
+        let (nx, ny) = (mist.nx, mist.ny);
+        for sheet in &mist.sheets {
+            let m = mats.len() as u16;
+            mats.push(Material { kind: MatKind::Tex(sheet.img.clone()), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::Yes, mist: true });
+            let first = verts.len() as u32;
+            for j in 0..ny {
+                for i in 0..nx {
+                    let (u, w) = (i as f32 / (nx - 1) as f32, j as f32 / (ny - 1) as f32);
+                    verts.push(V { p: [(2.0 * u - 1.0) * ox, sheet.heights[j * nx + i] / zs, (2.0 * w - 1.0) * oy], uv: [u, w] });
+                }
+            }
+            for j in 0..ny - 1 {
+                for i in (0..nx - 1).filter(|&i| mist.shows(sheet, i, j)) {
+                    let a = first + (j * nx + i) as u32;
+                    let (b, c) = (a + 1, a + nx as u32);
+                    transparent.push(Tri { i: [a, c, b], m });
+                    transparent.push(Tri { i: [b, c, c + 1], m });
+                }
+            }
+        }
+    }
+
     // --- clouds: floating translucent layers
     for cl in clouds {
         let m = mats.len() as u16;
-        mats.push(Material { kind: MatKind::Tex(cl.img.clone()), alpha: 1.0, lit: false, cloud: true, oriented: false, water: false });
+        mats.push(Material { kind: MatKind::Tex(cl.img.clone()), alpha: 1.0, lit: false, cloud: true, oriented: false, water: false, haze: Fade::Yes, mist: false });
         let y = cl.altitude / zs;
         quad(
             &mut verts,
@@ -1319,8 +1373,8 @@ pub fn build_scene(
             (l, [x, top_y, oy], [x, top_y, oy - l])
         };
         let m1 = mats.len() as u16;
-        mats.push(Material { kind: MatKind::Flat(col(&v.sb_color_first)), alpha: 1.0, lit: true, cloud: false, oriented: false, water: false });
-        mats.push(Material { kind: MatKind::Flat(col(&v.sb_color_second)), alpha: 1.0, lit: true, cloud: false, oriented: false, water: false });
+        mats.push(Material { kind: MatKind::Flat(col(&v.sb_color_first)), alpha: 1.0, lit: true, cloud: false, oriented: false, water: false, haze: Fade::No, mist: false });
+        mats.push(Material { kind: MatKind::Flat(col(&v.sb_color_second)), alpha: 1.0, lit: true, cloud: false, oriented: false, water: false, haze: Fade::No, mist: false });
         let segs = v.sb_segments.max(1);
         let (sx, sz) = if along_x { (0.0, r) } else { (r, 0.0) };
         let corner = |p: [f32; 3], dy: f32, ds: f32| [p[0] + sx * ds, p[1] + dy, p[2] + sz * ds];
@@ -1392,7 +1446,7 @@ pub fn build_scene(
         };
         let mb = mats.len() as u16;
         for c in [&v.compass_color_bevel, &v.compass_color_background, &v.compass_color_n, &v.compass_color_arrow] {
-            mats.push(Material { kind: MatKind::Flat(col(c)), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false });
+            mats.push(Material { kind: MatKind::Flat(col(c)), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::No, mist: false });
         }
         let segs = 48;
         for (rad, dy, m) in [(r, lift, mb), (r * 0.86, lift * 2.0, mb + 1)] {
@@ -1446,7 +1500,7 @@ pub fn build_scene(
             reach.1 = reach.1.max(p[2].abs());
         }
         let m = mats.len() as u16;
-        mats.push(Material { kind: MatKind::Tex(Arc::new(limg)), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false });
+        mats.push(Material { kind: MatKind::Tex(Arc::new(limg)), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::No, mist: false });
         quad(&mut verts, &mut transparent, pts, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], m);
     }
 
@@ -1476,7 +1530,7 @@ pub fn build_scene(
                 let alpha = p.alpha.clamp(0.0, 1.0);
                 let solid = alpha >= 0.999;
                 let mi = *point_mats.entry((p.color.clone(), (alpha * 1000.0) as u32)).or_insert_with(|| {
-                    mats.push(Material { kind: MatKind::Flat(col(&p.color)), alpha, lit: true, cloud: false, oriented: true, water: false });
+                    mats.push(Material { kind: MatKind::Flat(col(&p.color)), alpha, lit: true, cloud: false, oriented: true, water: false, haze: Fade::No, mist: false });
                     (mats.len() - 1) as u16
                 });
                 // a UV sphere
@@ -1508,6 +1562,7 @@ pub fn build_scene(
                         through: 1.0,
                         width: l.line_width,
                         dash,
+                        haze: false,
                     });
                 }
                 labels.push(Label3D {
@@ -1575,7 +1630,7 @@ pub fn build_scene(
                 let srgb = if *part == 0 { main.unwrap_or(mesh.colors[0]) } else { mesh.colors[*part as usize] };
                 let key = (((srgb[0] * 255.0) as u32) << 16) | (((srgb[1] * 255.0) as u32) << 8) | ((srgb[2] * 255.0) as u32);
                 let mi = *obj_mats.entry(key).or_insert_with(|| {
-                    mats.push(Material { kind: MatKind::Flat(lin3(srgb)), alpha: 1.0, lit: true, cloud: false, oriented: false, water: false });
+                    mats.push(Material { kind: MatKind::Flat(lin3(srgb)), alpha: 1.0, lit: true, cloud: false, oriented: false, water: false, haze: Fade::Yes, mist: false });
                     (mats.len() - 1) as u16
                 });
                 opaque.push(Tri { i: [first + t[0], first + t[1], first + t[2]], m: mi });
@@ -1607,6 +1662,8 @@ pub fn build_scene(
         sun: hq.filter(|h| !h.headlight).map(|h| (h.sun, h.ambient, h.strength)),
         shadow_mask,
         mirror_y,
+        haze: v.haze.on.then(|| v.haze.clone()),
+        land: std::array::from_fn(|k| [if k & 1 == 0 { -ox } else { ox }, if k & 2 == 0 { mn / zs } else { mx / zs }, if k & 4 == 0 { -oy } else { oy }]),
         linewidth: v.linewidth,
         triangles,
         labels,
@@ -1700,6 +1757,24 @@ impl Proj {
             P { x: self.cx + r[0] * self.s, y: self.cy - r[1] * self.s, key: r[2], winv: 1.0, ok: true }
         }
     }
+    /// The distance along the line of sight that a projected point's `key` stands for.
+    #[inline]
+    fn dist(&self, key: f32) -> f32 {
+        if self.persp {
+            1.0 / key.max(1e-9)
+        } else {
+            -key
+        }
+    }
+}
+
+/// The haze as seen from a camera: measured from the land's nearest corner to its farthest.
+fn haze_view(scene: &Scene, pr: &Proj) -> Option<HazeView> {
+    let h = scene.haze.as_ref()?;
+    let dist = scene.land.map(|p| pr.dist(pr.project(p).key));
+    let (near, far) = dist.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &d| (a.min(d), b.max(d)));
+    let color = if h.color == crate::mist::BACKGROUND { scene.background } else { col(&h.color) };
+    HazeView::new(h, color, near, far, scene.land[7][0] + scene.land[7][2])
 }
 
 const BAND: usize = 32;
@@ -1794,7 +1869,15 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
     };
     let refl_cloud_bins = bin(&sorted_rc);
     let opaque_bins = bin(&scene.opaque);
-    // transparent: far to near
+    // transparent: far to near. Mist is many small triangles among the few large ones of the
+    // water and the clouds, so with mist they go by what lies above what first: water, mist,
+    // then clouds and see-through points (the other way round from below)
+    let misty = scene.mats.iter().any(|m| m.mist);
+    let tier = |t: &Tri| -> i8 {
+        let m = &scene.mats[t.m as usize];
+        let k = if m.mist { 1 } else if m.cloud || m.oriented { 2 } else { 0 };
+        if !misty { 0 } else if pr.sp >= 0.0 { k } else { -k }
+    };
     let mut tr: Vec<(f32, u32)> = scene
         .transparent
         .iter()
@@ -1804,10 +1887,29 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
             (key, k as u32)
         })
         .collect();
-    tr.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    tr.sort_by(|a, b| {
+        let t = |k: u32| tier(&scene.transparent[k as usize]);
+        t(a.1).cmp(&t(b.1)).then(a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+    });
     let sorted_tr: Vec<Tri> = tr.iter().map(|(_, k)| scene.transparent[*k as usize]).collect();
     let trans_bins = bin(&sorted_tr);
 
+    let haze = haze_view(scene, &pr);
+    let fades = |t: &Tri| match scene.mats[t.m as usize].haze {
+        Fade::No => false,
+        Fade::Yes => true,
+        Fade::FarSide => {
+            let [a, b, c] = t.i.map(|i| scene.verts[i as usize].p);
+            let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+            // pointing out of the model, and towards the camera?
+            let out = dot(n, [a[0] - scene.center[0], a[1] - scene.center[1], a[2] - scene.center[2]]);
+            let (nv, r) = (pr.rot_dir(n), pr.rot(a));
+            let seen = if pr.persp { dot(nv, [-r[0], -r[1], pr.d - r[2]]) } else { nv[2] };
+            out * seen < 0.0
+        }
+    };
     let mut color = vec![scene.background; rw * rh];
     let mut depth = vec![f32::NEG_INFINITY; rw * rh];
     // how much cloud lies in front of each pixel (0..1), so lines can fade behind clouds
@@ -1876,6 +1978,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 }
                 let m = &scene.mats[t.m as usize];
                 let sh = shade_of(t);
+                let haze = haze.as_ref().filter(|_| fades(t));
                 let va = &scene.verts[t.i[0] as usize];
                 let vb = &scene.verts[t.i[1] as usize];
                 let vc = &scene.verts[t.i[2] as usize];
@@ -1970,7 +2073,10 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                             if al <= 0.001 {
                                 continue;
                             }
-                            if m.cloud {
+                            if let Some(h) = haze {
+                                col = h.over(col, pr.dist(key), srgb_enc, srgb_dec);
+                            }
+                            if m.cloud || m.mist {
                                 cv[idx] = 1.0 - (1.0 - cv[idx]) * (1.0 - al);
                             }
                             // mixed in display (sRGB) values, as OpenGL blends in rgl, so see-through
@@ -1979,6 +2085,9 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                             let mix = |c: f32, b: f32| srgb_dec(srgb_enc(c) * al + srgb_enc(b) * (1.0 - al));
                             cb[idx] = [mix(col[0], d[0]), mix(col[1], d[1]), mix(col[2], d[2])];
                         } else {
+                            if let Some(h) = haze {
+                                col = h.over(col, pr.dist(key), srgb_enc, srgb_dec);
+                            }
                             cb[idx] = col;
                             db[idx] = key;
                         }
@@ -2077,6 +2186,10 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
             if dzc.is_finite() && key + tol < dzc {
                 continue; // hidden behind terrain, the base or another surface
             }
+            let c = match haze.as_ref().filter(|_| l.haze) {
+                Some(h) => h.over(l.color, pr.dist(key), srgb_enc, srgb_dec),
+                None => l.color,
+            };
             let r0 = -(lw - 1) / 2;
             for dy in r0..r0 + lw {
                 for dx in r0..r0 + lw {
@@ -2091,11 +2204,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                     if pass {
                         let d = color[idx];
                         let al = thin * l.alpha * (1.0 - cover[idx] * (1.0 - l.through.clamp(0.0, 1.0)));
-                        color[idx] = [
-                            l.color[0] * al + d[0] * (1.0 - al),
-                            l.color[1] * al + d[1] * (1.0 - al),
-                            l.color[2] * al + d[2] * (1.0 - al),
-                        ];
+                        color[idx] = [c[0] * al + d[0] * (1.0 - al), c[1] * al + d[1] * (1.0 - al), c[2] * al + d[2] * (1.0 - al)];
                     }
                 }
             }
