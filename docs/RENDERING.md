@@ -210,7 +210,8 @@ The parts of the scene:
   ("Follow the land" = 1) and its level below the highest edge (0), plus folds, lean and small
   waves from Perlin noise at the dot's real place, so layers join at the corners. The depth
   picks a layer (uneven boundaries, a shade per layer, thin beds inside), then come the rough
-  deep rock and the band under the ground. The last two pictures are kept, so the quick and
+  deep rock and the band under the ground, and last the plain base colour is mixed in
+  ("Transparency", `fade`). The last two pictures are kept, so the quick and
   the full view share one, and half-height copies are used where a wall covers few pixels, so
   thin layers don't flicker. A picture on the sides takes the place of the rock layers.
 - **Ground shadow**: a blurred mask of the model's footprint, coloured from the background

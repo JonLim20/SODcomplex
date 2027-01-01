@@ -526,7 +526,7 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
     if v.strata.on {
         let s = &v.strata;
         o += &format!(
-            ",\n        strata = TRUE, strata_colors = c({}), strata_layers = {}, strata_follow = {}, strata_folds = {}, strata_rough = {},\n        strata_tilt = {}, strata_tilt_direction = {}, strata_top = {}, strata_deep = {}, strata_contrast = {}, strata_seed = {}",
+            ",\n        strata = TRUE, strata_colors = c({}), strata_layers = {}, strata_follow = {}, strata_folds = {}, strata_rough = {},\n        strata_tilt = {}, strata_tilt_direction = {}, strata_top = {}, strata_deep = {}, strata_contrast = {}, strata_transparency = {}, strata_seed = {}",
             s.colors.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),
             n(s.layers),
             n(s.follow),
@@ -537,6 +537,7 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
             n(s.top_band),
             n(s.deep),
             n(s.contrast),
+            n(s.fade),
             s.seed
         );
     }
