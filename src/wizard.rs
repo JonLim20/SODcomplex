@@ -11,6 +11,7 @@
 //! - Undo takes back every change made in Wizard Mode, a new place included.
 
 use super::{JApp, Tab};
+use crate::strata::Strata;
 use crate::fetch::{self, Source, Square};
 use crate::grid::{Grid, Img};
 use crate::layers::ColourLayer;
@@ -121,6 +122,10 @@ impl Group {
                 ("Stone", "Mid grey rock, with a slightly darker edge line"),
                 ("Sand", "Pale and warm, with a sandy edge line"),
                 ("White", "Clean, like a museum model, with a faint edge line"),
+                ("Brown layers", "Layers of brown and grey rock that follow the land. Press again for a new pattern"),
+                ("Red canyon", "Level layers of orange and rust-red sandstone. Press again for a new pattern"),
+                ("Limestone", "Layers of cream and soft grey rock. Press again for a new pattern"),
+                ("Dark slate", "Thin, leaning layers of blue-grey rock. Press again for a new pattern"),
             ],
             Group::Thick => &[
                 ("Thin", "A slim slab under the land"),
@@ -450,6 +455,7 @@ impl Snap {
                 self.view.solid == o.view.solid
                     && self.view.solidcolor == o.view.solidcolor
                     && self.view.solidlinecolor == o.view.solidlinecolor
+                    && self.view.strata.same(&o.view.strata)
                     && self.base_src.as_ref().map(|b| &b.0) == o.base_src.as_ref().map(|b| &b.0)
                     && (self.base_src.is_none() || self.base_look == o.base_look)
             }
@@ -506,6 +512,7 @@ impl Snap {
                 self.view.solid = o.view.solid;
                 self.view.solidcolor = o.view.solidcolor.clone();
                 self.view.solidlinecolor = o.view.solidlinecolor.clone();
+                self.view.strata = o.view.strata.clone();
                 self.base_src = o.base_src.clone();
                 self.base_look = o.base_look.clone();
             }
@@ -595,8 +602,20 @@ impl Snap {
             }
             Group::Base => {
                 self.view.solid = true;
-                self.view.solidcolor = BASES[i].0.into();
-                self.view.solidlinecolor = Some(BASES[i].1.into());
+                let strata = &mut self.view.strata;
+                match i.checked_sub(BASES.len()) {
+                    // rock layers, in front of a base in the colour of the deep rock
+                    Some(rock) => {
+                        *strata = Strata::preset(rock, strata.seed);
+                        self.view.solidcolor = strata.colors[3].clone();
+                        self.view.solidlinecolor = Some(edge_for(&strata.colors[2]));
+                    }
+                    None => {
+                        strata.on = false;
+                        self.view.solidcolor = BASES[i].0.into();
+                        self.view.solidlinecolor = Some(BASES[i].1.into());
+                    }
+                }
                 self.base_src = None;
             }
             Group::Thick => {
@@ -693,6 +712,10 @@ impl Snap {
                 // (any pattern, and any amount: that is the slider's)
                 t.map.clouds.seed = self.map.clouds.seed;
                 t.map.clouds.cloud_cover = self.map.clouds.cloud_cover;
+            }
+            if g == Group::Base {
+                // (any pattern of the layers)
+                t.view.strata.seed = self.view.strata.seed;
             }
             if self.same(&t, g) {
                 return Some(i);
@@ -1358,7 +1381,7 @@ impl JApp {
             }
         }
         let sat = land.sat.as_ref().map(|r| Arc::as_ptr(&r.data) as usize).unwrap_or(0);
-        let key: ThumbKey = (land.key, s.exag.to_bits(), s.view.water, s.map.water_level.to_bits(), s.view.solidcolor.clone(), sat);
+        let key: ThumbKey = (land.key, s.exag.to_bits(), s.view.water, s.map.water_level.to_bits(), format!("{} {:?}", s.view.solidcolor, s.view.strata), sat);
         if ctx.input(|i| i.pointer.any_down()) {
             return;
         }
@@ -1434,6 +1457,8 @@ enum Pic {
     Image(egui::TextureHandle),
     /// a block of land on a base of this colour, with this edge line
     Block(&'static str, &'static str),
+    /// a block of land on rock layers, one of `strata::PRESETS`
+    Rock(usize),
     /// not here yet (words to show)
     Wait(&'static str),
 }
@@ -1473,7 +1498,12 @@ fn tile(ui: &mut egui::Ui, w: f32, tall: f32, name: &str, tip: &str, on: bool, e
             p.rect_filled(top, round, Color32::from_rgb(222, 233, 238));
             p.text(top.center(), egui::Align2::CENTER_CENTER, words, egui::FontId::proportional(12.0), SOFT);
         }
-        Pic::Block(base, edge) => {
+        Pic::Block(..) | Pic::Rock(_) => {
+            let (base, edge, rock) = match pic {
+                Pic::Rock(i) => (crate::strata::PRESETS[*i].1[3], crate::strata::PRESETS[*i].1[2], Some(crate::strata::PRESETS[*i].1)),
+                Pic::Block(b, e) => (*b, *e, None),
+                _ => unreachable!(),
+            };
             p.rect_filled(top, round, Color32::from_rgb(220, 235, 240));
             let c = top.center() + Vec2::new(0.0, -4.0);
             let (a, b, d) = (w * 0.33, w * 0.13, pic_h * 0.24);
@@ -1482,6 +1512,17 @@ fn tile(ui: &mut egui::Ui, w: f32, tall: f32, name: &str, tip: &str, on: bool, e
             let line = Stroke::new(1.2f32, hex(edge));
             p.add(egui::Shape::convex_polygon(vec![l, f, f + down, l + down], hex(base), line));
             p.add(egui::Shape::convex_polygon(vec![f, rt, rt + down, f + down], hex(base).gamma_multiply(1.0), line));
+            if let Some(c) = rock {
+                // its layers, from the ground down
+                let (mut y, bands) = (0.0, [(0.16, c[0]), (0.18, c[2]), (0.22, c[1]), (0.18, c[2])]);
+                for (part, colour) in bands {
+                    let (a, b) = (down * y, down * (y + part));
+                    for (from, to) in [(l, f), (f, rt)] {
+                        p.add(egui::Shape::convex_polygon(vec![from + a, to + a, to + b, from + b], hex(colour), Stroke::NONE));
+                    }
+                    y += part;
+                }
+            }
             p.add(egui::Shape::convex_polygon(vec![l, bk, rt, f], Color32::from_rgb(93, 138, 74), line));
         }
     }
@@ -1899,7 +1940,7 @@ impl JApp {
                 }
                 self.group(ui, &mut s, &land, Group::Air, "Mist and haze", 4);
                 self.group(ui, &mut s, &land, Group::Ground, "Ground texture", 3);
-                self.group(ui, &mut s, &land, Group::Base, "Base colour", 4);
+                self.group(ui, &mut s, &land, Group::Base, "Base", 4);
                 self.group(ui, &mut s, &land, Group::Thick, "Base thickness", 3);
             }
             3 => self.labels_step(ui, &mut s, &land),
@@ -1933,7 +1974,7 @@ impl JApp {
                 None if i == 0 && land.sat.is_none() => Pic::Wait(if matches!(app.wiz.making, Some(Making::Photo { .. })) { "Fetching…" } else { "Get it" }),
                 None => Pic::Wait("…"),
             },
-            Group::Base => Pic::Block(BASES[i].0, BASES[i].1),
+            Group::Base => BASES.get(i).map(|b| Pic::Block(b.0, b.1)).unwrap_or_else(|| Pic::Rock(i - BASES.len())),
             _ => Pic::None,
         };
         let item = |app: &JApp, i: usize| {
@@ -2018,6 +2059,9 @@ impl JApp {
         if g == Group::Cloud {
             s.new_clouds(i, land);
             return;
+        }
+        if g == Group::Base && i >= BASES.len() && s.selected(g, land) == Some(i) {
+            s.view.strata.seed = (s.view.strata.seed + 1) % 10000;
         }
         s.choose(g, i, land);
         if g == Group::Colour && (1..=3).contains(&i) {

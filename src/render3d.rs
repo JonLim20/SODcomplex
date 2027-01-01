@@ -13,6 +13,8 @@ pub struct View3D {
     pub solid: bool,
     pub soliddepth: Option<f32>,
     pub solidcolor: String,
+    /// rock layers on the sides of the base
+    pub strata: crate::strata::Strata,
     pub solidlinecolor: Option<String>,
     pub shadow: bool,
     pub shadowdepth: Option<f32>,
@@ -159,6 +161,7 @@ impl Default for View3D {
             solid: true,
             soliddepth: None,
             solidcolor: "#624924".into(),
+            strata: Default::default(),
             solidlinecolor: Some("grey30".into()),
             shadow: true,
             shadowdepth: None,
@@ -259,6 +262,8 @@ enum MatKind {
     Tex(Arc<Img>),
     /// A texture repeated sideways (u wraps), used for a picture around the base.
     Wrap(Arc<Img>),
+    /// The rock layers around the base, at full height, half, a quarter...
+    Rock(crate::strata::Mips),
     Flat([f32; 3]),
 }
 
@@ -406,6 +411,7 @@ pub fn web_parts(scene: &Scene, skip_terrain: bool) -> WebParts {
             let (tex, color) = match &m.kind {
                 MatKind::Tex(img) => (Some((img.clone(), false)), [1.0; 3]),
                 MatKind::Wrap(img) => (Some((img.clone(), true)), [1.0; 3]),
+                MatKind::Rock(m) => (Some((m[0].clone(), true)), [1.0; 3]),
                 MatKind::Flat(c) => (None, *c),
             };
             WebMat { tex, color, alpha: m.alpha, lit: m.lit, water: m.water, cloud: m.cloud, haze: m.haze, mist: m.mist }
@@ -1022,8 +1028,15 @@ pub fn build_scene(
                 mats.push(Material { kind: MatKind::Wrap(bp.img.clone()), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::FarSide, mist: false });
                 m + 1
             }
+            // the base's rock layers: one picture once around, from the ground down to the bottom
+            None if v.strata.on => {
+                let lit = hq.is_some_and(|q| !q.headlight);
+                mats.push(Material { kind: MatKind::Rock(crate::strata::picture(hm, zs, base_y, &v.strata)), alpha: 1.0, lit, cloud: false, oriented: false, water: false, haze: Fade::FarSide, mist: false });
+                m + 1
+            }
             None => m,
         };
+        let rock = base_pic.is_none() && v.strata.on;
         let rect = !hm.has_missing();
         let perimeter = if rect { 4.0 * ox + 4.0 * oy } else { std::f32::consts::TAU * ox.min(oy) };
         let side_u = |x: f32, z: f32, mid: [f32; 2]| -> f32 {
@@ -1062,7 +1075,7 @@ pub fn build_scene(
         for &(a, b) in &edges {
             let pa = verts[a].p;
             let pb = verts[b].p;
-            let uv = if base_pic.is_some() {
+            let uv = if base_pic.is_some() || rock {
                 let mid = [(pa[0] + pb[0]) / 2.0, (pa[2] + pb[2]) / 2.0];
                 let mut ua = side_u(pa[0], pa[2], mid);
                 let mut ub = side_u(pb[0], pb[2], mid);
@@ -1077,6 +1090,7 @@ pub fn build_scene(
                 let va = (top - pa[1]) / tile_h;
                 let vb = (top - pb[1]) / tile_h;
                 let vbot = height / tile_h;
+                let (va, vb, vbot) = if rock { (0.0, 0.0, 1.0) } else { (va, vb, vbot) };
                 [[ua, va], [ub, vb], [ub, vbot], [ua, vbot]]
             } else {
                 zuv
@@ -1982,6 +1996,16 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 let va = &scene.verts[t.i[0] as usize];
                 let vb = &scene.verts[t.i[1] as usize];
                 let vc = &scene.verts[t.i[2] as usize];
+                // the rock layers in the height that suits how many pixels they get here
+                let rock = match &m.kind {
+                    MatKind::Rock(mips) => {
+                        let rows = |p: P, q: P, d: f32| d.abs() / (p.x - q.x).hypot(p.y - q.y).max(1e-3);
+                        let most = rows(a, b, va.uv[1] - vb.uv[1]).max(rows(b, c, vb.uv[1] - vc.uv[1])).max(rows(c, a, vc.uv[1] - va.uv[1]));
+                        let level = (most * mips[0].h as f32).max(1.0).log2().round() as usize;
+                        Some(&mips[level.min(mips.len() - 1)])
+                    }
+                    _ => None,
+                };
                 for py in ymin..=(ymax as usize) {
                     let fy = py as f32 + 0.5;
                     for px in xmin..=(xmax as usize) {
@@ -2014,6 +2038,13 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                                 // repeat sideways always, and downwards when the picture is shorter than the base
                                 let v = if v > 1.0 { v - v.floor() } else { v.max(0.0) };
                                 img.sample_uv(u.rem_euclid(1.0), v)
+                            }
+                            MatKind::Rock(mips) => {
+                                let wi = w0 * a.winv + w1 * b.winv + w2 * c.winv;
+                                let u = (w0 * a.winv * va.uv[0] + w1 * b.winv * vb.uv[0] + w2 * c.winv * vc.uv[0]) / wi;
+                                let v = (w0 * a.winv * va.uv[1] + w1 * b.winv * vb.uv[1] + w2 * c.winv * vc.uv[1]) / wi;
+                                // (the far end of the picture is the corner it starts from)
+                                rock.unwrap_or(&mips[0]).sample_uv(if u > 1.0 { u - 1.0 } else { u.max(0.0) }, v)
                             }
                             MatKind::Tex(img) => {
                                 let wi = w0 * a.winv + w1 * b.winv + w2 * c.winv;

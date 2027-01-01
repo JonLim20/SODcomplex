@@ -207,6 +207,10 @@ legend, markers and framing), `render`/`render_with_depth` (the software rasteri
 `pick_ground` (mouse → ground), `depths` (base and shadow depths), and `web_parts` (the
 scene taken apart for the HTML export).
 
+### `strata.rs`
+The rock layers on the sides of the base: `Strata` (the settings), `PRESETS` (ready-made rocks)
+and `picture`, which paints them once around the base (RENDERING.md, "Rock layers").
+
 ### `hq.rs`
 `render_highquality` (ray-traced lighting), depth of field (`apply_dof`), titles,
 overlays and vignettes (`apply_extras`), GIF writing (`save_gif`), and their settings.

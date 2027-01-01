@@ -203,6 +203,16 @@ The parts of the scene:
 - **Base**: walls along the outline of the valid cells down to the base depth, and a bottom.
   A round or hexagonal `baseshape` masks the grid first, and the bottom then follows the
   outline triangle by triangle. Optional edge lines, and a picture wrapped around the walls.
+- **Rock layers** (`strata.rs`, `View3D::strata`): made-up strata on the walls, painted into one
+  picture that runs once around the base. A column is a place on the outline; the rows go from
+  the ground there down to the bottom of the base, so the walls' texture coordinates are simply 0
+  at the top and 1 at the bottom. Each dot's depth is a mix of its share of the way down
+  ("Follow the land" = 1) and its level below the highest edge (0), plus folds, lean and small
+  waves from Perlin noise at the dot's real place, so layers join at the corners. The depth
+  picks a layer (uneven boundaries, a shade per layer, thin beds inside), then come the rough
+  deep rock and the band under the ground. The last two pictures are kept, so the quick and
+  the full view share one, and half-height copies are used where a wall covers few pixels, so
+  thin layers don't flicker. A picture on the sides takes the place of the rock layers.
 - **Ground shadow**: a blurred mask of the model's footprint, coloured from the background
   darkened in CIE L\* by `shadow_darkness`, on a quad below the base.
 - **Water**: a see-through box at the water level with a surface, walls where the terrain

@@ -27,6 +27,7 @@ mod text;
 mod threads;
 mod script;
 mod shade;
+mod strata;
 #[cfg(test)]
 mod speed;
 mod terrain;

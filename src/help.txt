@@ -192,6 +192,13 @@ Quick start
       Build the 3D model.
       water = FALSE, waterdepth = 0, watercolor, wateralpha = 0.5, waterlinecolor
       solid = TRUE, solidcolor, shadow = TRUE, baseshape = "rectangle" (or "circle", "hex")
+      Rock layers on the sides of the base: strata = TRUE, or a ready-made rock: "brown rock",
+      "red canyon", "pale limestone", "dark slate", "volcanic", "desert ochre". To change them:
+      strata_colors = c(band under the ground, pale layers, dark layers, deep rock),
+      strata_layers = 16, strata_follow = 0.85 (1 = follow the land, 0 = level),
+      strata_folds = 0.25, strata_rough = 0.5, strata_tilt = 0 (degrees),
+      strata_tilt_direction = 90 (down towards the east), strata_top = 0.06 (band thickness),
+      strata_deep = 0.3 (height of the deep rock), strata_contrast = 0.6, strata_seed = 1
       theta = 45, phi = 45, zoom = 1, fov = 0, background = "white", windowsize = c(800, 800)
       shoreline_cloud_visibility = 0, edgeline_cloud_visibility = 0
   render_camera(theta, phi, zoom, fov, pan = c(0, 0))

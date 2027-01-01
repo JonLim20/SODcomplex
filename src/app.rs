@@ -2942,7 +2942,9 @@ impl JApp {
             }
         });
 
-        egui::CollapsingHeader::new(self.hdr("Change 3D scene and camera")).default_open(false).show(ui, |ui| {
+        // (JT_OPEN=scene opens it, scrolled to the base, for automatic checks)
+        let scene_check = self.shot.is_some() && std::env::var("JT_OPEN").as_deref() == Ok("scene");
+        egui::CollapsingHeader::new(self.hdr("Change 3D scene and camera")).default_open(false).open(scene_check.then_some(true)).show(ui, |ui| {
             reset_button(ui, &mut self.reset_ask, "Change 3D scene and camera");
             if self.view_locked {
                 ui.small("The view is locked (Lock view, at the top): untick it to change the camera here")
@@ -2962,6 +2964,9 @@ impl JApp {
             ui.checkbox(&mut self.view.solid, "Solid base").on_hover_text(tip("Solid base"));
             if self.view.solid {
                 ui.indent("base", |ui| {
+                    if scene_check {
+                        ui.scroll_to_cursor(Some(egui::Align::TOP));
+                    }
                     color_row(ui, "Base colour", &mut self.view.solidcolor);
                     ui.horizontal(|ui| {
                         if ui.button("Picture on the sides…").on_hover_text("Cover the sides of the base with a PNG or JPEG picture").clicked() {
@@ -2996,7 +3001,9 @@ impl JApp {
                         if ui.button("Reset look").on_hover_text(tip("Reset look")).clicked() {
                             *l = crate::grid::PictureLook::default();
                         }
-                    }                    let mut edge = self.view.solidlinecolor.is_some();
+                    }
+                    strata_ui(ui, &mut self.view, self.base_src.is_some());
+                    let mut edge = self.view.solidlinecolor.is_some();
                     if ui.checkbox(&mut edge, "Edge lines").on_hover_text(tip("Edge lines")).changed() {
                         self.view.solidlinecolor = if edge { Some("grey30".into()) } else { None };
                     }
@@ -4032,6 +4039,10 @@ impl eframe::App for JApp {
 /// The hover explanation for a control, by its label.
 fn tip(label: &str) -> &'static str {
     match label {
+        "Band under the ground" => "Colour of the thin band that runs just below the surface all round the base",
+        "Pale layers" => "Colour of the palest rock layers. The others are mixed between this and the dark layers",
+        "Dark layers" => "Colour of the darkest rock layers, the lines between layers and the thread of soil at the top",
+        "Deep rock" => "Colour of the rough rock at the bottom of the base",
         "Detail" => "Working resolution of the elevation data: 1 = every cell, lower = faster but coarser",
         "Flip north / south" => "Mirror the map top-to-bottom, for data stored south-up",
         "Slope colours" => "Colour each spot by which way its slope faces and how steep it is",
@@ -5477,6 +5488,7 @@ impl JApp {
                 self.view.solid = v.solid;
                 self.view.soliddepth = v.soliddepth;
                 self.view.solidcolor = v.solidcolor;
+                self.view.strata = v.strata;
                 self.view.solidlinecolor = v.solidlinecolor;
                 self.view.baseshape = v.baseshape;
                 self.view.shadow = v.shadow;
@@ -5590,6 +5602,58 @@ impl JApp {
 }
 
 // ----------------------------------------------------------------- widgets
+
+/// The rock layers on the sides of the base.
+fn strata_ui(ui: &mut egui::Ui, view: &mut View3D, picture: bool) {
+    use crate::strata::{Strata, PRESETS};
+    let base = view.solidcolor.clone();
+    let s = &mut view.strata;
+    ui.add_enabled_ui(!picture, |ui| {
+        ui.checkbox(&mut s.on, "Rock layers on the sides")
+            .on_hover_text("Show layers of rock on the cut sides of the base, like a cliff or a road cutting. They are made up by the program to look natural, not taken from a geological map")
+            .on_disabled_hover_text("The picture on the sides covers the rock layers. Remove the picture to use them");
+    });
+    if !s.on || picture {
+        return;
+    }
+    ui.indent("strata", |ui| {
+        let now = s.preset_now();
+        egui::ComboBox::from_label("Kind of rock")
+            .selected_text(now.map(|i| PRESETS[i].0).unwrap_or("Your own"))
+            .show_ui(ui, |ui| {
+                for (i, p) in PRESETS.iter().enumerate() {
+                    if ui.selectable_label(now == Some(i), p.0).on_hover_text(p.2).clicked() {
+                        *s = Strata::preset(i, s.seed);
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Ready-made rocks. Choosing one sets the colours and all the sliders below; then change anything you like");
+        if ui.button("New pattern").on_hover_text("Make different layers with the same settings. Each press gives another pattern").clicked() {
+            s.seed = (s.seed + 1) % 10000;
+        }
+        color_row(ui, "Band under the ground", &mut s.colors[0]);
+        color_row(ui, "Pale layers", &mut s.colors[1]);
+        color_row(ui, "Dark layers", &mut s.colors[2]);
+        color_row(ui, "Deep rock", &mut s.colors[3]);
+        if ui.button("Colours from the base colour").on_hover_text("Make all four colours from the Base colour above: paler for the top, darker for the deep rock").clicked() {
+            s.colors = Strata::colors_from(&base);
+        }
+        let mut slide = |v: &mut f32, r: std::ops::RangeInclusive<f32>, name: &str, tip: &str| {
+            let step = if *r.end() > 1.0 { 1.0 } else { 0.01 };
+            ui.add(egui::Slider::new(v, r).step_by(step).text(name)).on_hover_text(tip);
+        };
+        slide(&mut s.layers, 3.0..=60.0, "Number of layers", "How many layers there are from the highest ground down to the bottom of the base. Few = thick, bold layers; many = thin, fine ones");
+        slide(&mut s.follow, 0.0..=1.0, "Follow the land", "1 = the layers rise and fall with the hills. 0 = the layers are level and the land cuts through them, as in a canyon. In between is a mix");
+        slide(&mut s.folds, 0.0..=1.0, "Folds", "Big, slow bends in the layers, as if the ground had been squeezed. 0 = none, 1 = strongly folded");
+        slide(&mut s.tilt, 0.0..=45.0, "Lean °", "Tips all the layers to one side, in degrees. 0 = not leaning. On a wide, thin base a few degrees already cross the whole side");
+        slide(&mut s.tilt_direction, 0.0..=360.0, "Lean towards °", "Compass direction the leaning layers go down towards: 0 = north, 90 = east, 180 = south, 270 = west. It only matters when Lean is above 0");
+        slide(&mut s.rough, 0.0..=1.0, "Roughness", "Wavy edges, uneven thickness and grain in the rock. 0 = smooth, even layers; 1 = rugged");
+        slide(&mut s.contrast, 0.0..=1.0, "Layer contrast", "How much the layers differ from each other. 0 = nearly one colour, 1 = strong stripes");
+        slide(&mut s.top_band, 0.0..=0.3, "Band thickness", "Thickness of the soil and pale band just under the ground, as a share of the block's height. 0 = no band");
+        slide(&mut s.deep, 0.0..=1.0, "Deep rock height", "How far up from the bottom the dark, rough rock reaches. 0 = none, 0.5 = half way up, 1 = all the way");
+    });
+}
 
 fn color_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.horizontal(|ui| {

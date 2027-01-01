@@ -68,6 +68,7 @@ Environment variables used by the automatic checks:
 | `JT_OPEN=beta` | With `--screenshot`: open the Terrain details section |
 | `JT_OPEN=colours` | With `--screenshot`: open Surface colour at the colour layers |
 | `JT_OPEN=mist` | With `--screenshot`: open the Mist and haze section |
+| `JT_OPEN=scene` | With `--screenshot`: open Change 3D scene and camera at the base's settings |
 | `JT_OPEN=objects` | With `--screenshot`: open the 3D objects section, with the first object chosen |
 | `JT_PREVIEW=1` | Open the Export preview window at start-up |
 | `JT_TRACE=1` | Print start-up progress to the console |
@@ -109,6 +110,8 @@ What the tests cover:
   cells. **detail.rs**: terrain details give the same result each time.
 - **render3d.rs**: a click on the 3D view finds the right ground even with a narrow field of
   view.
+- **strata.rs**: the rock layers meet where the picture round the base starts and ends, change with
+  the pattern number, and work on round and flat models.
 - **vector.rs**: UTM round trips, GeoJSON and WKT reading, natural breaks, polygon coverage,
   the distance transform, and point layers that are made, saved and read back.
 - **terrain.rs** (`pack_tests`): the packed samples unpack within 5 cm of the original
