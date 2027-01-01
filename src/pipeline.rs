@@ -523,6 +523,23 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
         o += &format!(", baseshape = {}", q(&v.baseshape));
     }
     o += &format!(", solid = {}, solidcolor = {}", b(v.solid), q(&v.solidcolor));
+    if v.strata.on {
+        let s = &v.strata;
+        o += &format!(
+            ",\n        strata = TRUE, strata_colors = c({}), strata_layers = {}, strata_follow = {}, strata_folds = {}, strata_rough = {},\n        strata_tilt = {}, strata_tilt_direction = {}, strata_top = {}, strata_deep = {}, strata_contrast = {}, strata_seed = {}",
+            s.colors.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),
+            n(s.layers),
+            n(s.follow),
+            n(s.folds),
+            n(s.rough),
+            n(s.tilt),
+            n(s.tilt_direction),
+            n(s.top_band),
+            n(s.deep),
+            n(s.contrast),
+            s.seed
+        );
+    }
     // the base thickness (None = automatic)
     if let Some(d) = v.soliddepth {
         o += &format!(", soliddepth = {}", n(d));
