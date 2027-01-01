@@ -665,6 +665,42 @@ pub fn data_key(path: Option<&str>, sample: Option<(&str, usize, u32)>, detail: 
 }
 
 /// The water shader options of plot_3d and render_water.
+/// plot_3d()'s rock layers: strata = TRUE, or the name of a ready-made rock, with any of its
+/// settings changed by the other arguments.
+fn strata_args(a: &Bound) -> Result<crate::strata::Strata, String> {
+    use crate::strata::{Strata, PRESETS};
+    let mut s = match a.raw("strata") {
+        Some(Value::Str(name)) => {
+            let want = name.to_lowercase();
+            let i = PRESETS.iter().position(|p| p.0.to_lowercase() == want).ok_or_else(|| {
+                format!("plot_3d(): strata \"{name}\" isn't a rock SODcomplex knows. Use TRUE or one of: {}", PRESETS.map(|p| format!("\"{}\"", p.0.to_lowercase())).join(", "))
+            })?;
+            Strata::preset(i, 1)
+        }
+        _ => Strata { on: a.boolean("strata", false)?, ..Default::default() },
+    };
+    let c = text_list(a.raw("strata_colors"));
+    if !c.is_empty() {
+        if c.len() != 4 {
+            return Err("plot_3d(): strata_colors needs four colours: the band under the ground, pale layers, dark layers, deep rock".into());
+        }
+        for (to, c) in s.colors.iter_mut().zip(c) {
+            *to = c;
+        }
+    }
+    s.layers = a.f("strata_layers", s.layers)?.clamp(2.0, 80.0);
+    s.follow = a.f("strata_follow", s.follow)?.clamp(0.0, 1.0);
+    s.folds = a.f("strata_folds", s.folds)?.clamp(0.0, 1.0);
+    s.rough = a.f("strata_rough", s.rough)?.clamp(0.0, 1.0);
+    s.tilt = a.f("strata_tilt", s.tilt)?.clamp(0.0, 60.0);
+    s.tilt_direction = a.f("strata_tilt_direction", s.tilt_direction)?.rem_euclid(360.0);
+    s.top_band = a.f("strata_top", s.top_band)?.clamp(0.0, 0.5);
+    s.deep = a.f("strata_deep", s.deep)?.clamp(0.0, 1.0);
+    s.contrast = a.f("strata_contrast", s.contrast)?.clamp(0.0, 1.0);
+    s.seed = a.num("strata_seed", s.seed as f64)?.max(0.0) as u32;
+    Ok(s)
+}
+
 fn water_shader_args(a: &Bound, v: &mut View3D) -> Result<(), String> {
     v.water_shader = a.boolean("water_shader", v.water_shader)?;
     v.water_deep_color = a.text("water_deep_color", &v.water_deep_color)?;
@@ -858,6 +894,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
             "phi", "fov", "zoom", "background", "windowsize", "precomputed_normals", "triangulate", "max_error", "max_tri", "verbose", "plot_new",
             "close_previous", "clear_previous", "shoreline_cloud_visibility", "edgeline_cloud_visibility", "waterline_width",
             "water_shader", "water_deep_color", "water_depth_scale", "water_foam", "water_waves", "water_wave_size", "water_glint", "water_sky", "water_wind", "water_caustics", "water_deep", "water_cloud_reflections", "pan",
+            "strata", "strata_colors", "strata_layers", "strata_follow", "strata_folds", "strata_rough", "strata_tilt", "strata_tilt_direction", "strata_top", "strata_deep", "strata_contrast", "strata_seed",
         ],
         "render_camera" => &["theta", "phi", "zoom", "fov", "shift_vertical", "pan"],
         "render_water" => &["heightmap", "waterdepth", "watercolor", "zscale", "wateralpha", "waterlinecolor", "waterlinealpha", "linewidth", "remove_water", "waterline_width",
@@ -2200,6 +2237,7 @@ impl<'a> Interp<'a> {
                     solid: a.boolean("solid", true)?,
                     soliddepth: a.opt_f("soliddepth")?,
                     solidcolor: a.text("solidcolor", &d.solidcolor)?,
+                    strata: strata_args(a)?,
                     solidlinecolor: lc("solidlinecolor", d.solidlinecolor.clone())?,
                     shadow: a.boolean("shadow", true)?,
                     shadowdepth: a.opt_f("shadowdepth")?,
@@ -2835,6 +2873,7 @@ mod tests {
         let stage = |_: &str| {};
         let mut v = View3D::default();
         v.soliddepth = Some(-42.5);
+        v.strata = crate::strata::Strata::preset(3, 9);
         let head = "use_heightmap(sample = \"kayira\")\nhm = heightmap\n";
         let code = crate::pipeline::to_code(&crate::pipeline::MapSettings::default(), &v, &Camera::default(), false, "kayira", head) + "\nrender_base_picture(\"/no/such/picture.png\")\nmap |> plot_3d(hm, zscale = 2, soliddepth = -42.5)\n";
         let out = Interp::new(Arc::new(crate::grid::Grid::new(4, 4, 0.0)), View3D::default(), Camera::default(), &stage).run(&code);
@@ -2843,6 +2882,7 @@ mod tests {
         let views: Vec<_> = out.effects.iter().filter_map(|e| if let Effect::Plot3D { view, .. } = e { Some(view.clone()) } else { None }).collect();
         assert!(!views.is_empty(), "{:?}", out.log);
         assert!(views.iter().all(|v| v.soliddepth == Some(-42.5)), "{code}");
+        assert!(views.iter().any(|w| w.strata == v.strata), "{code}");
         assert_eq!(views.last().unwrap().zscale, 2.0, "the line after the missing picture ran");
         assert!(!out.effects.iter().any(|e| matches!(e, Effect::BasePicture(_))));
     }
