@@ -88,6 +88,10 @@ recipes such as
 `hm |> sphere_shade() |> add_shadow(ray_shade(hm), 0.5) |> plot_3d(hm, zscale = 30)` run as
 written.
 
+<p align="center">
+  <img src="docs/images/diorama.jpg" width="800" alt="A 3D diorama of a mountain range with mist in its valleys and rock layers along its base" />
+</p>
+
 ## Use it
 
 | | |
