@@ -2233,12 +2233,12 @@ impl JApp {
     /// How crisp the satellite photo is, while a photo colours the land.
     fn sharpness_row(&mut self, ui: &mut egui::Ui, s: &mut Snap) {
         if let Some(r) = s.map.raster.as_mut().filter(|r| r.style.show && crate::raster::can_sharpen(&r.data)) {
-            let tip = "Makes ridges, rivers and field edges in the photo stand out more crisply. Left is the photo as it came, the middle suits most places, right is very crisp and can look grainy over forest. Your amount stays when you try other colours or another place";
+            let tip = "Makes ridges, rivers and field edges in the photo stand out more crisply. Left is the photo as it came, 50% suits most places and 100% is very crisp. Above 100% is an extra boost for a bold, etched look, which can turn grainy over forest. Your amount stays when you try other colours or another place";
             ui.horizontal(|ui| {
                 ui.label("Photo sharpness").on_hover_text(tip);
                 ui.spacing_mut().slider_width = 160.0;
                 let mut c = r.style.sharpen * 100.0;
-                if ui.add(egui::Slider::new(&mut c, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).on_hover_text(tip).changed() {
+                if ui.add(egui::Slider::new(&mut c, 0.0..=crate::raster::SHARPEN_MAX * 100.0).step_by(1.0).fixed_decimals(0).suffix("%")).on_hover_text(tip).changed() {
                     r.style.sharpen = c / 100.0;
                 }
                 self.wiz.sharpen = r.style.sharpen;

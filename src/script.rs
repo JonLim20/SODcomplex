@@ -1601,7 +1601,7 @@ impl<'a> Interp<'a> {
                     gamma: a.opt_f("gamma")?,
                     brightness: a.f("brightness", 0.0)?.clamp(-1.0, 1.0),
                     contrast: a.f("contrast", 1.0)?.clamp(0.0, 3.0),
-                    sharpen: a.f("sharpen", 0.0)?.clamp(0.0, 1.0),
+                    sharpen: a.f("sharpen", 0.0)?.clamp(0.0, crate::raster::SHARPEN_MAX),
                     sharpen_radius: a.f("sharpen_radius", 1.0)?.clamp(0.5, 5.0),
                     legend: a.boolean("legend", false)?,
                     legend_type: a.text("legend_type", "auto")?,
@@ -1966,7 +1966,7 @@ impl<'a> Interp<'a> {
                 st.gamma = a.f("gamma", st.gamma)?.clamp(0.05, 10.0);
                 st.brightness = a.f("brightness", 0.0)?.clamp(-1.0, 1.0);
                 st.contrast = a.f("contrast", 1.0)?.clamp(0.0, 3.0);
-                st.sharpen = a.f("sharpen", 0.0)?.clamp(0.0, 1.0);
+                st.sharpen = a.f("sharpen", 0.0)?.clamp(0.0, crate::raster::SHARPEN_MAX);
                 st.sharpen_radius = a.f("sharpen_radius", 1.0)?.clamp(0.5, 5.0);
                 let (geo, grid, swap, flip) = self.placement_for(&hm);
                 let pl = crate::raster::Placement { geo, grid, swap, flip };
