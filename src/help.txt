@@ -105,6 +105,8 @@ Quick start
       color_stretch = "none"             or "minmax", "percent", "stddev", "equalize"
       stretch_percent = c(2, 98)  stddev = 2  gamma = 1
       brightness = 0 (-1..1)  contrast = 1 (0..3)
+      sharpen = 0 (0..1, 0.5 suits most)  sharpen_radius = 1 (0.5..5, the size of the details)
+                                         crisper satellite pictures (brightness only, no halos)
       legend = TRUE, legend_type = "auto"/"continuous"/"discrete", legend_title   (show it in the key)
       stretch = FALSE  ignore the map position    smooth = TRUE   before_shadows = TRUE
 

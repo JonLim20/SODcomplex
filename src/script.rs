@@ -144,6 +144,8 @@ pub struct RasterSpec {
     pub gamma: Option<f32>,
     pub brightness: f32,
     pub contrast: f32,
+    pub sharpen: f32,
+    pub sharpen_radius: f32,
     pub legend: bool,
     pub legend_type: String,
     pub legend_title: String,
@@ -820,7 +822,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "load_heightmap" | "raster_to_matrix" => &["path"],
         "sample_terrain" => &["kind", "size", "seed"],
-        "add_raster_layer" => &["filename", "blend_mode", "alphalayer", "palette", "range", "color_stretch", "stretch", "smooth", "before_shadows", "show", "remove", "stretch_percent", "stddev", "gamma", "brightness", "contrast", "legend", "legend_type", "legend_title", "legend_keys", "legend_labels"],
+        "add_raster_layer" => &["filename", "blend_mode", "alphalayer", "palette", "range", "color_stretch", "stretch", "smooth", "before_shadows", "show", "remove", "stretch_percent", "stddev", "gamma", "brightness", "contrast", "sharpen", "sharpen_radius", "legend", "legend_type", "legend_title", "legend_keys", "legend_labels"],
         "use_heightmap" => &["path", "sample", "size", "seed", "detail", "swap", "flip", "upside_down", "terrain", "refine", "roughness", "roughness_size", "ridged", "gullies", "weathering", "terraces", "terrace_count", "strata_irregular", "detail_seed", "debris", "debris_size", "debris_seed", "clean", "erosion", "fluvial", "softness", "downcutting", "base_level", "sediment", "meander", "river_width", "thermal", "talus", "beta", "beta_refine"],
         "add_terrain_detail" => &["heightmap", "terrain", "refine", "roughness", "roughness_size", "ridged", "gullies", "weathering", "terraces", "terrace_count", "strata_irregular", "detail_seed", "debris", "debris_size", "debris_seed", "clean", "erosion", "fluvial", "softness", "downcutting", "base_level", "sediment", "meander", "river_width", "thermal", "talus", "beta", "beta_refine"],
         "set_heightmap" => &["heightmap", "name"],
@@ -856,7 +858,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
         "add_water" => &["hillshade", "watermap", "color"],
         "add_shadow" => &["hillshade", "shadowmap", "max_darken", "rescale_original"],
         "add_overlay" => &["hillshade", "overlay", "alphalayer", "alphacolor", "alphamethod", "rescale_original", "blend_mode"],
-        "generate_raster_overlay" => &["filename", "heightmap", "palette", "range", "stretch", "smooth", "color_stretch", "stretch_percent", "stddev", "gamma", "brightness", "contrast"],
+        "generate_raster_overlay" => &["filename", "heightmap", "palette", "range", "stretch", "smooth", "color_stretch", "stretch_percent", "stddev", "gamma", "brightness", "contrast", "sharpen", "sharpen_radius"],
         "render_vector_3d" => &[
             "filename", "heightmap", "zscale", "points", "point_size", "offset", "color", "color_field", "values", "colors", "palette", "label_field",
             "height", "linecolor", "linewidth", "linealpha", "dashed", "textcolor", "textsize", "font", "fonttype", "halo_color", "background", "background_alpha",
@@ -1595,6 +1597,8 @@ impl<'a> Interp<'a> {
                     gamma: a.opt_f("gamma")?,
                     brightness: a.f("brightness", 0.0)?.clamp(-1.0, 1.0),
                     contrast: a.f("contrast", 1.0)?.clamp(0.0, 3.0),
+                    sharpen: a.f("sharpen", 0.0)?.clamp(0.0, 1.0),
+                    sharpen_radius: a.f("sharpen_radius", 1.0)?.clamp(0.5, 5.0),
                     legend: a.boolean("legend", false)?,
                     legend_type: a.text("legend_type", "auto")?,
                     legend_title: a.text("legend_title", "")?,
@@ -1958,10 +1962,12 @@ impl<'a> Interp<'a> {
                 st.gamma = a.f("gamma", st.gamma)?.clamp(0.05, 10.0);
                 st.brightness = a.f("brightness", 0.0)?.clamp(-1.0, 1.0);
                 st.contrast = a.f("contrast", 1.0)?.clamp(0.0, 3.0);
+                st.sharpen = a.f("sharpen", 0.0)?.clamp(0.0, 1.0);
+                st.sharpen_radius = a.f("sharpen_radius", 1.0)?.clamp(0.5, 5.0);
                 let (geo, grid, swap, flip) = self.placement_for(&hm);
                 let pl = crate::raster::Placement { geo, grid, swap, flip };
                 self.out.log.push((format!("{}: {}", r.name, r.info), false));
-                im(crate::raster::resample(&r, &st, hm.w, hm.h, &pl))
+                im(crate::raster::sharpen(&crate::raster::resample(&r, &st, hm.w, hm.h, &pl), &r, &st, &pl))
             }
             "render_vector_3d" => {
                 let (data, placed, mut st, hm, swap, flip) = self.vector_layer(a, "render_vector_3d")?;

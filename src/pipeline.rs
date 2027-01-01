@@ -217,7 +217,16 @@ pub fn compute(hm: &Arc<Grid>, hm_id: u64, s: &MapSettings, cache: &mut Cache, s
             // so moving those sliders kept showing the old colours)
             format!("{} {} {} {} {} {} {}", st.color_stretch, st.stretch_low, st.stretch_high, st.stddev_n, st.gamma, st.brightness, st.contrast)
         );
-        let ov = cache.img(key, || crate::raster::resample(&r.data, st, hm.w, hm.h, &s.placement));
+        let mut ov = cache.img(key.clone(), || crate::raster::resample(&r.data, st, hm.w, hm.h, &s.placement));
+        if st.sharpen > 0.0 && crate::raster::can_sharpen(&r.data) {
+            let key = format!("sharpened {} {} {key}", st.sharpen, st.sharpen_radius);
+            // (only the latest: dragging the slider would pile them up)
+            cache.items.retain(|k, _| *k == key || !k.starts_with("sharpened "));
+            ov = cache.img(key, || {
+                stage("Sharpening the picture");
+                crate::raster::sharpen(&ov, &r.data, st, &s.placement)
+            });
+        }
         Some((ov, st.clone()))
     };
     if let Some((ov, st)) = raster_img(cache).filter(|(_, st)| st.before_shadows) {

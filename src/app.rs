@@ -1525,6 +1525,8 @@ impl JApp {
                         st.show = s.show;
                         st.brightness = s.brightness;
                         st.contrast = s.contrast;
+                        st.sharpen = s.sharpen;
+                        st.sharpen_radius = s.sharpen_radius;
                         st.legend = s.legend;
                         st.legend_type = s.legend_type;
                         st.legend_title = s.legend_title;
@@ -2528,6 +2530,20 @@ impl JApp {
                 if (st.brightness != 0.0 || st.contrast != 1.0) && ui.small_button("Reset brightness and contrast").clicked() {
                     st.brightness = 0.0;
                     st.contrast = 1.0;
+                }
+                let sharp = crate::raster::can_sharpen(&data);
+                let why = "Only for photos and satellite pictures. This raster has values or a few flat colours, which sharpening would change";
+                ui.add_enabled(sharp, egui::Slider::new(&mut st.sharpen, 0.0..=1.0).text("Sharpen"))
+                    .on_hover_text(
+                        "Makes ridges, rivers, tracks and field edges in a satellite picture stand out more crisply. 0 = as it is, around 0.5 suits most places, \
+                         1 = very crisp, which can look grainy over forest. Only the light and dark change, not the colours, and no detail is invented",
+                    )
+                    .on_disabled_hover_text(why);
+                if sharp && st.sharpen > 0.0 {
+                    ui.add(egui::Slider::new(&mut st.sharpen_radius, 0.5..=5.0).text("Detail size")).on_hover_text(
+                        "How big the details are that Sharpen brings out, in cells of the map (or pixels of the picture, when those are larger). \
+                         Around 1 picks out the finest lines, such as tracks and streams. 3 to 5 gives more punch to larger shapes, such as ridges and the edges of forests",
+                    );
                 }
                 egui::ComboBox::from_label("Stretch")
                     .selected_text(crate::raster::STRETCHES.iter().find(|(k, _)| *k == st.color_stretch).map(|(_, l)| *l).unwrap_or("None (as stored)"))
