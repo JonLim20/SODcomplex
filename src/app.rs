@@ -2883,6 +2883,65 @@ impl JApp {
             }
         });
 
+        // (JT_OPEN=mist opens it, scrolled to, for automatic checks)
+        let mist_check = self.shot.is_some() && std::env::var("JT_OPEN").as_deref() == Ok("mist");
+        egui::CollapsingHeader::new(self.hdr("Mist and haze")).default_open(false).open(mist_check.then_some(true)).show(ui, |ui| {
+            if mist_check {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            reset_button(ui, &mut self.reset_ask, "Mist and haze");
+            let m = &mut self.view.mist;
+            ui.checkbox(&mut m.on, "Mist in the valleys").on_hover_text(
+                "Low mist that pools on valley floors and over water and leaves the hills standing clear. Shown in the 3D view and everything made from it \
+                 (pictures, films, web pages), not on the flat 2D map",
+            );
+            if m.on {
+                ui.indent("mist", |ui| {
+                    ui.add(egui::Slider::new(&mut m.amount, 0.0..=1.0).text("Mist thickness"))
+                        .on_hover_text("How much the mist hides: 0 = clear air, about 0.4 = a thin veil, 1 = the valley floors vanish under it");
+                    ui.add(egui::Slider::new(&mut m.depth, 0.02..=1.0).logarithmic(true).text("Mist height")).on_hover_text(
+                        "How high the mist stands above the valley floors, as a share of the height from the lowest to the highest ground: 0.05 hugs the ground, \
+                         0.2 fills the valleys, 0.5 or more leaves only the summits clear",
+                    );
+                    ui.add(egui::Slider::new(&mut m.settle, 0.0..=1.0).text("Keep to the valleys")).on_hover_text(
+                        "Where the mist lies: 1 = only on low, level ground and over water, 0 = an even blanket over slopes and high ground too",
+                    );
+                    ui.add(egui::Slider::new(&mut m.patchiness, 0.0..=1.0).text("Mist patches"))
+                        .on_hover_text("0 = one unbroken sheet of mist, 1 = separate drifting banks with clear gaps between them");
+                    ui.add(egui::Slider::new(&mut m.patch_size, 0.03..=1.0).logarithmic(true).text("Patch size"))
+                        .on_hover_text("How large the banks of mist are, as a share of the map's longer side: small = many little wisps, large = a few broad banks");
+                    ui.add(egui::Slider::new(&mut m.seed, 0..=1000).text("Mist pattern")).on_hover_text("Each number places the banks and gaps differently. Try a few until the parts you want to show are clear");
+                    color_row(ui, "Mist colour", &mut m.color);
+                });
+            }
+            ui.separator();
+            let background = self.view.background.clone();
+            let h = &mut self.view.haze;
+            ui.checkbox(&mut h.on, "Haze in the distance").on_hover_text(
+                "Land fades softly the farther it is from you, which gives a sense of great size. It follows the camera as you turn the model. Strongest \
+                 when looking across the land from low down, faint when looking straight down. The base, scale bar, north arrow, points and labels stay clear",
+            );
+            if h.on {
+                ui.indent("haze", |ui| {
+                    ui.add(egui::Slider::new(&mut h.amount, 0.0..=1.0).text("Haze strength"))
+                        .on_hover_text("How much the farthest land fades: 0 = not at all, 0.3 = a clear day, 0.6 = a hazy one, 1 = it disappears");
+                    ui.add(egui::Slider::new(&mut h.start, 0.0..=0.95).text("Haze begins at"))
+                        .on_hover_text("How far into the land the haze starts: 0 = at the edge nearest to you, 0.5 = halfway across. Raise it to keep the foreground crisp");
+                    let mut follow = h.color == crate::mist::BACKGROUND;
+                    if ui
+                        .checkbox(&mut follow, "Match the background")
+                        .on_hover_text("The far land melts into the colour behind the model, and follows it when you change the background. Untick to choose a haze colour of your own")
+                        .changed()
+                    {
+                        h.color = if follow { crate::mist::BACKGROUND.into() } else { background };
+                    }
+                    if !follow {
+                        color_row(ui, "Haze colour", &mut h.color);
+                    }
+                });
+            }
+        });
+
         // (JT_OPEN=scene opens it, scrolled to the base, for automatic checks)
         let scene_check = self.shot.is_some() && std::env::var("JT_OPEN").as_deref() == Ok("scene");
         egui::CollapsingHeader::new(self.hdr("Change 3D scene and camera")).default_open(false).open(scene_check.then_some(true)).show(ui, |ui| {
@@ -5418,6 +5477,10 @@ impl JApp {
                 self.map.clouds = d.clouds;
                 self.view.shore_through_clouds = v.shore_through_clouds;
                 self.view.edge_through_clouds = v.edge_through_clouds;
+            }
+            "Mist and haze" => {
+                self.view.mist = v.mist;
+                self.view.haze = v.haze;
             }
             "Change 3D scene and camera" => {
                 self.cam = Camera::default();

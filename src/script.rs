@@ -886,6 +886,8 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
             "heightmap", "start_altitude", "end_altitude", "sun_altitude", "sun_angle", "time", "cloud_cover", "layers", "offset_x", "offset_y", "scale_x",
             "scale_y", "scale_z", "frequency", "fractal_levels", "attenuation_coef", "seed", "zscale", "baseshape", "clear_clouds", "taper", "edge_sharpness", "warp", "wisps", "drift_speed", "drift_heading", "light_propagation", "silver_lining", "sky_light", "sky_tint", "streak", "streak_direction", "density", "fill_between",
         ],
+        "render_mist" => &["amount", "depth", "settle", "patchiness", "patch_size", "seed", "color", "clear_mist"],
+        "render_haze" => &["amount", "start", "color", "clear_haze"],
         "plot_map" => &["hillshade", "rotate", "asp", "title_text"],
         "plot_3d" => &[
             "hillshade", "heightmap", "zscale", "baseshape", "solid", "soliddepth", "solidcolor", "solidlinecolor", "shadow", "shadowdepth", "shadowcolor",
@@ -959,7 +961,7 @@ pub const COMMANDS: &[&str] = &[
     "print", "help", "add_colour_layer", "add_layer_displacement", "ls", "create_texture", "sphere_shade", "height_shade", "constant_shade",
     "ray_shade", "lamb_shade", "ambient_shade", "detect_water", "add_water", "add_shadow", "add_overlay", "generate_raster_overlay",
     "render_vector_3d", "render_label", "render_legend", "render_points", "generate_vector_overlay", "add_vector_layer",
-    "generate_contour_overlay", "cloud_shade", "render_clouds", "plot_map", "plot_3d", "render_camera", "render_water", "render_snapshot",
+    "generate_contour_overlay", "cloud_shade", "render_clouds", "render_mist", "render_haze", "plot_map", "plot_3d", "render_camera", "render_water", "render_snapshot",
     "save_png", "save_obj", "add_object", "scatter_objects", "save_html", "render_base_picture", "render_scalebar",
     "generate_scalebar_overlay", "render_compass", "generate_compass_overlay", "render_movie", "render_depth", "render_highquality",
     "save_matrix", "save_3dprint", "c",
@@ -2307,6 +2309,32 @@ impl<'a> Interp<'a> {
                 self.out.effects.push(Effect::View(self.view.clone()));
                 Ok(Value::Null)
             }
+            "render_mist" => {
+                let d = crate::mist::Mist::default();
+                self.view.mist = crate::mist::Mist {
+                    on: !a.boolean("clear_mist", false)?,
+                    amount: a.f("amount", d.amount)?.clamp(0.0, 1.0),
+                    depth: a.f("depth", d.depth)?.clamp(0.01, 2.0),
+                    settle: a.f("settle", d.settle)?.clamp(0.0, 1.0),
+                    patchiness: a.f("patchiness", d.patchiness)?.clamp(0.0, 1.0),
+                    patch_size: a.f("patch_size", d.patch_size)?.clamp(0.01, 2.0),
+                    seed: a.num("seed", d.seed as f64)?.max(0.0) as u32,
+                    color: a.text("color", &d.color)?,
+                };
+                self.out.effects.push(Effect::View(self.view.clone()));
+                Ok(Value::Null)
+            }
+            "render_haze" => {
+                let d = crate::mist::Haze::default();
+                self.view.haze = crate::mist::Haze {
+                    on: !a.boolean("clear_haze", false)?,
+                    amount: a.f("amount", d.amount)?.clamp(0.0, 1.0),
+                    start: a.f("start", d.start)?.clamp(0.0, 0.95),
+                    color: a.text("color", &d.color)?,
+                };
+                self.out.effects.push(Effect::View(self.view.clone()));
+                Ok(Value::Null)
+            }
             "render_snapshot" => {
                 let extras = snapshot_extras(a)?;
                 let size = match (a.opt_f("width")?, a.opt_f("height")?) {
@@ -2937,6 +2965,29 @@ mod tests {
         let (g, _) = crate::terrain::sample("kayira", 400, 1);
         let ao = shade::ambient_shade(&g, 8, 20.0, 30.0);
         assert_eq!(shade::ao_strength(ao.clone(), 1.0).data, ao.data);
+    }
+    #[test]
+    fn mist_and_haze_are_saved_and_read_back() {
+        let (g, _) = crate::terrain::sample("kayira", 400, 1);
+        let mut v = View3D::default();
+        v.mist = crate::mist::Mist { on: true, amount: 0.45, depth: 0.3, settle: 0.25, patchiness: 0.9, patch_size: 0.35, seed: 12, color: "#ffeedd".into() };
+        v.haze = crate::mist::Haze { on: true, amount: 0.8, start: 0.35, color: "#abcdef".into() };
+        let map = crate::pipeline::MapSettings::default();
+        let run = |v: &View3D| {
+            let code = crate::pipeline::to_code(&map, v, &Camera::default(), false, "x", "hm = heightmap\n");
+            let stage = |_: &str| {};
+            let out = Interp::new(Arc::new(g.clone()), View3D::default(), Camera::default(), &stage).run(&code);
+            assert!(!out.log.iter().any(|(_, e)| *e), "{code}\n{:?}", out.log);
+            let last = out.effects.iter().rev().find_map(|e| match e {
+                Effect::View(v) | Effect::Plot3D { view: v, .. } => Some(v.clone()),
+                _ => None,
+            });
+            (code, last.unwrap())
+        };
+        let (_, back) = run(&v);
+        assert_eq!((back.mist, back.haze), (v.mist, v.haze));
+        // nothing is written when they are off
+        assert!(!run(&View3D::default()).0.contains("render_mist") && !run(&View3D::default()).0.contains("render_haze"));
     }
     #[test]
     fn preset_hands_its_map_look_to_the_panel() {

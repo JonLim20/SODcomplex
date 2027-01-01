@@ -146,6 +146,10 @@ uniform bool uClip; uniform float uClipY;
 uniform bool uWater; uniform sampler2D uRefl; uniform sampler2D uRough; uniform vec2 uView;
 uniform float uDpr; uniform bool uPersp; uniform vec3 uViewDir;
 uniform float uWSky; uniform float uWFreq; uniform vec2 uWGrid;
+// haze: its colour and amount, and the distances where it begins and is full
+uniform vec4 uHaze; uniform vec2 uHazeAt;
+// of the base only the sides facing away fade
+uniform bool uFarSide; uniform vec3 uMid;
 out vec4 o;
 // gradient noise for the ripples that break up the mirror
 vec2 hash2(vec2 p) { p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3))); return -1.0 + 2.0 * fract(sin(p) * 43758.5453); }
@@ -188,6 +192,12 @@ void main() {
     l = mix(l, rc, amount);
     c.a += (1.0 - c.a) * amount;
   }
+  bool fades = uHaze.a > 0.0;
+  if (fades && uFarSide) { vec3 n = cross(dFdx(vW), dFdy(vW)); fades = dot(n, vW - uMid) * dot(n, uPersp ? uEye - vW : uViewDir) < 0.0; }
+  if (fades) {
+    float t = clamp((-vE.z - uHazeAt.x) / (uHazeAt.y - uHazeAt.x), 0.0, 1.0);
+    l = pow(mix(pow(max(l, 0.0), vec3(1.0 / 2.2)), uHaze.rgb, uHaze.a * (1.0 - exp(-1.5 * t)) / (1.0 - exp(-1.5))), vec3(2.2));
+  }
   o = vec4(pow(max(l * uBright, 0.0), vec3(1.0 / 2.2)), c.a);
 }`;
 function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
@@ -199,7 +209,7 @@ if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgram
 gl.useProgram(prog);
 const U = {};
 for (const n of ["uMV", "uP", "uTex", "uMode", "uColor", "uLit", "uSmooth", "uSun", "uSunK", "uBright", "uEye",
-  "uClip", "uClipY", "uWater", "uRefl", "uRough", "uView", "uDpr", "uPersp", "uViewDir", "uWSky", "uWFreq", "uWGrid"]) U[n] = gl.getUniformLocation(prog, n);
+  "uClip", "uClipY", "uWater", "uRefl", "uRough", "uView", "uDpr", "uPersp", "uViewDir", "uWSky", "uWFreq", "uWGrid", "uHaze", "uHazeAt", "uFarSide", "uMid"]) U[n] = gl.getUniformLocation(prog, n);
 
 // a vertex array from positions (and optional uv, normals, colours) with indices or without
 function mesh(pos, uv, nor, col, idx, mode) {
@@ -273,7 +283,7 @@ const draws = [];
 draws.push({ part: terrain, m: 0, tr: false, smooth: true, c: [0, 0, 0] });
 if (G.ni > 0) {
   const gm = mesh(new Float32Array(buf, G.pos, G.nv * 3), new Float32Array(buf, G.uv, G.nv * 2), null, null, new Uint32Array(buf, G.idx, G.ni));
-  for (const g of M.groups) draws.push({ part: sub(gm, g.first, g.n), m: g.m, tr: g.tr, smooth: false, c: g.c, shadow: !!(M.shadow && M.shadow.m === g.m), water: !!M.mats[g.m].water, cloud: !!M.mats[g.m].cloud });
+  for (const g of M.groups) draws.push({ part: sub(gm, g.first, g.n), m: g.m, tr: g.tr, smooth: false, c: g.c, shadow: !!(M.shadow && M.shadow.m === g.m), water: !!M.mats[g.m].water, cloud: !!M.mats[g.m].cloud, mist: !!M.mats[g.m].mist });
 }
 for (const p of M.planes) {
   const pp = new Float32Array(tpos); for (let k = 1; k < pp.length; k += 3) pp[k] = p.y;
@@ -300,7 +310,7 @@ function makeReflection() {
 }
 // the view seen in the mirror: heights turned over about the water level
 function mirrored(mv, y) { const m = new Float32Array(mv); for (let i = 0; i < 4; i++) { m[12 + i] = mv[12 + i] + 2 * y * mv[4 + i]; m[4 + i] = -mv[4 + i]; } return m; }
-const lines = M.lines.map(l => ({ part: mesh(new Float32Array(buf, l.off, l.n * 3), null, null, null, null, gl.LINES), c: l.c, a: l.a }));
+const lines = M.lines.map(l => ({ part: mesh(new Float32Array(buf, l.off, l.n * 3), null, null, null, null, gl.LINES), c: l.c, a: l.a, haze: l.haze }));
 
 // points: small spheres
 function spheres(list) {
@@ -506,8 +516,19 @@ function setBackground(hex) {
 setBackground(M.bg);
 $("bgcol").addEventListener("input", e => { setBackground(e.target.value); redraw(); });
 $("bgreset").onclick = () => { setBackground(M.bg); redraw(); };
+// the haze for this view, as SODcomplex measures it: from the land's nearest corner to its farthest
+function setHaze() {
+  if (!M.haze) return;
+  const e = M.haze.land.map(q => -(P.mv[2] * q[0] + P.mv[6] * q[1] + P.mv[10] * q[2] + P.mv[14]));
+  gl.uniform3f(U.uMid, C[0], C[1], C[2]);
+  gl.uniform1i(U.uPersp, P.persp ? 1 : 0); gl.uniform3f(U.uViewDir, P.r2[0], P.r2[1], P.r2[2]);
+  const near = Math.min(...e), deep = Math.max(Math.max(...e) - near, (M.haze.land[7][0] + M.haze.land[7][2]) * 0.8, 1e-6);
+  gl.uniform2f(U.uHazeAt, near + deep * M.haze.s, near + deep);
+}
+function hazeOn(k) { gl.uniform1i(U.uFarSide, k === 2 ? 1 : 0); const h = M.haze; if (h && k) { const c = h.bg ? bgc : h.c; gl.uniform4f(U.uHaze, c[0], c[1], c[2], h.a); } else gl.uniform4f(U.uHaze, 0, 0, 0, 0); }
 function useMat(m) {
   const mt = M.mats[m];
+  hazeOn(mt.haze);
   if (mt.t >= 0) { gl.uniform1i(U.uMode, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, textures[mt.t]); gl.uniform4f(U.uColor, 1, 1, 1, mt.a); }
   else { gl.uniform1i(U.uMode, 0); gl.uniform4f(U.uColor, mt.c[0], mt.c[1], mt.c[2], mt.a); }
   gl.uniform1i(U.uLit, mt.lit ? 1 : 0);
@@ -526,6 +547,7 @@ function render() {
   gl.uniform1f(U.uBright, L.br); gl.uniform3f(U.uEye, P.eye[0], P.eye[1], P.eye[2]);
   gl.uniformMatrix4fv(U.uP, false, P.pm);
   const lightOn = k => gl.uniform1f(U.uSunK, k ? L.sun : 0);
+  setHaze();
   if (WR) {
     // the reflection picture: what is above the water, mirrored in it, against the sky
     // (its alpha marks where something was mirrored; open sky stays at 0)
@@ -554,26 +576,35 @@ function render() {
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 2);
   lightOn(true);
   for (const d of draws) if (!d.tr) { useMat(d.m); gl.uniform1i(U.uSmooth, d.smooth ? 1 : 0); drawPart(d.part); }
-  if (showPts && solidPts) { gl.uniform1i(U.uMode, 2); gl.uniform4f(U.uColor, 1, 1, 1, 1); gl.uniform1i(U.uLit, 1); gl.uniform1i(U.uSmooth, 0); drawPart(solidPts); }
+  if (showPts && solidPts) { hazeOn(false); gl.uniform1i(U.uMode, 2); gl.uniform4f(U.uColor, 1, 1, 1, 1); gl.uniform1i(U.uLit, 1); gl.uniform1i(U.uSmooth, 0); drawPart(solidPts); }
   gl.disable(gl.POLYGON_OFFSET_FILL);
   // lines (the base's edges, the shoreline)
   lightOn(false); gl.uniform1i(U.uMode, 0); gl.uniform1i(U.uLit, 0);
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  for (const l of lines) { gl.uniform4f(U.uColor, l.c[0], l.c[1], l.c[2], l.a); drawPart(l.part); }
+  for (const l of lines) { hazeOn(l.haze); gl.uniform4f(U.uColor, l.c[0], l.c[1], l.c[2], l.a); drawPart(l.part); }
   // see-through parts (water, clouds), far to near
   gl.depthMask(false); lightOn(true);
   // (the ground shadow first: it lies under everything else)
-  const tr = draws.filter(d => d.tr).map(d => ({ d, k: d.shadow ? Infinity : P.depthOf(d.c) }));
-  if (showPts && clearPts) tr.push({ d: null, k: P.depthOf(C) });
-  tr.sort((a, b) => b.k - a.k);
+  // (with mist, by what lies above what first: water, mist from its lowest sheet up, clouds and
+  // points; the other way round from below)
+  const misty = draws.some(d => d.mist), up = P.r2[1] >= 0 ? 1 : -1;
+  const tier = d => !misty ? 0 : d && d.shadow ? -9 : up * (!d || d.cloud ? 2 : d.mist ? 1 : 0);
+  const tr = draws.filter(d => d.tr).map(d => ({ d, t: tier(d), k: d.shadow ? Infinity : d.mist ? -up * d.m : P.depthOf(d.c) }));
+  if (showPts && clearPts) tr.push({ d: null, t: tier(null), k: P.depthOf(C) });
+  tr.sort((a, b) => a.t - b.t || b.k - a.k);
   for (const { d } of tr) {
-    if (!d) { gl.uniform1i(U.uMode, 2); gl.uniform4f(U.uColor, 1, 1, 1, 1); gl.uniform1i(U.uLit, 1); gl.uniform1i(U.uSmooth, 0); drawPart(clearPts); continue; }
+    if (!d) { hazeOn(false); gl.uniform1i(U.uMode, 2); gl.uniform4f(U.uColor, 1, 1, 1, 1); gl.uniform1i(U.uLit, 1); gl.uniform1i(U.uSmooth, 0); drawPart(clearPts); continue; }
     useMat(d.m); gl.uniform1i(U.uSmooth, 0);
     if (d.shadow) {
       // see-through darkening in the shadow's colour, untouched by the light and brightness
       gl.uniform4f(U.uColor, shadowCol[0], shadowCol[1], shadowCol[2], 1); gl.uniform1f(U.uSunK, 0); gl.uniform1f(U.uBright, 1);
       drawPart(d.part);
       gl.uniform1f(U.uSunK, L.sun); gl.uniform1f(U.uBright, L.br);
+      continue;
+    }
+    if (d.mist) {
+      // mist is lit evenly (its sheets aren't surfaces)
+      gl.uniform1f(U.uSunK, 0); drawPart(d.part); gl.uniform1f(U.uSunK, L.sun);
       continue;
     }
     if (d.water && WR) {

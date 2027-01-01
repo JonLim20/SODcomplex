@@ -18,6 +18,7 @@ mod raster;
 mod hq;
 mod layers;
 mod memo;
+mod mist;
 mod mp4;
 mod objects;
 mod render3d;

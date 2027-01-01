@@ -230,6 +230,17 @@ Quick start
       fill_between = TRUE  soft sheets between the layers, so they don't look stacked from the side
       cirrus: start_altitude high, layers = 3, cloud_cover = 0.55, frequency = 0.02, streak = 0.85,
       density = 0.7, wisps = 0.6, warp = 0.5, light_propagation = 0.9, attenuation_coef = 0.3
+  render_mist(amount = 0.7, depth = 0.2, settle = 0.7, ...)   (after plot_3d)
+      Low mist in the valleys and over water. amount = how thick (0 to 1); depth = how high it
+      stands above the valley floors, as a share of the land's relief; settle = 1 keeps it to
+      low, level ground, 0 spreads it over everything.
+      patchiness = 0.4 (1 = separate banks), patch_size = 0.2 (share of the map's side),
+      seed = 1, color = "#f4f6f8", clear_mist = TRUE (remove it)
+  render_haze(amount = 0.6, start = 0.1, color = "background")   (after plot_3d)
+      Land fades the farther it is from the camera. amount = how much the farthest land fades
+      (0 to 1); start = where it begins (0 = the near edge, 0.5 = halfway across);
+      color = "background" melts into the background, or give a colour;
+      clear_haze = TRUE (remove it)
 
 
 7. 3D LABELS AND POINTS (after plot_3d)

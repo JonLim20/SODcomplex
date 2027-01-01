@@ -4,7 +4,7 @@
 //! camera, and offers only the light, the camera (turn, zoom, move, turn slowly) and points
 //! and labels on or off.
 
-use crate::grid::{linear_to_srgb, parse_color, Grid, Img};
+use crate::grid::{lin3, linear_to_srgb, parse_color, Grid, Img};
 use crate::render3d::{self, BasePicture, Camera, CloudLayer, View3D};
 use std::io::Write;
 use std::path::Path;
@@ -341,7 +341,7 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
             None => -1,
         };
         let c = enc3(m.color);
-        mats_js.push(format!("{{\"t\":{},\"c\":{},\"a\":{},\"lit\":{},\"water\":{},\"cloud\":{}}}", t, arr(&c), n(m.alpha), m.lit, m.water, m.cloud));
+        mats_js.push(format!("{{\"t\":{},\"c\":{},\"a\":{},\"lit\":{},\"water\":{},\"cloud\":{},\"haze\":{},\"mist\":{}}}", t, arr(&c), n(m.alpha), m.lit, m.water, m.cloud, m.haze as u8, m.mist));
     }
     // the water's reflections: the page mirrors the land (and clouds) in the water plane and
     // mixes them in as the 3D view does
@@ -359,6 +359,12 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
             tex_urls.len() - 1
         );
     }
+    // the haze: its colour (as displayed), amount, start and the corners of the land
+    if let Some((h, land)) = parts.haze.as_ref().filter(|h| h.0.amount > 0.0) {
+        let c = enc3(lin3(parse_color(&h.color).unwrap_or([0.8; 3])));
+        let land: Vec<String> = land.iter().map(|p| arr(p)).collect();
+        meta += &format!("\"haze\":{{\"c\":{},\"a\":{},\"s\":{},\"bg\":{},\"land\":[{}]}},", arr(&c), n(h.amount.min(1.0)), n(h.start.clamp(0.0, 0.95)), h.color == crate::mist::BACKGROUND, land.join(","));
+    }
     meta += &format!("\"tex\":[{}],\"mats\":[{}],", tex_urls.join(","), mats_js.join(","));
 
     // --- everything else of the scene: base, ground shadow, water, clouds, scale bar, north arrow
@@ -375,7 +381,8 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
             (parts.pos[t[1] as usize][1] - y).abs() < 1e-5 && (parts.pos[t[2] as usize][1] - y).abs() < 1e-5
         };
         let n_flat = tris.iter().filter(|t| flat(t)).count();
-        let as_plane = n_flat > 2000;
+        // (mist has a mesh of its own)
+        let as_plane = n_flat > 2000 && !parts.mats[*m].mist;
         if as_plane {
             // one plane per height
             let mut heights: Vec<f32> = Vec::new();
@@ -433,9 +440,9 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
     );
 
     // --- lines (the base's edges, the shoreline), by colour
-    let mut by_col: Vec<(([u32; 3], u32), Vec<f32>)> = Vec::new();
-    for (a, b, c, al) in &parts.lines {
-        let key = ([c[0].to_bits(), c[1].to_bits(), c[2].to_bits()], al.to_bits());
+    let mut by_col: Vec<(([u32; 3], u32, bool), Vec<f32>)> = Vec::new();
+    for (a, b, c, al, haze) in &parts.lines {
+        let key = ([c[0].to_bits(), c[1].to_bits(), c[2].to_bits()], al.to_bits(), *haze);
         let list = match by_col.iter().position(|(k, _)| *k == key) {
             Some(i) => &mut by_col[i].1,
             None => {
@@ -447,10 +454,10 @@ pub fn build_html(inp: &HtmlInput, set: &HtmlSettings) -> Result<String, String>
         list.extend_from_slice(b);
     }
     let mut lines_js = Vec::new();
-    for ((c, a), pts) in &by_col {
+    for ((c, a, haze), pts) in &by_col {
         let col = enc3([f32::from_bits(c[0]), f32::from_bits(c[1]), f32::from_bits(c[2])]);
         let off = blob.f32s(pts.iter().copied());
-        lines_js.push(format!("{{\"c\":{},\"a\":{},\"off\":{},\"n\":{}}}", arr(&col), n(f32::from_bits(*a)), off, pts.len() / 3));
+        lines_js.push(format!("{{\"c\":{},\"a\":{},\"off\":{},\"n\":{},\"haze\":{}}}", arr(&col), n(f32::from_bits(*a)), off, pts.len() / 3, haze));
     }
     meta += &format!("\"lines\":[{}],", lines_js.join(","));
 

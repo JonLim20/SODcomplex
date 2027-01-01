@@ -44,7 +44,7 @@ const NOTE_INK: Color32 = Color32::from_rgb(74, 47, 0);
 const TABS: [(&str, &str, &str, &str); 5] = [
     ("Place", "Where on earth?", "Find your place and pick how much land to show.", "Choose anywhere on earth"),
     ("Colour and Light", "Colour and Light", "Pick a look. You can change your mind at any time.", "How the land is coloured and lit"),
-    ("Water, Clouds, and Ground", "Water, Clouds, and Ground", "Bring the landscape to life.", "Lakes and sea, sky, and the texture of the land"),
+    ("Water, Clouds, and Ground", "Water, Clouds, and Ground", "Bring the landscape to life.", "Lakes and sea, sky, mist, and the texture of the land"),
     ("Labels", "Labels", "Tell people what they are looking at.", "A title, place names, a scale bar and more"),
     ("Final Scene", "Final Scene", "Drag the diorama to the view you like, then save it.", "Every way to save and share your diorama"),
 ];
@@ -57,11 +57,12 @@ enum Group {
     Light,
     Water,
     Cloud,
+    Air,
     Ground,
     Base,
     Thick,
 }
-const GROUPS: [Group; 8] = [Group::Tall, Group::Colour, Group::Light, Group::Water, Group::Cloud, Group::Ground, Group::Base, Group::Thick];
+const GROUPS: [Group; 9] = [Group::Tall, Group::Colour, Group::Light, Group::Water, Group::Cloud, Group::Air, Group::Ground, Group::Base, Group::Thick];
 /// `selected`'s answer for the kept settings ("Yours")
 const KEPT: usize = usize::MAX;
 /// Water: the choice with its own slider
@@ -101,6 +102,12 @@ impl Group {
                 ("Puffy", "Fair-weather clouds with rounded tops (cumulus). Press again for a new pattern"),
                 ("Wispy", "High, thin streaks (cirrus). Press again for a new pattern"),
                 ("Overcast", "A low, lumpy sheet of cloud (stratocumulus). Press again for a new pattern"),
+            ],
+            Group::Air => &[
+                ("Clear air", "No mist or haze: everything is crisp"),
+                ("Valley mist", "Low mist lying in the valleys and over water, with the hills standing clear above it"),
+                ("Soft haze", "Far land fades gently into the sky. Strongest when you look across the land from low down"),
+                ("Both", "Mist in the valleys, and far land fading into the sky"),
             ],
             Group::Ground => &[
                 ("As it is", "The land as it was measured"),
@@ -436,6 +443,10 @@ impl Snap {
                 let strip = |s: &Snap| crate::clouds::CloudParams { sun_altitude: 0.0, sun_angle: 0.0, ..s.map.clouds.clone() };
                 self.clouds3d == o.clouds3d && a.cloud_shadows == b.cloud_shadows && (!(self.clouds3d || a.cloud_shadows) || strip(self) == strip(o))
             }
+            Group::Air => {
+                let (a, b) = (&self.view, &o.view);
+                a.mist.on == b.mist.on && (!a.mist.on || a.mist == b.mist) && a.haze.on == b.haze.on && (!a.haze.on || a.haze == b.haze)
+            }
             Group::Ground => {
                 let (a, b) = (&self.terrain, &o.terrain);
                 a.beta == b.beta && (a.beta.is_empty() || a.beta_refine == b.beta_refine)
@@ -488,6 +499,10 @@ impl Snap {
                 self.clouds3d = o.clouds3d;
                 a.cloud_shadows = b.cloud_shadows;
                 a.clouds = crate::clouds::CloudParams { sun_angle: a.clouds.sun_angle, sun_altitude: a.clouds.sun_altitude, ..b.clouds.clone() };
+            }
+            Group::Air => {
+                self.view.mist = o.view.mist.clone();
+                self.view.haze = o.view.haze.clone();
             }
             Group::Ground => {
                 self.terrain.beta = o.terrain.beta.clone();
@@ -573,6 +588,10 @@ impl Snap {
                         },
                     };
                 }
+            }
+            Group::Air => {
+                self.view.mist = crate::mist::Mist { on: i == 1 || i == 3, ..Default::default() };
+                self.view.haze = crate::mist::Haze { on: i >= 2, ..Default::default() };
             }
             Group::Ground => {
                 self.terrain.beta = crate::beta::preset(GROUND[i]);
@@ -1196,7 +1215,7 @@ impl JApp {
         s.cam = Camera { theta: 40.0, phi: 28.0, zoom: 0.68, fov: 33.6, pan: [0.0, 0.0] };
         for (g, c) in GROUPS.into_iter().zip(&chosen) {
             let usual = match g {
-                Group::Cloud | Group::Ground | Group::Base => 0,
+                Group::Cloud | Group::Air | Group::Ground | Group::Base => 0,
                 _ => 1,
             };
             let i = match c {
@@ -1919,6 +1938,7 @@ impl JApp {
                         }
                     });
                 }
+                self.group(ui, &mut s, &land, Group::Air, "Mist and haze", 4);
                 self.group(ui, &mut s, &land, Group::Ground, "Ground texture", 3);
                 self.group(ui, &mut s, &land, Group::Base, "Base", 4);
                 self.group(ui, &mut s, &land, Group::Thick, "Base thickness", 3);

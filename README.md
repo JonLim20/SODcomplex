@@ -48,7 +48,7 @@ Low resolution elevation model? No problem! Zoom in to the scale that you want, 
 
 ### Colour it, light it, bring landscapes to life
 
-Terraform and move the heavens as you see fit. Control sun direction and elevation, and add life to your landscapes with procedurally generated colours and textures, 3D clouds, and also realistic reflective water. Terrain can also be coloured with satellite imagery from within the app, or with your own rasters (Just make sure they match the CRS of your elevation model!):
+Terraform and move the heavens as you see fit. Control sun direction and elevation, and add life to your landscapes with procedurally generated colours and textures, 3D clouds, mist and haze, and also realistic reflective water. Terrain can also be coloured with satellite imagery from within the app, or with your own rasters (Just make sure they match the CRS of your elevation model!):
 
 <p align="center">
   <img src="docs/images/colours-and-render.gif" width="800" alt="A plain diorama turning into a finished, coloured render" />

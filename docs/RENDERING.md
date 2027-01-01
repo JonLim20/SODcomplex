@@ -158,6 +158,26 @@ The limit keys are `min_alt`, `max_alt`, `min_slope`, `max_slope`, `facing` and
 - **2D**: `ground_shadow` marches from each ground cell towards the sun through the density
   layers, so the map darkens under the clouds (cloud shadows).
 
+### Mist and haze (mist.rs)
+
+- **Mist** (`mist::stack`) is 14 see-through sheets draped over the smoothed valley floors:
+  - the floor is the lowest ground nearby (or the water), smoothed by no more than it was
+    widened, so it never rises above the ground;
+  - high, steep or raised ground holds less of it (`settle`);
+  - each sheet fades where it nears the ground, so there is no hard line on the hillsides, and
+    at the map's edge or a cut-out outline;
+  - Perlin noise makes the banks and gaps (`patchiness`, `patch_size`) and an uneven top.
+  - The result is kept in `memo.rs`, as both the fine and the quick scene need it.
+  - See-through parts are drawn water first, then mist, then clouds and points (the other way
+    round from below), as their triangles differ too much in size to sort by distance.
+- **Haze** (`mist::HazeView`) mixes every pixel of the land, water, mist and clouds towards the
+  haze colour by its distance along the line of sight, measured from the land's nearest corner
+  to its farthest. Looking straight down that range is small, so it is never taken as less than
+  0.8 of the land's width. The base's visible sides, bar, arrow, points and labels stay clear.
+
+Both are part of `View3D`, so pictures, films, high-quality renders and the HTML export have
+them too. The flat 2D map doesn't.
+
 ## 7. The 3D renderer (render3d.rs)
 
 ### Building the scene
@@ -206,6 +226,7 @@ The parts of the scene:
   The water also reflects: the land above the water, mirrored in its plane, is drawn into a
   reflection picture at render time and mixed in by viewing angle (Fresnel), and the cloud
   layers are mirrored too.
+- **Mist**: a mesh of up to 64 x 64 cells per sheet, left out where nothing shows.
 - **Clouds**: one textured quad per layer.
 - **Scale bar** (rayshader `render_scalebar`): alternating prisms beside the model with end
   labels; `shift_y` raises or lowers it. **North arrow** (`render_compass`): a bevelled disc
