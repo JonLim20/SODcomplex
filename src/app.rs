@@ -2548,10 +2548,11 @@ impl JApp {
                 }
                 let sharp = crate::raster::can_sharpen(&data);
                 let why = "Only for photos and satellite pictures. This raster has values or a few flat colours, which sharpening would change";
-                ui.add_enabled(sharp, egui::Slider::new(&mut st.sharpen, 0.0..=1.0).text("Sharpen"))
+                ui.add_enabled(sharp, egui::Slider::new(&mut st.sharpen, 0.0..=crate::raster::SHARPEN_MAX).text("Sharpen"))
                     .on_hover_text(
                         "Makes ridges, rivers, tracks and field edges in a satellite picture stand out more crisply. 0 = as it is, around 0.5 suits most places, \
-                         1 = very crisp, which can look grainy over forest. Only the light and dark change, not the colours, and no detail is invented",
+                         1 = very crisp. Above 1 is an extra boost for a bold, etched look: edges get light and dark outlines, \
+                         and forest and bare ground can look grainy. 4 is the strongest. Only the light and dark change, not the colours, and no detail is invented",
                     )
                     .on_disabled_hover_text(why);
                 if sharp && st.sharpen > 0.0 {

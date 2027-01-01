@@ -120,7 +120,7 @@ palettes including Crameri's maps; writing the code for a layer.
 Rasters that colour the surface: loading GeoTIFF bands or pictures, stretching (range,
 percent clip, standard deviations, gamma), palettes, resampling onto the grid by map
 position, sharpening pictures on the map (`sharpen`, an unsharp mask on brightness with a limit
-on halos), the blend modes (`blend`, W3C compositing formulas) and legends.
+on halos that loosens above 1), the blend modes (`blend`, W3C compositing formulas) and legends.
 
 ## The 2D map
 

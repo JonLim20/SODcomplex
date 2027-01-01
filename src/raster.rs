@@ -722,7 +722,7 @@ pub struct RasterStyle {
     pub brightness: f32,
     /// spread of the displayed colours around mid-grey (0..3; 1 = as it is)
     pub contrast: f32,
-    /// how much a colour picture is sharpened on the map (0..1; 0 = as it is)
+    /// how much a colour picture is sharpened on the map (0..`SHARPEN_MAX`; 0 = as it is)
     pub sharpen: f32,
     /// the size of the details the sharpening brings out, in picture pixels or map cells,
     /// whichever are larger (see `sharpen`)
@@ -916,11 +916,15 @@ fn cells_per_pixel(r: &Raster, st: &RasterStyle, w: usize, h: usize, pl: &Placem
     if k.is_finite() { k.clamp(1.0, 12.0) as f32 } else { 1.0 }
 }
 
+/// The strongest sharpening (1 is as strong as it gets without halos).
+pub const SHARPEN_MAX: f32 = 4.0;
+
 /// Sharpen a raster's colours on the map (the picture `resample` made), as its settings ask.
 ///
 /// An unsharp mask: each cell moves away from the average of its surroundings. It works on
 /// brightness alone, so colours keep their hue, and a cell may pass the darkest and brightest of
-/// its neighbours only by a little, so strong edges get no halos. It works on the map's cells
+/// its neighbours only by a little, so strong edges get no halos. Above 1 that limit loosens step
+/// by step: it is what holds the effect back there, more strength alone hardly shows. It works on the map's cells
 /// rather than the file's pixels: the map usually has fewer cells, and detail finer than a cell
 /// would only turn into speckle.
 pub fn sharpen(img: &Img, r: &Raster, st: &RasterStyle, pl: &Placement) -> Img {
@@ -929,11 +933,15 @@ pub fn sharpen(img: &Img, r: &Raster, st: &RasterStyle, pl: &Placement) -> Img {
     if st.sharpen <= 0.0 || !can_sharpen(r) || w < 3 || h < 3 {
         return img.clone();
     }
-    /// how strong the mask is at full sharpening
+    /// how strong the mask is at a sharpening of 1
     const GAIN: f32 = 3.0;
-    /// how far past its neighbours a cell may go, as a share of their own range
+    /// how far past its neighbours a cell may go, as a share of their own range (up to 1), and
+    /// how much further for each 1 above that
     const SLACK: f32 = 0.25;
-    let gain = st.sharpen.min(1.0) * GAIN;
+    const LOOSER: f32 = 0.5;
+    let amount = st.sharpen.min(SHARPEN_MAX);
+    let gain = amount * GAIN;
+    let slack = SLACK + LOOSER * (amount - 1.0).max(0.0);
     let sigma = (st.sharpen_radius.clamp(0.5, 5.0) * cells_per_pixel(r, st, w, h, pl)).min(20.0);
     // brightness as displayed, and where there is a picture at all
     let (y, seen): (Vec<f32>, Vec<f32>) = img
@@ -961,7 +969,7 @@ pub fn sharpen(img: &Img, r: &Raster, st: &RasterStyle, pl: &Placement) -> Img {
         if p[3] <= 0.0 || weight[i] <= 0.0 {
             return;
         }
-        let room = SLACK * (hi[i] - lo[i]);
+        let room = slack * (hi[i] - lo[i]);
         let to = (y[i] + gain * (y[i] - mean[i] / weight[i])).clamp(lo[i] - room, hi[i] + room);
         let c = [linear_to_srgb(p[0]), linear_to_srgb(p[1]), linear_to_srgb(p[2])];
         // the same step for red, green and blue, and no further than the first to reach black or white
@@ -1352,6 +1360,9 @@ mod tests {
             assert!((shown(&s, x, y)[1] - shown(&img, x, y)[1]).abs() < 2e-3, "{x} {y}");
         }
         assert_eq!(s.get(1, 1)[3], 0.0);
+        // above 1 each step shows
+        let steps: Vec<f32> = [1.0, 2.0, 3.0, SHARPEN_MAX].iter().map(|a| slope(&sharpen(&img, &r, &RasterStyle { sharpen: *a, ..st.clone() }, &pl))).collect();
+        assert!(steps.windows(2).all(|w| w[1] > w[0] * 1.1), "{steps:?}");
     }
 
     #[test]
