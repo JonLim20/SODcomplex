@@ -539,6 +539,34 @@ impl Default for SnapshotExtras {
     }
 }
 
+impl SnapshotExtras {
+    /// The project's line that keeps them, as `picture_extras()` (None when nothing is set).
+    pub fn to_code(&self) -> Option<String> {
+        // (the title's own settings and so on don't count without a title)
+        if self.title.trim().is_empty() && self.overlay_path.is_none() && self.vignette <= 0.0 {
+            return None;
+        }
+        let q = |t: &str| format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " "));
+        let n = |v: f32| format!("{}", (v * 1000.0).round() / 1000.0);
+        let mut a = Vec::new();
+        if !self.title.trim().is_empty() {
+            a.push(format!("title_text = {}", q(&self.title)));
+            a.push(format!("title_color = {}, title_size = {}, title_font = {}", q(&self.title_color), n(self.title_size), q(&self.title_font)));
+            a.push(format!("title_just = {}, title_offset = c({}, {})", q(&self.title_just), n(self.title_offset[0]), n(self.title_offset[1])));
+            if self.title_bar {
+                a.push(format!("title_bar_color = {}, title_bar_alpha = {}", q(&self.title_bar_color), n(self.title_bar_alpha)));
+            }
+        }
+        if let Some(p) = &self.overlay_path {
+            a.push(format!("image_overlay = {}, image_overlay_alpha = {}", q(&p.replace('\\', "/")), n(self.overlay_alpha)));
+        }
+        if self.vignette > 0.0 {
+            a.push(format!("vignette = {}, vignette_color = {}, vignette_radius = {}", n(self.vignette), q(&self.vignette_color), n(self.vignette_radius)));
+        }
+        Some(format!("picture_extras({})", a.join(",\n  ")))
+    }
+}
+
 pub fn apply_extras(img: &mut Img, ex: &SnapshotExtras) {
     if ex.vignette > 0.0 {
         let c = parse_color(&ex.vignette_color).unwrap_or([0.0; 3]);

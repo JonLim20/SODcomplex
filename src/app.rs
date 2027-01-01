@@ -584,6 +584,9 @@ impl JApp {
         if lg.on_3d || lg.on_map || lg.on_ground {
             code.push_str(&format!("\n{}\n", crate::vector::legend_to_code(lg)));
         }
+        if let Some(x) = self.extras.to_code() {
+            code.push_str(&format!("\n{x}\n"));
+        }
         code
     }
 
@@ -1010,11 +1013,11 @@ impl JApp {
 
     /// Export graphics and save project → Save project as: choose a file, then save there.
     fn save_project_dialog(&mut self) {
-        let name = Path::new(&self.data_name).file_stem().map(|s| s.to_string_lossy().replace(':', "").replace(' ', "_")).unwrap_or_else(|| "project".into());
+        let name = self.project_file_name();
         if let Some(p) = crate::dialog::FileDialog::new()
             .add_filter("SODcomplex project (R-style code)", &["R"])
             .add_filter("Text", &["txt"])
-            .set_file_name(format!("{name}_sodcomplex.R"))
+            .set_file_name(name)
             .save_file()
         {
             self.project_path = Some(p.clone());
@@ -1098,6 +1101,7 @@ impl JApp {
                 if !auto {
                     self.output.push((format!("Saved the project: {} (open it with Open project, or paste it into the code box)", p.display()), false));
                     self.toast = Some(("Project saved".into(), Instant::now()));
+                    self.remember_project(p);
                 }
             }
             Err(e) => self.output.push((format!("Could not save the project: {e}"), true)),
@@ -1478,6 +1482,7 @@ impl JApp {
             }
             Effect::Camera(c) => self.cam = c,
             Effect::View(v) => self.set_view(v),
+            Effect::Extras(x) => self.extras = x,
             Effect::Clouds(Some(p)) => {
                 self.map.clouds = p;
                 self.clouds3d = true;
@@ -1661,7 +1666,8 @@ impl JApp {
                 m.cloud_shadows = look.cloud_shadow.is_some();
                 if let Some((d, p, sun)) = look.cloud_shadow {
                     m.cloud_shadow_darken = d;
-                    m.clouds = p;
+                    // (the sun that lights the clouds is render_clouds's own, not the shadows' one)
+                    m.clouds = crate::clouds::CloudParams { sun_altitude: m.clouds.sun_altitude, ..p };
                     m.cloud_shadow_sun = sun;
                 }
             }
@@ -2253,23 +2259,30 @@ impl JApp {
     /// The warning before a sample preset loads.
     fn preset_window(&mut self, ctx: &egui::Context) {
         let Some(key) = self.preset_ask.clone() else { return };
+        // (Wizard Mode asks the same before a saved project opens)
+        let saved = key.strip_prefix(wizard::SAVED_PROJECT).map(PathBuf::from);
         let label = crate::terrain::PRESETS.iter().find(|(k, ..)| *k == key).map(|(_, l, _)| *l).unwrap_or("the sample");
         let (mut go, mut cancel) = (false, false);
-        egui::Window::new(RichText::new("Load a sample preset?").strong())
+        egui::Window::new(RichText::new(if saved.is_some() { "Open a saved project?" } else { "Load a sample preset?" }).strong())
             .id(egui::Id::new("preset_window"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Loading \"{label}\" resets every setting in the project to the sample's own:"));
-                ui.small("the elevation data, surface colour, colour layers, sun, water, clouds, the 3D scene and camera, vector layers, the key, notes and export options.");
+                if let Some(p) = &saved {
+                    ui.label(format!("\"{}\" takes the place of the scene you have open.", wizard::project_label(p)));
+                } else {
+                    ui.label(format!("Loading \"{label}\" resets every setting in the project to the sample's own:"));
+                    ui.small("the elevation data, surface colour, colour layers, sun, water, clouds, the 3D scene and camera, vector layers, the key, notes and export options.");
+                }
                 ui.label(RichText::new("Changes you haven't saved will be lost.").color(Color32::from_rgb(200, 90, 0)));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Reset and load").strong()).clicked() {
+                    let (yes, tip) = if saved.is_some() { ("Open it", "Open the saved project without saving this one (Undo brings this one back)") } else { ("Reset and load", "Load the sample without saving the current project") };
+                    if ui.button(RichText::new(yes).strong()).on_hover_text(tip).clicked() {
                         go = true;
                     }
-                    if ui.button("Save project first…").on_hover_text("Save the current project, then load the sample").clicked() {
+                    if ui.button("Save project first…").on_hover_text(if saved.is_some() { "Save the current project, then open the other one" } else { "Save the current project, then load the sample" }).clicked() {
                         self.save_project();
                         go = true;
                     }
@@ -2281,7 +2294,9 @@ impl JApp {
         if go || cancel {
             self.preset_ask = None;
         }
-        if go {
+        if let (true, Some(p)) = (go, &saved) {
+            self.wiz_load_project(p);
+        } else if go {
             self.wiz_mark();
             self.reset_project();
             self.open_preset(&key);
