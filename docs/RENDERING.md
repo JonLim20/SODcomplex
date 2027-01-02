@@ -213,11 +213,13 @@ The parts of the scene:
   grain, the rough deep rock, mineral veins (thin lines where a noise crosses zero), stones on a
   loose lattice, and the band under the ground, and last the plain base colour is mixed in
   ("Transparency", `fade`). The last two pictures are kept, so the quick and
-  the full view share one, and half-height copies are used where a wall covers few pixels, so
-  thin layers don't flicker. Borders are blended over at least one dot of the picture
+  the full view share one, and half-height copies are used where a wall covers few pixels (mixed
+  where one takes over from the next), so thin layers don't flicker. Borders are blended over at least one dot of the picture
   (`dot`), so they never show as steps, and each wall is split into six from top to bottom so the
   layers run straight across its triangles. While a slider is dragged the picture is painted at a
-  quarter of the size (`quick`). A picture on the sides takes the place of the rock layers.
+  quarter of the size (`quick`). "Sharpen rock" (`sharpen`) runs the satellite pictures' unsharp
+  mask (`raster::unsharp`) over each of the half-height copies on its own, so it looks the same
+  near and far; the plain picture is kept, so moving that slider doesn't paint it again. A picture on the sides takes the place of the rock layers.
 - **Ground shadow**: a blurred mask of the model's footprint, coloured from the background
   darkened in CIE L\* by `shadow_darkness`, on a quad below the base.
 - **Water**: a see-through box at the water level with a surface, walls where the terrain

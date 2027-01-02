@@ -46,6 +46,8 @@ pub struct Strata {
     pub spot: String,
     /// how far the plain base colour shows through: 0 = solid rock, 1 = only the base colour
     pub fade: f32,
+    /// how much the finished picture is sharpened (0..`raster::SHARPEN_MAX`; 0 = as painted)
+    pub sharpen: f32,
     pub seed: u32,
     /// painted small, while a slider is dragged (never saved)
     pub quick: bool,
@@ -71,6 +73,7 @@ impl Default for Strata {
             inclusions: 0.45,
             spot: "#8a5238".into(),
             fade: 0.0,
+            sharpen: 0.0,
             seed: 1,
             quick: false,
         }
@@ -127,9 +130,16 @@ impl Strata {
         (self.grain, self.veins, self.inclusions) = (to(p.grain), to(p.veins), to(p.inclusions));
     }
 
-    /// The preset these settings are, whatever the pattern number and transparency.
+    /// Preset `i` with this rock's pattern number, transparency and sharpness, which belong to no
+    /// rock in particular.
+    pub fn restyled(&self, i: usize) -> Strata {
+        Strata { fade: self.fade, sharpen: self.sharpen, ..Strata::preset(i, self.seed) }
+    }
+
+    /// The preset these settings are, whatever the pattern number, transparency
+    /// and sharpness.
     pub fn preset_now(&self) -> Option<usize> {
-        (0..PRESETS.len()).find(|&i| Strata { on: self.on, fade: self.fade, ..Strata::preset(i, self.seed) } == *self)
+        (0..PRESETS.len()).find(|&i| Strata { on: self.on, ..self.restyled(i) } == *self)
     }
 
     /// The four colours made from one (the base colour).
@@ -218,6 +228,24 @@ pub fn picture(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str) -> Mips 
     if let Some(m) = MADE.plock().iter().find(|m| m.0 == key) {
         return m.1.clone();
     }
+    let keep = |made: Mips, most: usize| {
+        let mut kept = MADE.plock();
+        while kept.len() >= most {
+            kept.remove(0);
+        }
+        kept.push((key.clone(), made.clone()));
+        made
+    };
+    if s.sharpen > 0.0 {
+        // from the plain picture, which is kept as well: moving the slider needn't paint it again
+        let plain = picture(hm, zs, base_y, &Strata { sharpen: 0.0, ..s.clone() }, base);
+        // how many columns are as long as one row is high, at the full height
+        let (lo, hi) = hm.min_max();
+        let tall = ((lo + hi) / 2.0 / zs - base_y).max(1e-3);
+        let square = tall / plain[0].h as f32 * plain[0].w as f32 / (2.0 * (hm.w + hm.h) as f32);
+        // each height on its own, so the effect is as strong on a far-off side as on a near one
+        return keep(Arc::new(plain.iter().map(|m| Arc::new(sharpen(m, s.sharpen, square * (plain[0].h / m.h) as f32))).collect()), 3);
+    }
     let (w, h) = (((hm.w + hm.h) * 3).clamp(1536, if cfg!(target_arch = "wasm32") { 3072 } else { 6144 }), 384);
     let (w, h) = if s.quick { (w / 2, h / 2) } else { (w, h) };
     let mut made = vec![Arc::new(paint(hm, zs, base_y, s, base, w, h))];
@@ -232,13 +260,28 @@ pub fn picture(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str) -> Mips 
         }
         made.push(Arc::new(b));
     }
-    let made = Arc::new(made);
-    let mut kept = MADE.plock();
-    if kept.len() >= 2 {
-        kept.remove(0);
+    keep(Arc::new(made), 2)
+}
+
+/// Sharpen a painted picture, in which `square` columns are as long as one row is high.
+fn sharpen(img: &Img, amount: f32, square: f32) -> Img {
+    /// how many rows the mask reaches
+    const ROWS: f32 = 1.6;
+    let across = (ROWS * square).clamp(0.7, 8.0);
+    // the picture's ends are the same place: carry on round the corner on both sides
+    let (w, pad) = (img.w, ((across * 4.0).ceil() as usize).min(img.w - 1));
+    let mut wide = Img::new(w + 2 * pad, img.h, [0.0; 4]);
+    for (to, from) in wide.data.chunks_mut(w + 2 * pad).zip(img.data.chunks(w)) {
+        to[pad..pad + w].copy_from_slice(from);
+        to[..pad].copy_from_slice(&from[w - 1 - pad..w - 1]);
+        to[pad + w..].copy_from_slice(&from[1..1 + pad]);
     }
-    kept.push((key, made.clone()));
-    made
+    let wide = crate::raster::unsharp(&wide, amount, across, ROWS);
+    let mut out = img.clone();
+    for (to, from) in out.data.chunks_mut(w).zip(wide.data.chunks(w + 2 * pad)) {
+        to.copy_from_slice(&from[pad..pad + w]);
+    }
+    out
 }
 
 fn paint(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str, w: usize, h: usize) -> Img {
@@ -506,6 +549,29 @@ mod tests {
     }
 
     #[test]
+    fn sharpening_adds_contrast_and_keeps_the_corner_joined() {
+        let g = hill();
+        let plain = Strata::preset(0, 3);
+        let step = |m: &Img| -> f32 { (1..m.h).flat_map(|y| (0..m.w).map(move |x| (x, y))).map(|(x, y)| (m.get(x, y)[1] - m.get(x, y - 1)[1]).abs()).sum::<f32>() };
+        let img = paint(&g, 5.0, 2.0, &plain, "#624924", 400, 64);
+        let mut last = step(&img);
+        for amount in [1.0, 2.0, 4.0] {
+            let m = sharpen(&img, amount, 1.5);
+            assert!(step(&m) > last * 1.05, "{amount}");
+            last = step(&m);
+            for y in 0..64 {
+                let (a, b) = (m.get(0, y), m.get(399, y));
+                assert!((0..3).all(|k| (a[k] - b[k]).abs() < 2e-3), "row {y}: {a:?} {b:?}");
+            }
+        }
+        // it is no rock's own: a sharpened preset is still that preset
+        let s = Strata { sharpen: 2.0, ..plain };
+        assert_eq!(s.preset_now(), Some(0));
+        assert_eq!(s.restyled(2).sharpen, 2.0);
+        assert!(picture(&g, 5.0, 2.0, &s, "#624924").iter().all(|i| i.data.iter().all(|p| p.iter().all(|v| v.is_finite()))));
+    }
+
+    #[test]
     fn round_and_flat_models_work() {
         let mut g = hill();
         for y in 0..40 {
@@ -544,6 +610,10 @@ mod tests {
             let t = std::time::Instant::now();
             paint(&g, 5.0, 2.0, &Strata::preset(0, 1), "#624924", w, 384);
             println!("{w} x 384: {} ms", t.elapsed().as_millis());
+            let img = Img::new(w, 384, [0.5; 4]);
+            let t = std::time::Instant::now();
+            sharpen(&img, 1.0, 1.5);
+            println!("sharpened: {} ms", t.elapsed().as_millis());
         }
     }
 }

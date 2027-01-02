@@ -5885,7 +5885,7 @@ fn strata_ui(ui: &mut egui::Ui, view: &mut View3D, picture: bool) {
             .show_ui(ui, |ui| {
                 for (i, p) in PRESETS.iter().enumerate() {
                     if ui.selectable_label(now == Some(i), p.0).on_hover_text(p.2).clicked() {
-                        *s = Strata { fade: s.fade, ..Strata::preset(i, s.seed) };
+                        *s = s.restyled(i);
                     }
                 }
             })
@@ -5902,6 +5902,9 @@ fn strata_ui(ui: &mut egui::Ui, view: &mut View3D, picture: bool) {
         if ui.button("Colours from the base colour").on_hover_text("Make the four rock colours from the Base colour above: paler for the top, darker for the deep rock").clicked() {
             s.colors = Strata::colors_from(&base);
         }
+        ui.add(egui::Slider::new(&mut s.sharpen, 0.0..=crate::raster::SHARPEN_MAX).step_by(0.05).text("Sharpen rock")).on_hover_text(
+            "Makes the layers, streaks and stones crisper. 0 = as painted, 1 = clear, 2 = strong, 4 = harsh, with bright and dark edges. It changes only the rock layers, not the land. It works on brightness, so the colours stay the same",
+        );
         let mut slide = |v: &mut f32, r: std::ops::RangeInclusive<f32>, name: &str, tip: &str| {
             let step = if *r.end() > 1.0 { 1.0 } else { 0.01 };
             ui.add(egui::Slider::new(v, r).step_by(step).text(name)).on_hover_text(tip);

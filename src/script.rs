@@ -707,6 +707,7 @@ fn strata_args(a: &Bound) -> Result<crate::strata::Strata, String> {
     s.inclusions = a.f("strata_inclusions", s.inclusions)?.clamp(0.0, 1.0);
     s.spot = a.text("strata_inclusion_color", &s.spot)?;
     s.fade = a.f("strata_transparency", s.fade)?.clamp(0.0, 1.0);
+    s.sharpen = a.f("strata_sharpen", s.sharpen)?.clamp(0.0, crate::raster::SHARPEN_MAX);
     s.seed = a.num("strata_seed", s.seed as f64)?.max(0.0) as u32;
     Ok(s)
 }
@@ -907,7 +908,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
             "phi", "fov", "zoom", "background", "windowsize", "precomputed_normals", "triangulate", "max_error", "max_tri", "verbose", "plot_new",
             "close_previous", "clear_previous", "shoreline_cloud_visibility", "edgeline_cloud_visibility", "waterline_width",
             "water_shader", "water_deep_color", "water_depth_scale", "water_foam", "water_waves", "water_wave_size", "water_glint", "water_sky", "water_wind", "water_caustics", "water_deep", "water_cloud_reflections", "pan",
-            "strata", "strata_colors", "strata_layers", "strata_follow", "strata_folds", "strata_rough", "strata_tilt", "strata_tilt_direction", "strata_top", "strata_deep", "strata_contrast", "strata_transparency", "strata_seed", "strata_smooth", "strata_grain", "strata_veins", "strata_inclusions", "strata_inclusion_color",
+            "strata", "strata_colors", "strata_layers", "strata_follow", "strata_folds", "strata_rough", "strata_tilt", "strata_tilt_direction", "strata_top", "strata_deep", "strata_contrast", "strata_transparency", "strata_seed", "strata_smooth", "strata_grain", "strata_veins", "strata_inclusions", "strata_inclusion_color", "strata_sharpen",
         ],
         "render_camera" => &["theta", "phi", "zoom", "fov", "shift_vertical", "pan"],
         "render_water" => &["heightmap", "waterdepth", "watercolor", "zscale", "wateralpha", "waterlinecolor", "waterlinealpha", "linewidth", "remove_water", "waterline_width",
@@ -2944,7 +2945,7 @@ mod tests {
         let stage = |_: &str| {};
         let mut v = View3D::default();
         v.soliddepth = Some(-42.5);
-        v.strata = crate::strata::Strata { fade: 0.4, ..crate::strata::Strata::preset(3, 9) };
+        v.strata = crate::strata::Strata { fade: 0.4, sharpen: 1.5, ..crate::strata::Strata::preset(3, 9) };
         let head = "use_heightmap(sample = \"kayira\")\nhm = heightmap\n";
         let code = crate::pipeline::to_code(&crate::pipeline::MapSettings::default(), &v, &Camera::default(), false, "kayira", head) + "\nrender_base_picture(\"/no/such/picture.png\")\nmap |> plot_3d(hm, zscale = 2, soliddepth = -42.5)\n";
         let out = Interp::new(Arc::new(crate::grid::Grid::new(4, 4, 0.0)), View3D::default(), Camera::default(), &stage).run(&code);

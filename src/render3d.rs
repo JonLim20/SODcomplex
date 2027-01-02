@@ -2173,13 +2173,18 @@ pub fn render_unless(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: usize,
                 let va = &scene.verts[t.i[0] as usize];
                 let vb = &scene.verts[t.i[1] as usize];
                 let vc = &scene.verts[t.i[2] as usize];
-                // the rock layers in the height that suits how many pixels they get here
+                // the rock layers in the height that suits how many pixels they get here, measured
+                // on the side of the triangle that goes straight down (a slanting one would give
+                // steep places another height than their neighbours). Between two heights they are
+                // mixed, so the change from one to the next doesn't show.
                 let rock = match &m.kind {
                     MatKind::Rock(mips) => {
-                        let rows = |p: P, q: P, d: f32| d.abs() / (p.x - q.x).hypot(p.y - q.y).max(1e-3);
-                        let most = rows(a, b, va.uv[1] - vb.uv[1]).max(rows(b, c, vb.uv[1] - vc.uv[1])).max(rows(c, a, vc.uv[1] - va.uv[1]));
-                        let level = (most * mips[0].h as f32).max(1.0).log2().round() as usize;
-                        Some(&mips[level.min(mips.len() - 1)])
+                        let sides = [(a, b, va, vb), (b, c, vb, vc), (c, a, vc, va)];
+                        let down = sides.iter().min_by(|p, q| (p.2.uv[0] - p.3.uv[0]).abs().total_cmp(&(q.2.uv[0] - q.3.uv[0]).abs())).unwrap();
+                        let rows = (down.2.uv[1] - down.3.uv[1]).abs() * mips[0].h as f32 / (down.0.x - down.1.x).hypot(down.0.y - down.1.y).max(1e-3);
+                        let level = rows.max(1.0).log2().min((mips.len() - 1) as f32);
+                        let (fine, mix) = (level as usize, ((level.fract() - 0.25) * 2.0).clamp(0.0, 1.0));
+                        Some((&mips[fine], &mips[(fine + 1).min(mips.len() - 1)], mix))
                     }
                     _ => None,
                 };
@@ -2277,7 +2282,16 @@ pub fn render_unless(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: usize,
                                 let u = (w0 * a.winv * va.uv[0] + w1 * b.winv * vb.uv[0] + w2 * c.winv * vc.uv[0]) / wi;
                                 let v = (w0 * a.winv * va.uv[1] + w1 * b.winv * vb.uv[1] + w2 * c.winv * vc.uv[1]) / wi;
                                 // (the far end of the picture is the corner it starts from)
-                                rock.unwrap_or(&mips[0]).sample_uv(if u > 1.0 { u - 1.0 } else { u.max(0.0) }, v)
+                                let u = if u > 1.0 { u - 1.0 } else { u.max(0.0) };
+                                let (fine, coarse, mix) = rock.unwrap_or((&mips[0], &mips[0], 0.0));
+                                if mix <= 0.0 {
+                                    fine.sample_uv(u, v)
+                                } else if mix >= 1.0 {
+                                    coarse.sample_uv(u, v)
+                                } else {
+                                    let (p, q) = (fine.sample_uv(u, v), coarse.sample_uv(u, v));
+                                    [0, 1, 2, 3].map(|k| p[k] + (q[k] - p[k]) * mix)
+                                }
                             }
                             MatKind::Tex(img) | MatKind::Soft(img) => {
                                 let wi = w0 * a.winv + w1 * b.winv + w2 * c.winv;

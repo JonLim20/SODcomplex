@@ -928,40 +928,50 @@ pub const SHARPEN_MAX: f32 = 4.0;
 /// rather than the file's pixels: the map usually has fewer cells, and detail finer than a cell
 /// would only turn into speckle.
 pub fn sharpen(img: &Img, r: &Raster, st: &RasterStyle, pl: &Placement) -> Img {
-    use rayon::prelude::*;
-    let (w, h) = (img.w, img.h);
-    if st.sharpen <= 0.0 || !can_sharpen(r) || w < 3 || h < 3 {
+    if st.sharpen <= 0.0 || !can_sharpen(r) || img.w < 3 || img.h < 3 {
         return img.clone();
     }
+    let sigma = (st.sharpen_radius.clamp(0.5, 5.0) * cells_per_pixel(r, st, img.w, img.h, pl)).min(20.0);
+    unsharp(img, st.sharpen, sigma, sigma)
+}
+
+/// The mask itself: `amount` is 0..`SHARPEN_MAX`, and the surroundings reach about `across` and
+/// `down` cells (standard deviations of a Gaussian).
+pub fn unsharp(img: &Img, amount: f32, across: f32, down: f32) -> Img {
+    use rayon::prelude::*;
+    let (w, h) = (img.w, img.h);
     /// how strong the mask is at a sharpening of 1
     const GAIN: f32 = 3.0;
     /// how far past its neighbours a cell may go, as a share of their own range (up to 1), and
     /// how much further for each 1 above that
     const SLACK: f32 = 0.25;
     const LOOSER: f32 = 0.5;
-    let amount = st.sharpen.min(SHARPEN_MAX);
+    let amount = amount.min(SHARPEN_MAX);
     let gain = amount * GAIN;
     let slack = SLACK + LOOSER * (amount - 1.0).max(0.0);
-    let sigma = (st.sharpen_radius.clamp(0.5, 5.0) * cells_per_pixel(r, st, w, h, pl)).min(20.0);
     // brightness as displayed, and where there is a picture at all
     let (y, seen): (Vec<f32>, Vec<f32>) = img
         .data
         .par_iter()
         .map(|p| if p[3] > 0.0 { (0.2126 * linear_to_srgb(p[0]) + 0.7152 * linear_to_srgb(p[1]) + 0.0722 * linear_to_srgb(p[2]), 1.0) } else { (0.0, 0.0) })
         .unzip();
-    let reach = (sigma * 3.0).ceil() as usize;
-    let mut weights: Vec<f32> = (0..=2 * reach).map(|i| (-0.5 * ((i as f32 - reach as f32) / sigma).powi(2)).exp()).collect();
-    let sum: f32 = weights.iter().sum();
-    weights.iter_mut().for_each(|v| *v /= sum);
+    let weights = |sigma: f32| {
+        let reach = (sigma * 3.0).ceil() as usize;
+        let mut weights: Vec<f32> = (0..=2 * reach).map(|i| (-0.5 * ((i as f32 - reach as f32) / sigma).powi(2)).exp()).collect();
+        let sum: f32 = weights.iter().sum();
+        weights.iter_mut().for_each(|v| *v /= sum);
+        (reach, weights)
+    };
+    let ((rx, wx), (ry, wy)) = (weights(across), weights(down));
     // (cells outside the map or the picture have no say: their weight is left out below)
     let blur = |v: &[f32]| {
-        window(&window(v, w, h, true, reach, 0.0, |a, b, k| a + b * weights[k]), w, h, false, reach, 0.0, |a, b, k| a + b * weights[k])
+        window(&window(v, w, h, true, rx, 0.0, |a, b, k| a + b * wx[k]), w, h, false, ry, 0.0, |a, b, k| a + b * wy[k])
     };
     let (mean, weight) = (blur(&y), blur(&seen));
-    let near = sigma.ceil() as usize;
+    let (nx, ny) = (across.ceil() as usize, down.ceil() as usize);
     let extreme = |gone: f32, f: fn(f32, f32) -> f32| {
         let v: Vec<f32> = y.iter().zip(&seen).map(|(y, s)| if *s > 0.0 { *y } else { gone }).collect();
-        window(&window(&v, w, h, true, near, gone, |a, b, _| f(a, b)), w, h, false, near, gone, |a, b, _| f(a, b))
+        window(&window(&v, w, h, true, nx, gone, |a, b, _| f(a, b)), w, h, false, ny, gone, |a, b, _| f(a, b))
     };
     let (lo, hi) = (extreme(f32::INFINITY, f32::min), extreme(f32::NEG_INFINITY, f32::max));
     let mut out = img.clone();
