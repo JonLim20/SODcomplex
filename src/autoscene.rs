@@ -654,7 +654,8 @@ impl JApp {
         p += "- Start with the use_heightmap(...) line under \"The data\", then hm = heightmap.\n";
         p += "- Put the panel layers (add_colour_layer(name = ...), add_raster_layer, add_vector_layer, add_object, scatter_objects) first, \
               then build the colours as map = hm |> ..., show them with plot_map(map), and build the 3D model with plot_3d(map, hm, ...). \
-              Follow the examples: a colour layer is written once with name = ... (so it shows in the panel) and again in the map recipe.\n";
+              Follow the examples: a colour layer is written once with name = ... (so it shows in the panel) and again in the map recipe. \
+              To lay a colour layer over a raster (e.g. snow on a satellite picture), give it above_raster = TRUE in both places and put it after the raster in the recipe.\n";
         let refine = suggested_refine(gw, gh);
         let detail_wanted = a.extras.get(DETAIL).copied().unwrap_or(false);
         // the refine level the answer will most likely use: the suggested one for small grids or when detail is asked for

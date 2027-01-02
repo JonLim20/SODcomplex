@@ -88,6 +88,8 @@ Quick start
       lean = 0, lean_direction = 0       prefer slopes facing a compass direction (0 north)
       favour = 0 (-1..1), favour_zone = 8   below 0 gather in hollows, above 0 keep to rises
       inside_below = FALSE               only where the layer before it lies (a child layer)
+      above_raster = FALSE               in the panel's list: TRUE paints it over the satellite image
+                                         or other raster (in a map recipe, put it after the raster)
       warp = 0                           swirl the breakup patches into flowing shapes
       smooth_ground = 0, smooth_size = 3 soften the ground under the layer
       paint = "area.png"                 only where painted (a greyscale picture, white = painted);

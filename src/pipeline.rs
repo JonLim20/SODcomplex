@@ -194,10 +194,15 @@ pub fn compute(hm: &Arc<Grid>, hm_id: u64, s: &MapSettings, cache: &mut Cache, s
         Surface::Constant => Arc::new(shade::constant_shade(hm, &s.constant_color, 1.0)),
     };
     let mut img: Img = (*base).clone();
+    // colour layers: under the raster, or above it (when one shows)
+    let raster_shown = s.raster.as_ref().is_some_and(|r| r.style.show);
+    let over = |l: &crate::layers::ColourLayer| raster_shown && l.above_raster;
+    let mut layer_masks = Vec::new();
     if s.colour_layers.iter().any(|l| l.enabled) {
         stage("Laying the colour layers");
         let mask_ground: &Grid = s.layer_base.as_ref().map(|b| &*b.0).unwrap_or(hm);
-        crate::layers::apply(&mut img, mask_ground, &s.colour_layers, s.cell_size);
+        layer_masks = crate::layers::masks(&s.colour_layers, mask_ground, s.cell_size);
+        crate::layers::lay(&mut img, &s.colour_layers, &layer_masks, |l| !over(l));
     }
     // a raster's colours, lined up with the grid (cached: reprojecting every cell takes a moment)
     let raster_img = |cache: &mut Cache| -> Option<(Arc<Img>, crate::raster::RasterStyle)> {
@@ -232,6 +237,7 @@ pub fn compute(hm: &Arc<Grid>, hm_id: u64, s: &MapSettings, cache: &mut Cache, s
     if let Some((ov, st)) = raster_img(cache).filter(|(_, st)| st.before_shadows) {
         stage("Blending the raster");
         crate::raster::blend(&mut img, &ov, &st.mode, st.opacity);
+        crate::layers::lay(&mut img, &s.colour_layers, &layer_masks, over);
     }
     if s.water2d {
         stage("Finding water");
@@ -296,6 +302,7 @@ pub fn compute(hm: &Arc<Grid>, hm_id: u64, s: &MapSettings, cache: &mut Cache, s
     if let Some((ov, st)) = raster_img(cache).filter(|(_, st)| !st.before_shadows) {
         stage("Blending the raster");
         crate::raster::blend(&mut img, &ov, &st.mode, st.opacity);
+        crate::layers::lay(&mut img, &s.colour_layers, &layer_masks, over);
     }
     // missing data shows as transparent
     for (p, v) in img.data.iter_mut().zip(hm.data.iter()) {
@@ -383,11 +390,16 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
         Surface::Height => o += &format!("  height_shade(texture = {})", q(&s.height_palette)),
         Surface::Constant => o += &format!("  constant_shade(color = {})", q(&s.constant_color)),
     }
-    for l in s.colour_layers.iter().filter(|l| l.enabled) {
-        o += &format!(" |>\n  add_colour_layer({}, cellsize = {}, {})", if raised { "hm_base" } else { "hm" }, n(s.cell_size), crate::layers::code_args(l));
-    }
+    // (the layers above the raster come after it)
+    let raster_shown = s.raster.as_ref().is_some_and(|r| r.style.show);
+    let layers_code = |over: bool| -> String {
+        let ground = if raised { "hm_base" } else { "hm" };
+        let these = s.colour_layers.iter().filter(|l| l.enabled && (raster_shown && l.above_raster) == over);
+        these.map(|l| format!(" |>\n  add_colour_layer({ground}, cellsize = {}, {})", n(s.cell_size), crate::layers::code_args(l))).collect()
+    };
+    o += &layers_code(false);
     if let Some(r) = s.raster.as_ref().filter(|r| r.style.show && r.style.before_shadows) {
-        o += &format!(" |>\n  {}", crate::raster::to_code(r));
+        o += &format!(" |>\n  {}{}", crate::raster::to_code(r), layers_code(true));
     }
     if s.water2d {
         let area = if s.water_min_area > 0.0 { format!(", min_area = {}", n(s.water_min_area)) } else { String::new() };
@@ -488,7 +500,7 @@ pub fn to_code(s: &MapSettings, v: &View3D, cam: &Camera, clouds3d: bool, data_n
         );
     }
     if let Some(r) = s.raster.as_ref().filter(|r| r.style.show && !r.style.before_shadows) {
-        o += &format!(" |>\n  {}", crate::raster::to_code(r));
+        o += &format!(" |>\n  {}{}", crate::raster::to_code(r), layers_code(true));
     }
     for l in s.vectors.iter().filter(|l| l.style.visible) {
         o += &format!(" |>\n  {}", crate::vector::to_code(l, s.vector_detail));

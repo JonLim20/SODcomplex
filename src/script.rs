@@ -757,6 +757,7 @@ fn colour_layer_arg(a: &Bound) -> Result<crate::layers::ColourLayer, String> {
         favour: a.f("favour", 0.0)?.clamp(-1.0, 1.0),
         favour_zone: a.f("favour_zone", d.favour_zone)?.clamp(1.0, 500.0),
         inside_below: a.boolean("inside_below", false)?,
+        above_raster: a.boolean("above_raster", false)?,
         warp: a.f("warp", 0.0)?.clamp(0.0, 1.0),
         smooth_ground: a.f("smooth_ground", 0.0)?.clamp(0.0, 1.0),
         smooth_size: a.f("smooth_size", d.smooth_size)?.clamp(1.0, 200.0),
@@ -846,13 +847,13 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
             "hillshade", "heightmap", "name", "color", "opacity", "coverage", "min_altitude", "min_alt_fuzzy", "max_altitude", "max_alt_fuzzy",
             "min_slope", "min_slope_fuzzy", "max_slope", "max_slope_fuzzy", "breakup", "feature_scale", "roughness", "contrast", "seed",
             "variation", "invert_breakup", "enabled", "cellsize", "clear", "displacement", "displacement_roughness", "displacement_size",
-            "color2", "color_scale", "color_contrast", "lean", "lean_direction", "favour", "favour_zone", "inside_below", "warp", "smooth_ground", "smooth_size", "paint", "edge_shape", "edge_width",
+            "color2", "color_scale", "color_contrast", "lean", "lean_direction", "favour", "favour_zone", "inside_below", "warp", "smooth_ground", "smooth_size", "paint", "edge_shape", "edge_width", "above_raster",
         ],
         "add_layer_displacement" => &[
             "heightmap", "base", "name", "color", "opacity", "coverage", "min_altitude", "min_alt_fuzzy", "max_altitude", "max_alt_fuzzy",
             "min_slope", "min_slope_fuzzy", "max_slope", "max_slope_fuzzy", "breakup", "feature_scale", "roughness", "contrast", "seed",
             "variation", "invert_breakup", "enabled", "cellsize", "displacement", "displacement_roughness", "displacement_size",
-            "color2", "color_scale", "color_contrast", "lean", "lean_direction", "favour", "favour_zone", "inside_below", "warp", "smooth_ground", "smooth_size", "paint", "edge_shape", "edge_width",
+            "color2", "color_scale", "color_contrast", "lean", "lean_direction", "favour", "favour_zone", "inside_below", "warp", "smooth_ground", "smooth_size", "paint", "edge_shape", "edge_width", "above_raster",
         ],
         "ls" => &[],
         "create_texture" => &["lightcolor", "shadowcolor", "leftcolor", "rightcolor", "centercolor", "cornercolors"],
@@ -3031,6 +3032,48 @@ mod tests {
         assert_eq!((back.mist, back.haze), (v.mist, v.haze));
         // nothing is written when they are off
         assert!(!run(&View3D::default()).0.contains("render_mist") && !run(&View3D::default()).0.contains("render_haze"));
+    }
+    /// A layer above a satellite image covers it, one under it doesn't show, and the project's
+    /// code paints the same map and puts the layers back on the same side.
+    #[test]
+    fn layers_go_above_or_under_the_raster() {
+        use crate::layers::ColourLayer;
+        let file = std::env::temp_dir().join("sod_layers_above_raster.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255])).save(&file).unwrap();
+        let data = Arc::new(crate::raster::load(&file).unwrap());
+        let (g, cell) = crate::terrain::sample("kayira", 400, 1);
+        let g = Arc::new(g);
+        let stage = |_: &str| {};
+        let plain = |name: &str, color: &str, above_raster: bool| ColourLayer { name: name.into(), color: color.into(), breakup: 0.0, variation: 0.0, above_raster, ..Default::default() };
+        let mut map = crate::pipeline::MapSettings { ray: false, water2d: false, cell_size: cell, ..Default::default() };
+        let style = crate::raster::RasterStyle::for_raster(&data);
+        map.raster = Some(crate::raster::RasterLayer { data, style });
+        let paint = |m: &crate::pipeline::MapSettings| crate::pipeline::compute(&g, 1, m, &mut Default::default(), &stage);
+        let same = |a: &Img, b: &Img| a.data.iter().zip(&b.data).all(|(a, b)| (0..3).all(|c| (a[c] - b[c]).abs() < 2e-3));
+        for before_shadows in [true, false] {
+            map.raster.as_mut().unwrap().style.before_shadows = before_shadows;
+            map.colour_layers.clear();
+            let photo = paint(&map);
+            map.colour_layers = vec![plain("under", "#00ff00", false)];
+            assert!(same(&paint(&map), &photo), "a layer under the image is hidden by it");
+            map.colour_layers.push(plain("over", "#ff0000", true));
+            let covered = paint(&map);
+            assert!(covered.data.iter().all(|p| p[3] == 0.0 || (p[0] > 0.1 && p[2] < 1e-3)), "a layer above the image covers it");
+            // the code: the same map, and the same layers for the panel
+            let recipe = crate::pipeline::to_code(&map, &View3D::default(), &Camera::default(), false, "x", "hm = heightmap\n");
+            let panel: String = map.colour_layers.iter().map(|l| format!("add_colour_layer({})\n", crate::layers::code_args(l))).collect();
+            let code = panel + &recipe;
+            let out = Interp::new(g.clone(), View3D::default(), Camera::default(), &stage).run(&code);
+            assert!(!out.log.iter().any(|(_, e)| *e), "{code}\n{:?}", out.log);
+            let sides: Vec<bool> = out.effects.iter().filter_map(|e| if let Effect::ColourLayer(l, _) = e { Some(l.above_raster) } else { None }).collect();
+            assert_eq!(sides, [false, true]);
+            let drawn = out.effects.iter().find_map(|e| if let Effect::ShowMap(i) = e { Some(i.clone()) } else { None }).expect("the map");
+            assert!(same(&drawn, &covered), "{code}");
+            // with the image switched off the layers lie on the surface colour as usual
+            map.raster.as_mut().unwrap().style.show = false;
+            assert!(paint(&map).data.iter().all(|p| p[3] == 0.0 || (p[0] > 0.1 && p[2] < 1e-3)));
+            map.raster.as_mut().unwrap().style.show = true;
+        }
     }
     #[test]
     fn preset_hands_its_map_look_to_the_panel() {
