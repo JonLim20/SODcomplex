@@ -201,7 +201,10 @@ Quick start
       strata_folds = 0.25, strata_rough = 0.5, strata_tilt = 0 (degrees),
       strata_tilt_direction = 90 (down towards the east), strata_top = 0.06 (band thickness),
       strata_deep = 0.3 (height of the deep rock), strata_contrast = 0.6, strata_seed = 1,
-      strata_transparency = 0 (1 = only the base colour shows)
+      strata_transparency = 0 (1 = only the base colour shows),
+      strata_smooth = 0.5 (0 = crisp borders between layers, 1 = they melt together),
+      strata_grain = 0.65 (streaks and speckle), strata_veins = 0.35 (mineral threads),
+      strata_inclusions = 0.45 (stones in the rock), strata_inclusion_color = "#8a5238"
       theta = 45, phi = 45, zoom = 1, fov = 0, background = "white", windowsize = c(800, 800)
       shoreline_cloud_visibility = 0, edgeline_cloud_visibility = 0
   render_camera(theta, phi, zoom, fov, pan = c(0, 0))

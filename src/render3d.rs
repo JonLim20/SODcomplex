@@ -1095,7 +1095,15 @@ pub fn build_scene(
             } else {
                 zuv
             };
-            quad(&mut verts, &mut opaque, [pa, pb, [pb[0], base_y, pb[2]], [pa[0], base_y, pa[2]]], uv, side_m);
+            // the rock layers in a few steps down: each wall is drawn as triangles, and on tall
+            // sloping ones the layers would show a small zigzag where the two halves meet
+            let steps = if rock { 6 } else { 1 };
+            let (qa, qb) = ([pa[0], base_y, pa[2]], [pb[0], base_y, pb[2]]);
+            let part = |a: [f32; 3], b: [f32; 3], k: usize| if k == 0 { a } else if k == steps { b } else { [a[0], a[1] + (b[1] - a[1]) * k as f32 / steps as f32, a[2]] };
+            for k in 0..steps {
+                let v = |i: usize, k: usize| if k == 0 { uv[i] } else if k == steps { uv[3 - i] } else { [uv[i][0], uv[i][1] + (uv[3 - i][1] - uv[i][1]) * k as f32 / steps as f32] };
+                quad(&mut verts, &mut opaque, [part(pa, qa, k), part(pb, qb, k), part(pb, qb, k + 1), part(pa, qa, k + 1)], [v(0, k), v(1, k), v(1, k + 1), v(0, k + 1)], side_m);
+            }
         }
         if !hm.has_missing() {
             quad(
