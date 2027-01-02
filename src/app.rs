@@ -201,6 +201,8 @@ pub struct JApp {
     coarse_key: Option<SceneKey>,
     /// a sample preset waiting for the "this resets the project" answer
     preset_ask: Option<String>,
+    /// the About window is open
+    about_open: bool,
     /// JT_POINT_TEST: a point layer to make once the start-up project has run (checks only)
     point_test: Option<PathBuf>,
     /// the Get data view (web map, sampling square, downloads)
@@ -286,6 +288,11 @@ pub struct JApp {
     wiz: wizard::Wizard,
 }
 
+
+/// What the About window shows.
+const ABOUT_NAME: &str = "Dr. Jonathan S. Lim";
+const ABOUT_AFFILIATION: &str = "University of Cambridge";
+const GITHUB_URL: &str = "https://github.com/JonLim20/SODcomplex";
 
 /// The SODcomplex logo (the person's sodsymbol picture, cropped square, 256 px, transparent
 /// around it).
@@ -463,6 +470,8 @@ impl JApp {
             obj_drag: None,
             coarse_key: None,
             preset_ask: None,
+            // (JT_ABOUT=1 opens it, for automatic checks)
+            about_open: std::env::var("JT_ABOUT").is_ok(),
             point_test: std::env::var("JT_POINT_TEST").ok().map(PathBuf::from),
             fetch: fetch_ui::FetchUi::default(),
             autoscene: autoscene::AutoScene::default(),
@@ -2208,6 +2217,9 @@ impl JApp {
                 }
                 ui.label("SODcomplex turns elevation data into shaded\n2D maps and 3D models with water, clouds\nand sunlight.");
             });
+            if ui.button("About").on_hover_text("Who made SODcomplex, and a link to its page on GitHub").clicked() {
+                self.about_open = true;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.wiz_button(ui);
             });
@@ -2254,6 +2266,42 @@ impl JApp {
     /// The panel / File menu asks for a sample preset: ask first, as it resets the project.
     fn ask_preset(&mut self, key: &str) {
         self.preset_ask = Some(key.to_string());
+    }
+
+    /// The About window: who made SODcomplex, and where it lives.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let (mut open, mut close) = (true, false);
+        egui::Window::new(RichText::new("About SODcomplex").strong())
+            .id(egui::Id::new("about_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    if let Some(t) = &self.logo {
+                        ui.add(egui::Image::new((t.id(), egui::vec2(96.0, 96.0)))).on_hover_text("SODcomplex: Spatial Optical Diorama");
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(ABOUT_NAME).strong().size(16.0)).on_hover_text("The maker of SODcomplex");
+                    ui.label(ABOUT_AFFILIATION).on_hover_text("Where Dr. Lim works");
+                    ui.add_space(8.0);
+                    ui.add(egui::Hyperlink::from_label_and_url(GITHUB_URL.trim_start_matches("https://"), GITHUB_URL).open_in_new_tab(true))
+                        .on_hover_text("Open SODcomplex's page on GitHub in your web browser: the source code, the guide and the Windows downloads");
+                    ui.add_space(8.0);
+                    if ui.button("Close").on_hover_text("Close this window (or press Esc)").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                    ui.add_space(4.0);
+                });
+            });
+        self.about_open = open && !close;
     }
 
     /// The warning before a sample preset loads.
@@ -4058,6 +4106,7 @@ impl eframe::App for JApp {
         self.export_preview(ctx);
         self.point_window(ctx);
         self.preset_window(ctx);
+        self.about_window(ctx);
         self.reset_dialog(ctx);
         if trace {
             eprintln!("central done");
