@@ -34,9 +34,21 @@ pub struct Strata {
     pub deep: f32,
     /// how much the layers differ from each other
     pub contrast: f32,
+    /// how softly one layer passes into the next: 0 = crisp, rippled borders, 1 = they melt together
+    pub soft: f32,
+    /// short dark and pale streaks along the layers, and speckle
+    pub grain: f32,
+    /// threads of mineral along the layers and across them
+    pub veins: f32,
+    /// stones and lenses caught in the rock
+    pub inclusions: f32,
+    /// the colour of the veins and of most of the stones
+    pub spot: String,
     /// how far the plain base colour shows through: 0 = solid rock, 1 = only the base colour
     pub fade: f32,
     pub seed: u32,
+    /// painted small, while a slider is dragged (never saved)
+    pub quick: bool,
 }
 
 impl Default for Strata {
@@ -53,8 +65,14 @@ impl Default for Strata {
             top_band: 0.06,
             deep: 0.3,
             contrast: 0.6,
+            soft: 0.5,
+            grain: 0.65,
+            veins: 0.35,
+            inclusions: 0.45,
+            spot: "#8a5238".into(),
             fade: 0.0,
             seed: 1,
+            quick: false,
         }
     }
 }
@@ -81,7 +99,32 @@ impl Strata {
             5 => (s.follow, s.folds, s.deep) = (0.5, 0.6, 0.12),
             _ => {}
         }
+        let (spot, grain, veins, inclusions) = match i {
+            1 => ("#f0d9b0", 0.4, 0.15, 0.12),
+            2 => ("#8a7a66", 0.35, 0.12, 0.25),
+            3 => ("#c9ced0", 0.5, 0.4, 0.06),
+            4 => ("#9c4a2c", 0.6, 0.15, 0.6),
+            5 => ("#8f4f27", 0.45, 0.3, 0.2),
+            _ => return s,
+        };
+        (s.spot, s.grain, s.veins, s.inclusions) = (spot.into(), grain, veins, inclusions);
         s
+    }
+
+    /// How much grain, veins and stones there are, beside those of preset `i`: 0 = none, 0.5 = as
+    /// the preset comes, 1 = as much as there can be. None when they were set one by one.
+    pub fn detail(&self, i: usize) -> Option<f32> {
+        let p = Strata::preset(i, self.seed);
+        let d = if self.grain <= p.grain { self.grain / p.grain * 0.5 } else { 0.5 + (self.grain - p.grain) / (1.0 - p.grain) * 0.5 };
+        let mut t = self.clone();
+        t.set_detail(i, d);
+        ((t.veins - self.veins).abs() < 2e-3 && (t.inclusions - self.inclusions).abs() < 2e-3).then_some(d)
+    }
+
+    pub fn set_detail(&mut self, i: usize, d: f32) {
+        let p = Strata::preset(i, self.seed);
+        let to = |v: f32| if d <= 0.5 { v * 2.0 * d } else { v + (1.0 - v) * (d - 0.5) * 2.0 };
+        (self.grain, self.veins, self.inclusions) = (to(p.grain), to(p.veins), to(p.inclusions));
     }
 
     /// The preset these settings are, whatever the pattern number and transparency.
@@ -176,6 +219,7 @@ pub fn picture(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str) -> Mips 
         return m.1.clone();
     }
     let (w, h) = (((hm.w + hm.h) * 3).clamp(1536, if cfg!(target_arch = "wasm32") { 3072 } else { 6144 }), 384);
+    let (w, h) = if s.quick { (w / 2, h / 2) } else { (w, h) };
     let mut made = vec![Arc::new(paint(hm, zs, base_y, s, base, w, h))];
     while made.last().unwrap().h > 16 {
         let a = made.last().unwrap();
@@ -251,23 +295,79 @@ fn paint(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str, w: usize, h: u
         })
         .collect();
 
+    let (soft, grain, veins, stones) = (s.soft.clamp(0.0, 1.0), s.grain.clamp(0.0, 1.0), s.veins.clamp(0.0, 1.0), s.inclusions.clamp(0.0, 1.0));
+    let con = s.contrast.clamp(0.0, 1.0);
+    let spot_col = parse_color(&s.spot).unwrap_or([0.6, 0.4, 0.3]);
+    // stones lie on a loose lattice: this many around the whole outline and from top to bottom,
+    // about three times as long as they are high
+    let around = 150i32;
+    let down = (tall / side * 110.0).round().clamp(7.0, 40.0);
+
     let rows: Vec<Vec<[f32; 4]>> = (0..h)
         .into_par_iter()
         .map(|r| {
             let t = r as f32 / (h - 1) as f32;
+            // how deep each place is (0 at the top to 1 at the bottom, moved by folds and waves)
+            let flat = |c: usize| {
+                let here = (spots[c][2] - base_y).max(0.0);
+                follow * t + (1.0 - follow) * (top - spots[c][2] + t * here) / tall + push[c]
+            };
+            // the broad waves and blotches change slowly along the row: worked out at every
+            // eighth place, and straight lines in between
+            const STEP: usize = 8;
+            let slowly = |f: &dyn Fn(usize) -> f32| -> Vec<f32> {
+                let at: Vec<f32> = (0..=(w - 1).div_ceil(STEP)).map(|i| f((i * STEP).min(w - 1))).collect();
+                (0..w)
+                    .map(|c| {
+                        let i = c / STEP;
+                        let span = ((i + 1) * STEP).min(w - 1).saturating_sub(i * STEP).max(1);
+                        at[i] + (at[(i + 1).min(at.len() - 1)] - at[i]) * (c - i * STEP) as f32 / span as f32
+                    })
+                    .collect()
+            };
+            let along = |c: usize, f: f32| (spots[c][0] / side * f, spots[c][1] / side * f);
+            let waves = slowly(&|c| {
+                let (x, z) = along(c, 9.0);
+                slow.noise(x, z, flat(c) * 3.0 + 20.0)
+            });
+            let near_deep = s.deep > 0.0 && t > 1.0 - s.deep - 0.4;
+            let blots = if near_deep {
+                slowly(&|c| {
+                    let (x, z) = along(c, 11.0);
+                    slow.noise(x, z, (spots[c][2] - t * (spots[c][2] - base_y).max(0.0)) / side * 60.0)
+                })
+            } else {
+                Vec::new()
+            };
+            let deep_at: Vec<f32> = (0..w)
+                .map(|c| {
+                    let d = flat(c) + rough * waves[c] * 0.035;
+                    // small ripples, fewer of them as the borders are made smoother
+                    let ripple = rough * (1.0 - soft);
+                    if ripple <= 0.0 {
+                        return d;
+                    }
+                    let (x, z) = along(c, 34.0);
+                    d + ripple * 0.011 * fine.noise(x, z, d * 9.0)
+                })
+                .collect();
+            let bed_at: Vec<f32> = deep_at.iter().map(|d| uneven(d * layers)).collect();
             (0..w)
                 .map(|c| {
                     let [x, z, ground] = spots[c];
                     let here = (ground - base_y).max(0.0);
                     let y = ground - t * here;
                     let (px, pz, py) = (x / side, z / side, y / side);
-                    // depth in layers: following the land, or level
-                    let mut d = follow * t + (1.0 - follow) * (top - y) / tall + push[c];
-                    let wave = slow.noise(px * 9.0, pz * 9.0, d * 3.0 + 20.0);
-                    let ripple = fine.noise(px * 34.0, pz * 34.0, d * 9.0);
-                    d += rough * (wave * 0.035 + ripple * 0.011);
-                    // layers of different thickness, each thinning and swelling along its way
-                    let p = uneven(d * layers);
+                    let (d, p) = (deep_at[c], bed_at[c]);
+                    // how much of a layer one dot of the picture covers, across and down: borders
+                    // are blended over that much, so they never show as steps
+                    let dot = {
+                        // (the picture's two ends are the same place)
+                        let (a, b) = (if c == 0 { w - 2 } else { c - 1 }, if c == w - 1 { 1 } else { c + 1 });
+                        let across = (bed_at[b] - bed_at[a]).abs() / 2.0;
+                        across + layers * (follow + (1.0 - follow) * here / tall) * 1.2 / (h - 1) as f32
+                    };
+                    // the layer here: different thickness, each thinning and swelling along its way
                     let edge = |k: i32| edges[(k - first).clamp(0, count as i32 - 1) as usize][c];
                     let mut k = p.floor() as i32;
                     let (mut lo, mut hi) = (edge(k), edge(k + 1));
@@ -278,30 +378,81 @@ fn paint(hm: &Grid, zs: f32, base_y: f32, s: &Strata, base: &str, w: usize, h: u
                         (k, lo) = (k + 1, hi);
                         hi = edge(k + 1);
                     }
+                    // (half and half with the next layer right at the border)
+                    let (gap, next) = if p - lo < hi - p { ((p - lo).max(0.0), k - 1) } else { ((hi - p).max(0.0), k + 1) };
+                    let blend = (dot * 1.1).max(soft * soft * 0.5).min((hi - lo) * 0.5);
+                    let other = 0.5 * (1.0 - smooth(0.0, blend, gap));
+                    let own = |k: i32, what: i32| hash(k.wrapping_add(what), s.seed);
+                    let shade = own(k, 0) + (own(next, 0) - own(k, 0)) * other;
                     // its shade, between the darkest and the palest, with thin beds inside it
                     let beds = fine.noise(p * 3.1, px * 2.0, pz * 2.0 + 40.0) + 0.6 * fine.noise(p * 7.7, px * 5.0, pz * 5.0 + 80.0);
-                    let streak = fine.noise(px * 18.0, pz * 18.0, d * layers * 6.5);
                     let grit = fine.noise(px * 110.0, pz * 110.0, py * 230.0);
-                    let con = s.contrast.clamp(0.0, 1.0);
-                    let pale = 0.5 + (hash(k, s.seed) - 0.5) * 1.5 * con + beds * 0.42 * con + streak * 0.22 * rough;
+                    let mut pale = 0.5 + (shade - 0.5) * 1.5 * con + beds * 0.42 * con;
+                    let mut light = 1.0 + grit * (0.1 * rough + 0.22 * grain);
+                    // grain: short streaks along the layers, dark wisps and paler ones between
+                    if grain > 0.0 {
+                        let long = fine.noise(px * 21.0, pz * 21.0, d * 58.0);
+                        let short = fine.noise(px * 44.0, pz * 44.0 + 30.0, d * 74.0);
+                        let wisp = smooth(0.06, 0.5, long + 0.45 * short);
+                        light *= 1.0 - 0.52 * grain * wisp;
+                        pale += grain * 0.38 * (-long - 0.4 * short).max(0.0);
+                    }
                     let mut col = mix(cols[2], cols[1], pale.clamp(0.0, 1.0));
                     // a dark line where two layers meet, on some of them
-                    let gap = (p - lo).min(hi - p).max(0.0);
-                    let line = (1.0 - smooth(0.0, 0.16, gap)) * (0.15 + 0.35 * hash(k.wrapping_add(900), s.seed)) * con;
-                    let mut light = (1.0 - line) * (1.0 + grit * 0.16 * rough);
+                    let wide = (0.14 + 0.12 * soft).max(dot * 1.5);
+                    light *= 1.0 - (1.0 - smooth(0.0, wide, gap)) * (0.15 + 0.35 * own(k.max(next), 900)) * con * (1.0 - 0.55 * soft);
                     // the rough rock at the bottom
-                    if t > 1.0 - s.deep - 0.4 && s.deep > 0.0 {
-                        let blot = slow.noise(px * 11.0, pz * 11.0, py * 60.0) + 0.7 * fine.noise(px * 32.0, pz * 32.0, py * 130.0);
-                        let deep = smooth(1.0 - s.deep - 0.14, 1.0 - s.deep + 0.14, t + 0.16 * blot * rough.max(0.2));
+                    let mut deep = 0.0;
+                    if near_deep {
+                        let blot = blots[c] + 0.7 * fine.noise(px * 32.0, pz * 32.0, py * 130.0);
+                        deep = smooth(1.0 - s.deep - 0.14, 1.0 - s.deep + 0.14, t + 0.16 * blot * rough.max(0.2));
                         col = mix(col, mix(cols[3], cols[2], (0.18 + 0.75 * blot).clamp(0.0, 0.8)), deep * 0.88);
                         light *= 1.0 + 0.22 * deep * grit;
                     }
+                    // mineral veins: broken threads along the layers, and a few steep ones
+                    if veins > 0.0 {
+                        let flow = slow.noise(px * 4.0, pz * 4.0, d * 15.0 + 60.0);
+                        let steep = slow.noise(px * 9.0 + d * 2.0, pz * 9.0 - d * 2.0, 31.0 + d * 1.5);
+                        let broken = smooth(-0.15, 0.3, fine.noise(px * 9.0, pz * 9.0, d * 7.0 + 12.0));
+                        let thread = (1.0 - smooth(0.02, 0.1, flow.abs())) * broken;
+                        let dyke = (1.0 - smooth(0.006, 0.03, steep.abs())) * smooth(0.0, 0.3, broken - 0.45);
+                        col = mix(col, mix(spot_col, cols[0], 0.3), veins * (0.7 * thread).max(0.8 * dyke));
+                    }
+                    // stones and lenses caught in the rock, more of them further down
+                    if stones > 0.0 {
+                        let (u, v) = (c as f32 / (w - 1) as f32 * around as f32, d * down);
+                        // broken, angular outlines
+                        let wobble = 0.55 * fine.noise(px * 71.0, pz * 71.0, v * 1.9) + 0.3 * fine.noise(px * 172.0, pz * 172.0, v * 4.6);
+                        let (cu, cv) = ((u - 0.5).floor() as i32, (v - 0.5).floor() as i32);
+                        for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let (gu, gv) = (cu + i, cv + j);
+                            let id = gu.rem_euclid(around).wrapping_add(gv.wrapping_mul(7919));
+                            let rnd = |n: i32| hash(id.wrapping_mul(8).wrapping_add(n), s.seed ^ 0x5bd1);
+                            if rnd(0) > stones * (0.22 + 0.7 * deep.max(t * 0.35)) {
+                                continue;
+                            }
+                            let size = 0.13 + 0.37 * rnd(1) * rnd(1);
+                            let du = (u - gu as f32 - 0.5 - 0.3 * (rnd(2) - 0.5)) / size;
+                            let dv = (v - gv as f32 - 0.5 - 0.3 * (rnd(3) - 0.5)) / (size * (0.4 + 0.6 * rnd(4)));
+                            let far = (du * du + dv * dv).sqrt() + wobble;
+                            let inside = 1.0 - smooth(0.74, 1.04, far);
+                            // a shadow round it, heavier below
+                            light *= 1.0 - 0.3 * (1.0 - smooth(0.9, 1.5, far)) * (1.0 - inside) * (0.7 + 0.3 * dv.clamp(-1.0, 1.0));
+                            if inside > 0.0 {
+                                let kind = rnd(5);
+                                let stone = if kind < 0.5 { mix(spot_col, cols[2], 0.6 * rnd(6)) } else if kind < 0.68 { mix(cols[1], cols[0], 0.7 * rnd(6)) } else { mix(cols[3], cols[2], 0.4 * rnd(6)) };
+                                // lit from above
+                                let lit = 1.0 - 0.16 * dv.clamp(-1.0, 1.0) + 0.25 * grit;
+                                col = mix(col, stone.map(|v| v * lit), inside * 0.72);
+                            }
+                        }
+                    }
                     // the band under the ground: a thread of soil, then the pale band
                     let (under, thick) = (t * here / tall, thick[c]);
-                    if under < thick * 1.1 {
-                        let band = 1.0 - smooth(thick * 0.8, thick * 1.1, under);
-                        let soil = 1.0 - smooth(thick * 0.22, thick * 0.36, under);
-                        let pale = [0, 1, 2].map(|i| cols[0][i] * (1.0 + 0.12 * beds + 0.1 * streak));
+                    if under < thick * 1.3 {
+                        let band = 1.0 - smooth(thick * (0.8 - 0.25 * soft), thick * (1.1 + 0.2 * soft), under);
+                        let soil = 1.0 - smooth(thick * (0.22 - 0.1 * soft), thick * (0.36 + 0.1 * soft), under);
+                        let pale = [0, 1, 2].map(|i| cols[0][i] * (1.0 + 0.12 * beds - 0.1 * grain * (beds + grit).max(0.0)));
                         col = mix(col, mix(pale, cols[2], soil * 0.85), band);
                     }
                     // a little darker with depth, as less light gets there
@@ -367,6 +518,20 @@ mod tests {
         for (g, base) in [(g, 2.0), (Grid::new(20, 20, 5.0), 5.0)] {
             let m = picture(&g, 1.0, base, &Strata::preset(0, 1), "#624924");
             assert!(m.iter().all(|i| i.data.iter().all(|p| p.iter().all(|v| v.is_finite()))));
+        }
+    }
+
+    #[test]
+    fn natural_detail_goes_from_none_to_full() {
+        for i in 0..PRESETS.len() {
+            let mut s = Strata::preset(i, 1);
+            assert!((s.detail(i).unwrap() - 0.5).abs() < 1e-4);
+            for d in [0.0, 0.3, 0.8, 1.0] {
+                s.set_detail(i, d);
+                assert!((s.detail(i).unwrap() - d).abs() < 1e-3, "{i} {d}");
+            }
+            (s.grain, s.inclusions) = (0.1, 0.9);
+            assert_eq!(s.detail(i), None);
         }
     }
 
