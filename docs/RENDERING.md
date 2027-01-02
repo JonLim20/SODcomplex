@@ -84,7 +84,9 @@ threshold spread evenly over 0..1. A cell is covered where its density beats the
 the contrast sets how sharp that edge is.
 
 The layers are painted bottom first (`apply`). The panel lists the top layer first, so the
-top of the list is painted on top. A layer can also **displace** the ground (`displace`):
+top of the list is painted on top. A raster that colours the surface (such as a satellite
+image) has a row of its own in that list: layers with `above_raster` are painted after it, the
+others before it. A layer can also **displace** the ground (`displace`):
 it raises or lowers the heights where it lies, for example woodland canopy above the
 terrain. Where layers lie is decided on the undisplaced ground (`hm_base`), so displacement
 never feeds back into the masks.

@@ -122,14 +122,14 @@ vector layers, scale bar, north arrow and legend.
 ```text
 surface colour   sphere_shade (slope colours) | height_shade (palette) | constant_shade
 colour layers    layers::apply (masks by height, slope, direction, fractal breakup)
-raster           raster::blend, before the shadows if asked
+raster           raster::blend, before the shadows if asked, then the layers above it (above_raster)
 2D water         water_below (level) or detect_water (flat areas) → add_water
 cast shadows     ray_shade (sun-disc samples, optional Lambert) → add_shadow
 slope shading    lamb_shade → add_shadow
 ambient occl.    ambient_shade → add_shadow
 cloud shadows    clouds::cloud_field(...).ground_shadow → add_shadow
 contours         contour_overlay[_interval] → add_overlay
-raster           raster::blend, after the shadows (the default)
+raster           raster::blend, after the shadows if asked, then the layers above it
 missing data     transparent
 vector layers    drawn on an enlarged copy (up to ×4, ≤ 4096 px) for crisp lines
 scale bar, north arrow, key

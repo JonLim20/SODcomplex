@@ -82,6 +82,9 @@ pub struct ColourLayer {
     /// a painted area: the layer appears only where painted (0..1), still shaped by all the
     /// other settings
     pub paint: Option<PaintMask>,
+    /// painted over the raster that colours the surface (such as a satellite image) instead of
+    /// under it. In a list of layers, those above the raster come after all those under it.
+    pub above_raster: bool,
 }
 
 impl Default for ColourLayer {
@@ -128,6 +131,7 @@ impl Default for ColourLayer {
             smooth_ground: 0.0,
             smooth_size: 3.0,
             paint: None,
+            above_raster: false,
         }
     }
 }
@@ -417,6 +421,7 @@ pub fn mask(l: &ColourLayer, hm: &Grid, ground: &Ground, below: Option<&[f32]>) 
         smooth_ground: d.smooth_ground,
         smooth_size: d.smooth_size,
         paint: None,
+        above_raster: false,
         ..l.clone()
     };
     let paint = l.paint.as_ref().map(|p| (p.w, p.h, crate::memo::print_of(&p.data)));
@@ -604,13 +609,61 @@ pub fn colour_one(img: &mut Img, l: &ColourLayer, mask: &[f32]) {
 
 /// Lay the enabled layers over a colour map, bottom first. Where they lie is decided on `hm`.
 pub fn apply(img: &mut Img, hm: &Grid, layers: &[ColourLayer], cell: f32) {
-    if img.w != hm.w || img.h != hm.h {
-        return;
-    }
-    for (l, m) in layers.iter().zip(masks(layers, hm, cell)) {
-        if let Some(m) = m {
-            colour_one(img, l, &m);
+    lay(img, layers, &masks(layers, hm, cell), |_| true);
+}
+
+/// Lay the layers that `wanted` picks over a colour map, bottom first, with the masks of them all.
+pub fn lay(img: &mut Img, layers: &[ColourLayer], masks: &[Option<Arc<Vec<f32>>>], wanted: impl Fn(&ColourLayer) -> bool) {
+    for (l, m) in layers.iter().zip(masks).filter(|(l, _)| wanted(l)) {
+        if let Some(m) = m.as_ref().filter(|m| m.len() == img.data.len()) {
+            colour_one(img, l, m);
         }
+    }
+}
+
+/// The raster's place in the list of layers: how many lie under it.
+pub fn under_raster(layers: &[ColourLayer]) -> usize {
+    layers.iter().filter(|l| !l.above_raster).count()
+}
+
+/// Put a layer on top of its part of the list: under the raster, or above it.
+pub fn add(layers: &mut Vec<ColourLayer>, l: ColourLayer) {
+    let at = if l.above_raster { layers.len() } else { under_raster(layers) };
+    layers.insert(at, l);
+}
+
+/// The row a layer has in the panel's box, counted from the bottom (the raster, when `raster`,
+/// has a row of its own there).
+pub fn row_of(layers: &[ColourLayer], raster: bool, i: usize) -> usize {
+    i + (raster && layers[i].above_raster) as usize
+}
+
+/// The layer in a row of the panel's box, counted from the bottom (None = the raster's row).
+pub fn layer_in_row(layers: &[ColourLayer], raster: bool, row: usize) -> Option<usize> {
+    match under_raster(layers) {
+        k if raster && row == k => None,
+        k if raster && row > k => Some(row - 1),
+        _ => Some(row),
+    }
+}
+
+/// Move a row of the panel's box (see `row_of`) to another place. Passing the raster's row, or
+/// moving that row itself, changes which layers lie above the raster.
+pub fn move_row(layers: &mut Vec<ColourLayer>, raster: bool, from: usize, to: usize) {
+    let mut k = under_raster(layers);
+    if raster {
+        let mut rows: Vec<Option<ColourLayer>> = layers.drain(..).map(Some).collect();
+        rows.insert(k, None);
+        let r = rows.remove(from);
+        rows.insert(to, r);
+        k = rows.iter().position(|r| r.is_none()).unwrap_or(k);
+        layers.extend(rows.into_iter().flatten());
+    } else {
+        let l = layers.remove(from);
+        layers.insert(to, l);
+    }
+    for (i, l) in layers.iter_mut().enumerate() {
+        l.above_raster = i >= k;
     }
 }
 
@@ -623,7 +676,8 @@ pub fn shapes_ground(l: &ColourLayer) -> bool {
 /// under it), else none. A change in this list rebuilds the terrain.
 pub fn displacing(layers: &[ColourLayer]) -> Vec<ColourLayer> {
     if layers.iter().any(shapes_ground) {
-        layers.iter().filter(|l| l.enabled && l.opacity > 0.0).cloned().collect()
+        // (on which side of the raster a layer is painted makes no difference to the ground)
+        layers.iter().filter(|l| l.enabled && l.opacity > 0.0).map(|l| ColourLayer { above_raster: false, ..l.clone() }).collect()
     } else {
         Vec::new()
     }
@@ -920,8 +974,45 @@ pub fn code_args(l: &ColourLayer) -> String {
     if let Some(p) = &l.paint {
         a += &format!(",\n    paint = {}", q(&p.path.replace('\\', "/")));
     }
+    if l.above_raster {
+        a += ", above_raster = TRUE";
+    }
     if !l.enabled {
         a += ", enabled = FALSE";
     }
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack(spec: &[(&str, bool)]) -> Vec<ColourLayer> {
+        spec.iter().map(|(n, above)| ColourLayer { name: n.to_string(), above_raster: *above, ..Default::default() }).collect()
+    }
+
+    fn shown(l: &[ColourLayer]) -> String {
+        l.iter().map(|l| format!("{}{}", l.name, if l.above_raster { "+" } else { "" })).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn rows_move_past_the_raster() {
+        // the rows from the bottom: a, b, the raster, c
+        let start = stack(&[("a", false), ("b", false), ("c", true)]);
+        assert_eq!((0..4).map(|r| layer_in_row(&start, true, r)).collect::<Vec<_>>(), [Some(0), Some(1), None, Some(2)]);
+        assert_eq!((0..3).map(|i| row_of(&start, true, i)).collect::<Vec<_>>(), [0, 1, 3]);
+        for (from, to, after) in [(1, 2, "a b+ c+"), (3, 2, "a b c"), (0, 3, "b c+ a+"), (2, 0, "a+ b+ c+"), (2, 3, "a b c"), (0, 1, "b a c+")] {
+            let mut l = start.clone();
+            move_row(&mut l, true, from, to);
+            assert_eq!(shown(&l), after, "{from} to {to}");
+        }
+        // with no raster there is no row to pass, and as many layers stay above its place
+        let mut l = start.clone();
+        move_row(&mut l, false, 2, 0);
+        assert_eq!(shown(&l), "c a b+");
+        // new layers go on top of their part of the list
+        add(&mut l, stack(&[("d", false)]).remove(0));
+        add(&mut l, stack(&[("e", true)]).remove(0));
+        assert_eq!(shown(&l), "c a d b+ e+");
+    }
 }

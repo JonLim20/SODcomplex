@@ -283,6 +283,8 @@ pub struct JApp {
     point_edit: Option<points::PointEdit>,
     /// the colour layer and the terrain filter whose settings are shown (chosen in their boxes)
     colour_sel: Option<usize>,
+    /// the raster's row is the one chosen in the colour layers' box
+    raster_row_sel: bool,
     beta_sel: Option<usize>,
     /// 3D objects on the terrain, the one chosen in the list, what clicks in the 3D view do
     /// (0 = turn the view, 1 = place obj_kind, 2 = move objects), and the one being dragged
@@ -565,6 +567,7 @@ impl JApp {
             preset_kind: "kayira_start".into(),
             point_edit: None,
             colour_sel: None,
+            raster_row_sel: false,
             beta_sel: None,
             objects: Vec::new(),
             scatters: Vec::new(),
@@ -1700,7 +1703,7 @@ impl JApp {
                 if clear {
                     self.map.colour_layers.clear();
                 }
-                self.map.colour_layers.push(*l);
+                crate::layers::add(&mut self.map.colour_layers, *l);
             }
             Effect::AddObject(o, clear) => {
                 if clear {
@@ -4804,13 +4807,16 @@ impl JApp {
             .default_open(!self.map.colour_layers.is_empty())
             .open(colours_check.then_some(true))
             .show(ui, |ui| {
-                ui.small("Colours laid over the surface colour where the height and slope allow, with soft edges and natural patchiness.")
+                ui.small("Colours laid over the surface colour (or a satellite image) where the height and slope allow, with soft edges and natural patchiness.")
                     .on_hover_text("Layers are painted from the bottom of the list up, so a layer covers the ones listed below it");
                 ui.small(RichText::new("The top of the list is on top: a new layer goes above the others.").color(Color32::from_rgb(90, 110, 130)))
                     .on_hover_text("Layers are painted from the bottom of the list up, so each layer covers the ones listed below it. A new layer (or a copy) appears at the top, over the rest. Drag layers in the box, or use Up and Down, to change the order; click one to show its settings.");
                 let span = (hi - lo).abs().max(1.0);
+                // new layers go on top of everything, a satellite image too
+                let above_raster = self.map.raster.is_some() || self.map.colour_layers.last().is_some_and(|l| l.above_raster);
+                let layers_before = self.map.colour_layers.len();
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Add layer").on_hover_text("A new layer covering everywhere; then limit it by altitude and slope. It goes at the top of the list, painted over the layers below it.").clicked() {
+                    if ui.button("Add layer").on_hover_text("A new layer covering everywhere; then limit it by altitude and slope. It goes at the top of the list, painted over the layers below it and over a satellite image or other raster.").clicked() {
                         let n = self.map.colour_layers.len() as u32;
                         self.map.colour_layers.push(crate::layers::ColourLayer {
                             name: format!("Layer {}", n + 1),
@@ -4819,54 +4825,93 @@ impl JApp {
                             min_alt_fuzzy: span * 0.08,
                             max_alt_fuzzy: span * 0.08,
                             seed: n * 17 + 1,
+                            above_raster,
                             ..Default::default()
                         });
                         self.colour_sel = Some(self.map.colour_layers.len() - 1);
                     }
-                    if ui.button("Example: grass, rock, snow").on_hover_text("Add three layers to start from: grass on gentle ground, rock on steep slopes, snow high up").clicked() {
-                        self.map.colour_layers.extend(crate::layers::example_stack(lo, hi));
+                    if ui.button("Example: grass, rock, snow").on_hover_text("Add three layers to start from: grass on gentle ground, rock on steep slopes, snow high up. They go above a satellite image; drag them under its row in the list to put them beneath it").clicked() {
+                        let stack = crate::layers::example_stack(lo, hi).into_iter().map(|l| crate::layers::ColourLayer { above_raster, ..l });
+                        self.map.colour_layers.extend(stack);
                         self.colour_sel = Some(self.map.colour_layers.len() - 1);
                     }
-                    if ui.button("Example: forest").on_hover_text("A patchy dark-green layer on the lower, gentler ground, raised into a lumpy canopy so it reads as woodland from a distance").clicked() {
-                        self.map.colour_layers.push(crate::layers::example_forest(lo, hi));
+                    if ui.button("Example: forest").on_hover_text("A patchy dark-green layer on the lower, gentler ground, raised into a lumpy canopy so it reads as woodland from a distance. It goes above a satellite image, if there is one").clicked() {
+                        self.map.colour_layers.push(crate::layers::ColourLayer { above_raster, ..crate::layers::example_forest(lo, hi) });
                         self.colour_sel = Some(self.map.colour_layers.len() - 1);
                     }
                     if !self.map.colour_layers.is_empty() && ui.button("Remove all").clicked() {
                         self.map.colour_layers.clear();
                     }
                 });
+                if self.map.colour_layers.len() != layers_before {
+                    self.raster_row_sel = false;
+                }
                 if !self.cell_known {
                     ui.small(RichText::new("Set the cell size under Elevation data so slopes are measured in true degrees.").color(Color32::from_rgb(200, 120, 0)));
                 }
                 let n = self.map.colour_layers.len();
                 let mut action: Option<(usize, i32)> = None;
+                // a row of the box to move to another place (both counted from the bottom)
+                let mut move_row: Option<(usize, usize)> = None;
 
                 let (mut paint_start, mut remove_paint, mut paint_saved): (Option<usize>, Option<usize>, Option<usize>) = (None, None, None);
                 let fz_speed = (span / 300.0).max(0.01);
                 let (base_w, base_h) = (self.hm_base.w, self.hm_base.h);
                 // the layers, top of the stack first: drag to reorder, click one to show its settings
-                let rows: Vec<(String, bool)> = (0..n).rev().map(|k| (self.map.colour_layers[k].name.clone(), self.map.colour_layers[k].enabled)).collect();
+                // (the raster has a row of its own among them, to drag layers above or under it)
+                let raster = self.map.raster.as_ref().filter(|_| n > 0).map(|r| (r.data.name.clone(), r.style.clone()));
+                let has_raster = raster.is_some();
+                let total = n + has_raster as usize;
+                let rows: Vec<(String, bool)> = (0..total)
+                    .rev()
+                    .map(|row| match (crate::layers::layer_in_row(&self.map.colour_layers, has_raster, row), &raster) {
+                        (None, Some((name, st))) => {
+                            let short: String = name.chars().take(24).collect();
+                            (format!("Raster: {short}{}", if short.len() < name.len() { "…" } else { "" }), st.show)
+                        }
+                        (k, _) => {
+                            let l = &self.map.colour_layers[k.unwrap_or(0)];
+                            (l.name.clone(), l.enabled)
+                        }
+                    })
+                    .collect();
                 // (until one is chosen, the top layer's settings show)
-                let chosen = self.colour_sel.filter(|&k| k < n);
-                let mut sel_d = chosen.map(|k| n - 1 - k).or((n > 0).then_some(0));
+                let row_of = |k: usize| crate::layers::row_of(&self.map.colour_layers, has_raster, k);
+                let chosen = if has_raster && self.raster_row_sel { Some(crate::layers::under_raster(&self.map.colour_layers)) } else { self.colour_sel.filter(|&k| k < n).map(row_of) };
+                let mut sel_d = chosen.or((n > 0).then(|| row_of(n - 1))).map(|row| total - 1 - row);
                 let shown_before = sel_d;
                 if let Some((from, to)) = reorder_box(
                     ui,
                     "colour_layers_box",
                     &rows,
                     &mut sel_d,
-                    "Drag a layer up or down to change the order (the top of the list is painted on top); click one to show its settings below",
+                    "Drag a layer up or down to change the order (the top of the list is painted on top); click one to show its settings below. \
+                     The Raster row is your satellite image or other raster: layers above it are painted over the image, layers under it beneath. \
+                     You can drag the Raster row too",
                 ) {
-                    let l = self.map.colour_layers.remove(n - 1 - from);
-                    self.map.colour_layers.insert(n - 1 - to, l);
+                    crate::layers::move_row(&mut self.map.colour_layers, has_raster, total - 1 - from, total - 1 - to);
                     self.paint_layer = None;
                     sel_d = Some(to);
                 }
+                let sel_row = sel_d.map(|d| total - 1 - d);
+                let sel_layer = sel_row.and_then(|row| crate::layers::layer_in_row(&self.map.colour_layers, has_raster, row));
                 if chosen.is_some() || sel_d != shown_before {
-                    self.colour_sel = sel_d.map(|d| n - 1 - d);
+                    self.raster_row_sel = sel_row.is_some() && sel_layer.is_none();
+                    if sel_layer.is_some() {
+                        self.colour_sel = sel_layer;
+                    }
                 }
-                if let Some(i) = sel_d.map(|d| n - 1 - d) {
+                if let (Some((name, st)), Some(_), None) = (&raster, sel_row, sel_layer) {
+                    ui.label(RichText::new(format!("Raster: {name}")).strong());
+                    ui.small("Layers above this row are painted over the image, and layers under it beneath. Its own settings are higher up, under Colour from a raster.")
+                        .on_hover_text("Drag this row to the bottom of the list to put every layer above the image, or to the top to put them all beneath it");
+                    if !st.before_shadows {
+                        ui.small("The raster is set to On top, so layers above it get no sun shadows either. Choose Under the shading to shade them all.");
+                    }
+                }
+                if let (Some(i), Some(row)) = (sel_layer, sel_row) {
                     let painting_this = self.paint_layer == Some(i);
+                    let under = crate::layers::under_raster(&self.map.colour_layers);
                     let l = &mut self.map.colour_layers[i];
                     ui.label(RichText::new(format!("{} (layer {} of {n}, from the top)", l.name, n - i)).strong());
                     egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(6.0)).show(ui, |ui| {
@@ -4874,11 +4919,11 @@ impl JApp {
                             ui.checkbox(&mut l.enabled, "Show");
                             ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(110.0)).on_hover_text("The layer's name");
                             // the list shows the top of the stack first, so Up moves a layer over the one above it
-                            if i + 1 < n && ui.small_button("Up").on_hover_text("Move up the list: painted over the layer above it").clicked() {
-                                action = Some((i, 1));
+                            if row + 1 < total && ui.small_button("Up").on_hover_text("Move up the list: painted over the layer (or satellite image) above it").clicked() {
+                                move_row = Some((row, row + 1));
                             }
-                            if i > 0 && ui.small_button("Down").on_hover_text("Move down the list: painted under the layer below it").clicked() {
-                                action = Some((i, -1));
+                            if row > 0 && ui.small_button("Down").on_hover_text("Move down the list: painted under the layer (or satellite image) below it").clicked() {
+                                move_row = Some((row, row - 1));
                             }
                             if ui.small_button("Remove").clicked() {
                                 action = Some((i, 0));
@@ -4887,6 +4932,24 @@ impl JApp {
                                 action = Some((i, 2));
                             }
                         });
+                        if let Some((_, st)) = &raster {
+                            let mut above = l.above_raster;
+                            if ui
+                                .checkbox(&mut above, "Above the satellite image (raster)")
+                                .on_hover_text(
+                                    "Ticked: this layer is painted over the satellite image (or other raster), e.g. snow on the peaks of a photo. Lower Opacity to let the image show through. \
+                                     Unticked: it lies beneath the image, and shows only where the image is see-through or blended (see Alpha and Blend mode under Colour from a raster)",
+                                )
+                                .changed()
+                            {
+                                // the row next to the raster, on its other side
+                                move_row = Some((row, under));
+                            }
+                            if !l.above_raster && st.show && st.mode == "normal" && st.opacity >= 1.0 {
+                                ui.small(RichText::new("Hidden beneath the image: tick the box above to paint it on top.").color(Color32::from_rgb(200, 120, 0)))
+                                    .on_hover_text("The image covers the land fully. Any shaping of the ground by this layer still shows");
+                            }
+                        }
                         color_row(ui, "Colour", &mut l.color);
                         ui.add(egui::Slider::new(&mut l.opacity, 0.0..=1.0).text("Opacity")).on_hover_text("How strongly the layer covers what's below where it lies");
                         ui.add(egui::Slider::new(&mut l.coverage, 0.0..=1.0).text("Coverage")).on_hover_text("Share of the allowed ground the layer covers. With breakup, fewer and smaller patches as it drops.");
@@ -5093,16 +5156,13 @@ impl JApp {
                             self.paint_layer = None;
                             self.colour_sel = Some(i + 1);
                         }
-                        -1 if i > 0 => {
-                            self.map.colour_layers.swap(i, i - 1);
-                            self.colour_sel = Some(i - 1);
-                        }
-                        1 if i + 1 < self.map.colour_layers.len() => {
-                            self.map.colour_layers.swap(i, i + 1);
-                            self.colour_sel = Some(i + 1);
-                        }
                         _ => {}
                     }
+                }
+                if let Some((from, to)) = move_row {
+                    crate::layers::move_row(&mut self.map.colour_layers, has_raster, from, to);
+                    self.colour_sel = crate::layers::layer_in_row(&self.map.colour_layers, has_raster, to);
+                    self.paint_layer = None;
                 }
             });
     }
