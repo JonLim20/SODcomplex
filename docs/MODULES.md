@@ -28,17 +28,17 @@ Main functions:
 | `new` | builds the workers, loads fonts and the logo texture, opens the first preset (or the files given), applies test hooks |
 | `LOGO_PNG`, `logo_rgba`, `logo_icon` | the logo (`assets/sodsymbol.png`): the window icon (used by `main.rs`), the menu-bar mark, and the web page's small copy |
 | `update` | the frame loop (HOW_IT_WORKS.md §2) |
-| `set_data`, `rederive`, `apply_scale`, `apply_displacement` | from loaded data to `hm` (§3) |
+| `set_data`, `rederive`, `rederive_soon`, `make_ground`, `apply_scale` | from loaded data to `hm` (§3), at once or in the background |
 | `open_file`, `open_new_data`, `open_many`, `reset_project` | loading data; new data resets the project |
 | `open_preset`, `preset_window`, `make_sample` | sample presets and built-in data |
 | `run_code`, `apply_effects`, `apply_state_effect`, `process_pending` | running scripts and applying their effects |
 | `make_code`, `data_code`, `project_head`, `save_project_to`, `autosave_tick` | projects as scripts |
-| `pump`, `ensure_scene`, `scene_hm`, `scene_tex` | background results, 3D scene building |
+| `pump`, `want_scene`, `ensure_scene`, `scene_hm`, `scene_tex` | background results, 3D scene building |
 | `view3d`, `map_view`, `paint_on_map`, `hover_readout` | the 3D view and 2D map tabs, painting colour-layer masks, the readout |
 | `side_panel` and its sections (`colour_layer_controls`, `vector_section`, `legend_controls`, ...) | the left panel |
 | `reorder_box` | the layer box of Terrain details and colour layers: drag rows to reorder, click one to show its settings (`colour_sel`, `beta_sel`) |
 | `limits_editor` | the "Where" limits (altitude, slope, facing with fuzzy zones) shared by terrain filters and forests |
-| `snapshot`, `start_highquality`, `start_movie`, `save_obj`, `save_stl`, `save_html` | exports |
+| `start_snapshot`, `start_highquality`, `start_movie`, `save_obj`, `save_stl`, `save_html` | exports |
 | `apply_reset`, `reset_dialog` | the "Defaults" buttons of each section |
 | `screenshot_step` | `--screenshot` mode |
 
@@ -208,6 +208,11 @@ fonts: TrueType fonts found on the system (`FONT_CHOICES`, drawn with `ab_glyph`
 legend, markers and framing), `render`/`render_with_depth` (the software rasterizer),
 `pick_ground` (mouse → ground), `depths` (base and shadow depths), and `web_parts` (the
 scene taken apart for the HTML export).
+
+### `liveview.rs`
+`LiveView` keeps a picture of the 3D scene up to date (the 3D view and the export preview each
+have one): a light, quick picture while the view moves, the full one from a worker thread once it
+rests (HOW_IT_WORKS.md §5).
 
 ### `strata.rs`
 The rock layers on the sides of the base: `Strata` (the settings), `PRESETS` (ready-made rocks)

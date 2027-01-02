@@ -5,7 +5,9 @@
 use crate::mist::{Haze, HazeView, Mist};
 use crate::grid::{darken_color, lin3, linear_to_srgb, parse_color, Grid, Img};
 use rayon::prelude::*;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use crate::threads::PLock;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct View3D {
@@ -260,6 +262,8 @@ struct Tri {
 
 enum MatKind {
     Tex(Arc<Img>),
+    /// A cloud's or mist sheet's picture, its colours in display values (see `soft_tex`).
+    Soft(Arc<Img>),
     /// A texture repeated sideways (u wraps), used for a picture around the base.
     Wrap(Arc<Img>),
     /// The rock layers around the base, at full height, half, a quarter...
@@ -290,6 +294,60 @@ struct Material {
     haze: Fade,
     /// a sheet of mist
     mist: bool,
+}
+
+/// A cloud's or mist sheet's picture with its colours in display (sRGB) values. Dozens of these
+/// sheets lie over each other at every pixel, so they are blended as they are shown, without
+/// converting back and forth each time.
+fn soft_tex(img: &Img) -> Arc<Img> {
+    Arc::new(Img { w: img.w, h: img.h, data: img.data.iter().map(|p| [srgb_enc(p[0]), srgb_enc(p[1]), srgb_enc(p[2]), p[3]]).collect() })
+}
+
+/// The light scene shown while the view moves: this many cells along the longer side, and
+/// fewer sheets of cloud and mist.
+const LIGHT_CELLS: usize = 180;
+const LIGHT_CLOUDS: usize = 8;
+const LIGHT_MIST: usize = 5;
+
+/// Sheets lying close above each other, pressed into one: `sheets` from the lowest up, all the
+/// same size. Seen from above it looks as the separate ones did.
+fn press(sheets: &[&Img]) -> Img {
+    let mut out = sheets[0].clone();
+    for s in &sheets[1..] {
+        for (d, s) in out.data.iter_mut().zip(&s.data) {
+            let a = s[3] + d[3] * (1.0 - s[3]);
+            if a > 0.0 {
+                for k in 0..3 {
+                    let c = (srgb_enc(s[k]) * s[3] + srgb_enc(d[k]) * d[3] * (1.0 - s[3])) / a;
+                    d[k] = srgb_dec(c);
+                }
+            }
+            d[3] = a;
+        }
+    }
+    out
+}
+
+/// `n` sheets shared out over at most `most` groups of neighbours.
+fn groups(n: usize, most: usize) -> Vec<std::ops::Range<usize>> {
+    let g = n.min(most);
+    (0..g).map(|i| i * n / g..(i + 1) * n / g).collect()
+}
+
+/// The cloud sheets for the light scene: neighbours pressed together.
+fn light_clouds(clouds: &[CloudLayer]) -> Vec<CloudLayer> {
+    let mut order: Vec<&CloudLayer> = clouds.iter().collect();
+    order.sort_by(|a, b| a.altitude.total_cmp(&b.altitude));
+    let same = order.windows(2).all(|p| (p[0].img.w, p[0].img.h) == (p[1].img.w, p[1].img.h));
+    let most = if same { LIGHT_CLOUDS } else { order.len() };
+    groups(order.len(), most)
+        .into_par_iter()
+        .map(|r| {
+            let part = &order[r];
+            let img = if part.len() == 1 { part[0].img.clone() } else { Arc::new(press(&part.iter().map(|c| &*c.img).collect::<Vec<_>>())) };
+            CloudLayer { altitude: part.iter().map(|c| c.altitude).sum::<f32>() / part.len() as f32, img }
+        })
+        .collect()
 }
 
 struct Line {
@@ -410,6 +468,10 @@ pub fn web_parts(scene: &Scene, skip_terrain: bool) -> WebParts {
         .map(|m| {
             let (tex, color) = match &m.kind {
                 MatKind::Tex(img) => (Some((img.clone(), false)), [1.0; 3]),
+                MatKind::Soft(img) => {
+                    let light = img.data.iter().map(|p| [srgb_dec(p[0]), srgb_dec(p[1]), srgb_dec(p[2]), p[3]]).collect();
+                    (Some((Arc::new(Img { w: img.w, h: img.h, data: light }), false)), [1.0; 3])
+                }
                 MatKind::Wrap(img) => (Some((img.clone(), true)), [1.0; 3]),
                 MatKind::Rock(m) => (Some((m[0].clone(), true)), [1.0; 3]),
                 MatKind::Flat(c) => (None, *c),
@@ -716,7 +778,27 @@ fn wind_mult(n: &crate::clouds::Perlin, gx: f32, gy: f32, wave_size: f32, wind: 
 /// colour (shallow) to the deep colour and clearer in the shallows (light absorbed with depth),
 /// foam where it is shallow by the shore, and small ripples lit by the sun with glints. Baked
 /// once per scene, so the 3D view stays as fast as with flat water.
-fn water_texture(hm: &Grid, v: &View3D) -> Img {
+fn water_texture(hm: &Grid, v: &View3D) -> Arc<Img> {
+    // (the last few are kept: the scene is rebuilt for every small change, and for the light
+    // scene shown while the view moves)
+    static MADE: Mutex<Vec<(String, Arc<Img>)>> = Mutex::new(Vec::new());
+    let key = format!(
+        "{} {} {} {} {} {} {} {} {} {} {} {:?} {} {}",
+        v.watercolor, v.water_deep_color, v.water_depth_scale, v.water_wave_size, v.water_waves, v.wateralpha, v.water_wind, v.water_caustics, v.water_glint, v.water_foam, v.waterdepth, v.water_sun, v.water_deep_sim, crate::memo::grid_key(hm)
+    );
+    if let Some(m) = MADE.plock().iter().find(|m| m.0 == key) {
+        return m.1.clone();
+    }
+    let made = Arc::new(paint_water(hm, v));
+    let mut kept = MADE.plock();
+    if kept.len() >= 2 {
+        kept.remove(0);
+    }
+    kept.push((key, made.clone()));
+    made
+}
+
+fn paint_water(hm: &Grid, v: &View3D) -> Img {
     use crate::clouds::Perlin;
     let (lo, hi) = hm.min_max();
     let range = (hi - lo).abs().max(1e-6);
@@ -879,6 +961,7 @@ pub fn depths(hm: &Grid, v: &View3D) -> Depths {
 }
 
 /// A picture wrapped around the sides of the solid base (already adjusted for look).
+#[derive(Clone)]
 pub struct BasePicture {
     pub img: Arc<Img>,
     /// How many times the picture repeats around the whole base.
@@ -888,6 +971,7 @@ pub struct BasePicture {
     pub size: f32,
 }
 
+#[derive(Clone)]
 pub struct CloudLayer {
     pub altitude: f32,
     pub img: Arc<Img>,
@@ -916,6 +1000,16 @@ pub fn build_scene(
     hq: Option<&HqScene>,
     max_cells: usize,
 ) -> Scene {
+    build(hm, tex, v, clouds, base_pic, hq, max_cells, false)
+}
+
+/// The scene shown while the view moves: coarser land, and the clouds and mist in fewer sheets.
+pub fn build_light_scene(hm: &Grid, tex: Arc<Img>, v: &View3D, clouds: &[CloudLayer], base_pic: Option<&BasePicture>) -> Scene {
+    build(hm, tex, v, clouds, base_pic, None, LIGHT_CELLS, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build(hm: &Grid, tex: Arc<Img>, v: &View3D, clouds: &[CloudLayer], base_pic: Option<&BasePicture>, hq: Option<&HqScene>, max_cells: usize, light: bool) -> Scene {
     let zs = v.zscale.max(1e-9);
     let w = hm.w;
     let h = hm.h;
@@ -1210,7 +1304,7 @@ pub fn build_scene(
             // the water surface: flat colour (rayshader), or the shaded surface texture
             let top = if v.water_shader {
                 let mt = mats.len() as u16;
-                mats.push(Material { kind: MatKind::Tex(Arc::new(water_texture(hm, v))), alpha: 1.0, lit: false, cloud: false, oriented: false, water: true, haze: Fade::Yes, mist: false });
+                mats.push(Material { kind: MatKind::Tex(water_texture(hm, v)), alpha: 1.0, lit: false, cloud: false, oriented: false, water: true, haze: Fade::Yes, mist: false });
                 mt
             } else {
                 m
@@ -1225,10 +1319,25 @@ pub fn build_scene(
                     let q = verts[k];
                     verts.push(V { p: [q.p[0], (2.0 * wy - q.p[1]).min(wy), q.p[2]], uv: q.uv });
                 }
-                for t in &cell_tris {
+                let mut mirror = |t: &[usize; 3]| {
                     if t.iter().any(|&k| verts[k].p[1] > wy) {
                         refl.push(Tri { i: [t[0] as u32 + off, t[1] as u32 + off, t[2] as u32 + off], m: 0 });
                     }
+                };
+                if light {
+                    // (a mirror broken up by ripples looks the same from every second cell)
+                    for j in (0..ny - 1).step_by(2) {
+                        for i in (0..nx - 1).step_by(2) {
+                            let (r, d) = ((i + 2).min(nx - 1), (j + 2).min(ny - 1));
+                            let (a, b, c, e) = (j * nx + i, j * nx + r, d * nx + i, d * nx + r);
+                            if valid[a] && valid[b] && valid[c] && valid[e] {
+                                mirror(&[a, c, b]);
+                                mirror(&[b, c, e]);
+                            }
+                        }
+                    }
+                } else {
+                    cell_tris.iter().for_each(&mut mirror);
                 }
             }
             let uv_of = |p: [f32; 3]| [(p[0] + ox) / (w - 1).max(1) as f32, (p[2] + oy) / (h - 1).max(1) as f32];
@@ -1320,11 +1429,23 @@ pub fn build_scene(
     }
 
     // --- mist: sheets draped over the valley floors
-    if let Some(mist) = crate::mist::stack(hm, &v.mist, v.water.then_some(v.waterdepth)) {
+    if let Some(mut mist) = crate::mist::stack(hm, &v.mist, v.water.then_some(v.waterdepth)) {
         let (nx, ny) = (mist.nx, mist.ny);
-        for sheet in &mist.sheets {
+        if light {
+            mist.sheets = groups(mist.sheets.len(), LIGHT_MIST)
+                .into_par_iter()
+                .map(|r| {
+                    let part = &mist.sheets[r];
+                    let n = part.len() as f32;
+                    let heights = (0..nx * ny).map(|i| part.iter().map(|s| s.heights[i]).sum::<f32>() / n).collect();
+                    crate::mist::Sheet { heights, img: Arc::new(press(&part.iter().map(|s| &*s.img).collect::<Vec<_>>())) }
+                })
+                .collect();
+        }
+        let shown: Vec<Arc<Img>> = mist.sheets.par_iter().map(|s| soft_tex(&s.img)).collect();
+        for (sheet, img) in mist.sheets.iter().zip(shown) {
             let m = mats.len() as u16;
-            mats.push(Material { kind: MatKind::Tex(sheet.img.clone()), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::Yes, mist: true });
+            mats.push(Material { kind: MatKind::Soft(img), alpha: 1.0, lit: false, cloud: false, oriented: false, water: false, haze: Fade::Yes, mist: true });
             let first = verts.len() as u32;
             for j in 0..ny {
                 for i in 0..nx {
@@ -1344,9 +1465,12 @@ pub fn build_scene(
     }
 
     // --- clouds: floating translucent layers
-    for cl in clouds {
+    let pressed = if light { light_clouds(clouds) } else { Vec::new() };
+    let clouds = if light { &pressed[..] } else { clouds };
+    let shown: Vec<Arc<Img>> = clouds.par_iter().map(|c| soft_tex(&c.img)).collect();
+    for (cl, img) in clouds.iter().zip(shown) {
         let m = mats.len() as u16;
-        mats.push(Material { kind: MatKind::Tex(cl.img.clone()), alpha: 1.0, lit: false, cloud: true, oriented: false, water: false, haze: Fade::Yes, mist: false });
+        mats.push(Material { kind: MatKind::Soft(img), alpha: 1.0, lit: false, cloud: true, oriented: false, water: false, haze: Fade::Yes, mist: false });
         let y = cl.altitude / zs;
         quad(
             &mut verts,
@@ -1788,10 +1912,42 @@ fn haze_view(scene: &Scene, pr: &Proj) -> Option<HazeView> {
     let dist = scene.land.map(|p| pr.dist(pr.project(p).key));
     let (near, far) = dist.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &d| (a.min(d), b.max(d)));
     let color = if h.color == crate::mist::BACKGROUND { scene.background } else { col(&h.color) };
-    HazeView::new(h, color, near, far, scene.land[7][0] + scene.land[7][2])
+    let mut view = HazeView::new(h, color, near, far, scene.land[7][0] + scene.land[7][2])?;
+    view.shown = color.map(srgb_enc);
+    Some(view)
 }
 
+/// The picture is drawn in bands of this many rows, shared out over the processor's cores.
 const BAND: usize = 32;
+
+/// The pixels of row `fy` between `xmin` and `xmax` where a triangle may lie (a little too many
+/// rather than too few; the caller still tests each one). Empty when the first is past the last.
+#[inline]
+fn span(a: P, b: P, c: P, inv_area: f32, fy: f32, xmin: usize, xmax: usize) -> (usize, usize) {
+    if xmax < xmin + 6 {
+        return (xmin, xmax);
+    }
+    let fx = xmin as f32 + 0.5;
+    let (mut lo, mut hi) = (0.0f32, (xmax - xmin) as f32);
+    // each corner's weight at the first pixel and its change from one pixel to the next
+    let w0 = ((b.x - fx) * (c.y - fy) - (b.y - fy) * (c.x - fx)) * inv_area;
+    let w1 = ((c.x - fx) * (a.y - fy) - (c.y - fy) * (a.x - fx)) * inv_area;
+    let (d0, d1) = ((b.y - c.y) * inv_area, (c.y - a.y) * inv_area);
+    for (w, d) in [(w0, d0), (w1, d1), (1.0 - w0 - w1, -d0 - d1)] {
+        let x = (-1e-4 - w) / d;
+        if d > 1e-7 {
+            lo = lo.max(x - 1.5);
+        } else if d < -1e-7 {
+            hi = hi.min(x + 1.5);
+        } else if w < -1e-3 - 1e-7 * hi.max(0.0) {
+            return (1, 0);
+        }
+    }
+    if !(lo <= hi) {
+        return (1, 0);
+    }
+    (xmin + lo as usize, (xmin + hi as usize + 1).min(xmax))
+}
 
 /// Render the scene into a linear RGB image (alpha 1). `ss` = supersampling factor.
 pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: usize) -> Img {
@@ -1801,10 +1957,23 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: usize) -> Img
 /// Render and also return each pixel's distance from the camera, scaled 0 (near side of the
 /// scene) .. 1 (far side; also the background). Used for depth of field.
 pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: usize) -> (Img, Vec<f32>) {
+    render_unless(scene, cam, w, h, ss, 1.0, &AtomicBool::new(false)).expect("nobody stops it")
+}
+
+/// `render_with_depth` that gives up (None) soon after `stop` is set. `size` is the picture's size
+/// as a share of the size it is shown at: lines and labels are made that much smaller, so they
+/// look the same.
+pub fn render_unless(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: usize, size: f32, stop: &AtomicBool) -> Option<(Img, Vec<f32>)> {
+    let stopped = || stop.load(Ordering::Relaxed);
     let ss = ss.clamp(1, 4);
+    // the pixels drawn for one pixel shown
+    let px_size = ss as f32 * size;
     let rw = (w * ss).max(1);
     let rh = (h * ss).max(1);
+    // (thinner bands for small pictures, so every core gets its share)
+    let band = if rh < 640 { BAND / 2 } else { BAND };
     let pr = Proj::new(scene, cam, rw, rh);
+   
     let pv: Vec<P> = scene.verts.par_iter().map(|v| pr.project(v.p)).collect();
 
     // per-triangle flat shading for lit materials (headlight)
@@ -1839,7 +2008,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
         0.45 + 0.55 * nv[2].abs().min(1.0).max(nv[1].abs() * 0.6)
     };
 
-    let nb = (rh + BAND - 1) / BAND;
+    let nb = (rh + band - 1) / band;
     let bin = |tris: &[Tri]| -> Vec<Vec<u32>> {
         let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
         for (k, t) in tris.iter().enumerate() {
@@ -1856,8 +2025,8 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
             if ymax < 0.0 || ymin >= rh as f32 || xmax < 0.0 || xmin >= rw as f32 {
                 continue;
             }
-            let b0 = (ymin.max(0.0) as usize) / BAND;
-            let b1 = ((ymax.min(rh as f32 - 1.0)) as usize) / BAND;
+            let b0 = (ymin.max(0.0) as usize) / band;
+            let b1 = ((ymax.min(rh as f32 - 1.0)) as usize) / band;
             for bb in b0..=b1.min(nb - 1) {
                 bins[bb].push(k as u32);
             }
@@ -1872,7 +2041,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
     let wind_noise = crate::clouds::Perlin::new(23);
     let rip_noise = crate::clouds::Perlin::new(29);
     let reflecting = scene.water_sky > 0.0;
-    let refl_bins = if reflecting { bin(&scene.refl) } else { vec![Vec::new(); nb] };
+    let (refl_bins, opaque_bins) = rayon::join(|| if reflecting { bin(&scene.refl) } else { vec![Vec::new(); nb] }, || bin(&scene.opaque));
     // the mirrored clouds, far to near
     let sorted_rc: Vec<Tri> = if reflecting {
         let mut rc: Vec<(f32, Tri)> = scene.refl_clouds.iter().map(|t| ((pv[t.i[0] as usize].key + pv[t.i[1] as usize].key + pv[t.i[2] as usize].key) / 3.0, *t)).collect();
@@ -1882,7 +2051,6 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
         Vec::new()
     };
     let refl_cloud_bins = bin(&sorted_rc);
-    let opaque_bins = bin(&scene.opaque);
     // transparent: far to near. Mist is many small triangles among the few large ones of the
     // water and the clouds, so with mist they go by what lies above what first: water, mist,
     // then clouds and see-through points (the other way round from below)
@@ -1892,20 +2060,17 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
         let k = if m.mist { 1 } else if m.cloud || m.oriented { 2 } else { 0 };
         if !misty { 0 } else if pr.sp >= 0.0 { k } else { -k }
     };
-    let mut tr: Vec<(f32, u32)> = scene
+    let mut tr: Vec<(i8, f32, u32)> = scene
         .transparent
         .iter()
         .enumerate()
         .map(|(k, t)| {
             let key = (pv[t.i[0] as usize].key + pv[t.i[1] as usize].key + pv[t.i[2] as usize].key) / 3.0;
-            (key, k as u32)
+            (tier(t), key, k as u32)
         })
         .collect();
-    tr.sort_by(|a, b| {
-        let t = |k: u32| tier(&scene.transparent[k as usize]);
-        t(a.1).cmp(&t(b.1)).then(a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-    });
-    let sorted_tr: Vec<Tri> = tr.iter().map(|(_, k)| scene.transparent[*k as usize]).collect();
+    tr.par_sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)).then(a.2.cmp(&b.2)));
+    let sorted_tr: Vec<Tri> = tr.iter().map(|t| scene.transparent[t.2 as usize]).collect();
     let trans_bins = bin(&sorted_tr);
 
     let haze = haze_view(scene, &pr);
@@ -1930,13 +2095,16 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
     let mut cover = vec![0.0f32; rw * rh];
 
     color
-        .par_chunks_mut(rw * BAND)
-        .zip(depth.par_chunks_mut(rw * BAND))
-        .zip(cover.par_chunks_mut(rw * BAND))
+        .par_chunks_mut(rw * band)
+        .zip(depth.par_chunks_mut(rw * band))
+        .zip(cover.par_chunks_mut(rw * band))
         .enumerate()
         .for_each(|(bi, ((cb, db), vb_cov))| {
-            let y0 = bi * BAND;
-            let y1 = (y0 + BAND).min(rh);
+            if stopped() {
+                return;
+            }
+            let y0 = bi * band;
+            let y1 = (y0 + band).min(rh);
             // which pixels of this band a water triangle covers in front of the solid scene
             let cover = |t: &Tri, db: &[f32], mask: &mut [bool]| -> bool {
                 let a = pv[t.i[0] as usize];
@@ -1957,7 +2125,8 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 let mut any = false;
                 for py in ymin..=(ymax as usize) {
                     let fy = py as f32 + 0.5;
-                    for px in xmin..=(xmax as usize) {
+                    let (x0, x1) = span(a, b, c, inv_area, fy, xmin, xmax as usize);
+                    for px in x0..=x1 {
                         let fx = px as f32 + 0.5;
                         let w0 = ((b.x - fx) * (c.y - fy) - (b.y - fy) * (c.x - fx)) * inv_area;
                         let w1 = ((c.x - fx) * (a.y - fy) - (c.y - fy) * (a.x - fx)) * inv_area;
@@ -1974,7 +2143,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 }
                 any
             };
-            let raster = |t: &Tri, transparent: bool, cb: &mut [[f32; 3]], db: &mut [f32], cv: &mut [f32], rf: &[[f32; 3]], mask: &[bool]| {
+            let raster = |t: &Tri, transparent: bool, cb: &mut [[f32; 3]], db: &mut [f32], cv: &mut [f32], sh_px: &mut [bool], rf: &[[f32; 3]], mask: &[bool]| {
                 let a = pv[t.i[0] as usize];
                 let b = pv[t.i[1] as usize];
                 let c = pv[t.i[2] as usize];
@@ -2006,9 +2175,65 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                     }
                     _ => None,
                 };
+                if let MatKind::Soft(img) = &m.kind {
+                    // a sheet of cloud or mist: blended in display values all the way
+                    for py in ymin..=(ymax as usize) {
+                        let fy = py as f32 + 0.5;
+                        let (x0, x1) = span(a, b, c, inv_area, fy, xmin, xmax as usize);
+                        // along a row everything below changes evenly from pixel to pixel
+                        let fx = x0 as f32 + 0.5;
+                        let w0 = ((b.x - fx) * (c.y - fy) - (b.y - fy) * (c.x - fx)) * inv_area;
+                        let w1 = ((c.x - fx) * (a.y - fy) - (c.y - fy) * (a.x - fx)) * inv_area;
+                        let w = [w0, w1, 1.0 - w0 - w1];
+                        let (d0, d1) = ((b.y - c.y) * inv_area, (c.y - a.y) * inv_area);
+                        let dw = [d0, d1, -d0 - d1];
+                        let mix = |w: [f32; 3], p: [f32; 3]| w[0] * p[0] + w[1] * p[1] + w[2] * p[2];
+                        let even = |p: [f32; 3]| (mix(w, p), mix(dw, p));
+                        let (key0, dkey) = even([a.key, b.key, c.key]);
+                        let (wi0, dwi) = even([a.winv, b.winv, c.winv]);
+                        let (u0, du) = even([a.winv * va.uv[0], b.winv * vb.uv[0], c.winv * vc.uv[0]]);
+                        let (v0, dv) = even([a.winv * va.uv[1], b.winv * vb.uv[1], c.winv * vc.uv[1]]);
+                        for px in x0..=x1 {
+                            let idx = (py - y0) * rw + px;
+                            if !mask.is_empty() && !mask[idx] {
+                                continue;
+                            }
+                            let n = (px - x0) as f32;
+                            if w[0] + n * dw[0] < -1e-5 || w[1] + n * dw[1] < -1e-5 || w[2] + n * dw[2] < -1e-5 {
+                                continue;
+                            }
+                            let key = key0 + n * dkey;
+                            if key < db[idx] {
+                                continue;
+                            }
+                            let wi = 1.0 / (wi0 + n * dwi);
+                            let (u, v) = ((u0 + n * du) * wi, (v0 + n * dv) * wi);
+                            let Some(rgba) = img.sample_seen(u, v, 0.001) else { continue };
+                            let al = (rgba[3] * m.alpha).clamp(0.0, 1.0);
+                            let mut col = [rgba[0], rgba[1], rgba[2]];
+                            if let Some(h) = haze {
+                                let k = h.share(pr.dist(key));
+                                for i in 0..3 {
+                                    col[i] += (h.shown[i] - col[i]) * k;
+                                }
+                            }
+                            cv[idx] = 1.0 - (1.0 - cv[idx]) * (1.0 - al);
+                            let d = &mut cb[idx];
+                            if !sh_px[idx] {
+                                sh_px[idx] = true;
+                                *d = d.map(srgb_enc);
+                            }
+                            for i in 0..3 {
+                                d[i] += (col[i] - d[i]) * al;
+                            }
+                        }
+                    }
+                    return;
+                }
                 for py in ymin..=(ymax as usize) {
                     let fy = py as f32 + 0.5;
-                    for px in xmin..=(xmax as usize) {
+                    let (x0, x1) = span(a, b, c, inv_area, fy, xmin, xmax as usize);
+                    for px in x0..=x1 {
                         // the reflection picture is only made where water shows
                         if !mask.is_empty() && !mask[(py - y0) * rw + px] {
                             continue;
@@ -2046,7 +2271,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                                 // (the far end of the picture is the corner it starts from)
                                 rock.unwrap_or(&mips[0]).sample_uv(if u > 1.0 { u - 1.0 } else { u.max(0.0) }, v)
                             }
-                            MatKind::Tex(img) => {
+                            MatKind::Tex(img) | MatKind::Soft(img) => {
                                 let wi = w0 * a.winv + w1 * b.winv + w2 * c.winv;
                                 let u = (w0 * a.winv * va.uv[0] + w1 * b.winv * vb.uv[0] + w2 * c.winv * vc.uv[0]) / wi;
                                 let v = (w0 * a.winv * va.uv[1] + w1 * b.winv * vb.uv[1] + w2 * c.winv * vc.uv[1]) / wi;
@@ -2082,7 +2307,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                                     sky
                                 } else {
                                     let f = scene.water_freq * 1.7;
-                                    let shift = rough * 5.0 * ss as f32;
+                                    let shift = rough * 5.0 * px_size;
                                     let ox = (rip_noise.noise(gx * f, gy * f, 2.2) * shift).round() as isize;
                                     let oy = (rip_noise.noise(gx * f, gy * f, 5.9) * shift * 0.6).round() as isize;
                                     let sx = (px as isize + ox).clamp(0, rw as isize - 1) as usize;
@@ -2107,14 +2332,16 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                             if let Some(h) = haze {
                                 col = h.over(col, pr.dist(key), srgb_enc, srgb_dec);
                             }
-                            if m.cloud || m.mist {
-                                cv[idx] = 1.0 - (1.0 - cv[idx]) * (1.0 - al);
-                            }
                             // mixed in display (sRGB) values, as OpenGL blends in rgl, so see-through
                             // water and clouds come out as rayshader shows them
-                            let d = cb[idx];
-                            let mix = |c: f32, b: f32| srgb_dec(srgb_enc(c) * al + srgb_enc(b) * (1.0 - al));
-                            cb[idx] = [mix(col[0], d[0]), mix(col[1], d[1]), mix(col[2], d[2])];
+                            let d = &mut cb[idx];
+                            if !sh_px[idx] {
+                                sh_px[idx] = true;
+                                *d = d.map(srgb_enc);
+                            }
+                            for i in 0..3 {
+                                d[i] = srgb_enc(col[i]) * al + d[i] * (1.0 - al);
+                            }
                         } else {
                             if let Some(h) = haze {
                                 col = h.over(col, pr.dist(key), srgb_enc, srgb_dec);
@@ -2126,8 +2353,15 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 }
             };
             for &k in &opaque_bins[bi] {
-                raster(&scene.opaque[k as usize], false, cb, db, vb_cov, &[], &[]);
+                raster(&scene.opaque[k as usize], false, cb, db, vb_cov, &mut [], &[], &[]);
             }
+            // pixels whose colour is in display values for now: those something see-through lies over
+            let mut shown = vec![false; if trans_bins[bi].is_empty() { 0 } else { cb.len() }];
+            let back = |cb: &mut [[f32; 3]], shown: &[bool]| {
+                for (c, _) in cb.iter_mut().zip(shown).filter(|(_, s)| **s) {
+                    *c = c.map(srgb_dec);
+                }
+            };
             // the reflection picture of this band, made only where water shows: the mirrored
             // land, and the mirrored clouds over it, against the sky
             let mut rcb: Vec<[f32; 3]> = Vec::new();
@@ -2145,10 +2379,14 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                     let mut rdb = vec![f32::NEG_INFINITY; cb.len()];
                     let mut rcv = vec![0.0f32; cb.len()];
                     for &k in &refl_bins[bi] {
-                        raster(&scene.refl[k as usize], false, &mut rcb, &mut rdb, &mut rcv, &[], &mask);
+                        raster(&scene.refl[k as usize], false, &mut rcb, &mut rdb, &mut rcv, &mut [], &[], &mask);
                     }
-                    for &k in &refl_cloud_bins[bi] {
-                        raster(&sorted_rc[k as usize], true, &mut rcb, &mut rdb, &mut rcv, &[], &mask);
+                    if !refl_cloud_bins[bi].is_empty() {
+                        let mut rshown = vec![false; cb.len()];
+                        for &k in &refl_cloud_bins[bi] {
+                            raster(&sorted_rc[k as usize], true, &mut rcb, &mut rdb, &mut rcv, &mut rshown, &[], &mask);
+                        }
+                        back(&mut rcb, &rshown);
                     }
                     // (-1 marks open sky: nothing mirrored there)
                     for i in 0..rcb.len() {
@@ -2159,9 +2397,14 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 }
             }
             for &k in &trans_bins[bi] {
-                raster(&sorted_tr[k as usize], true, cb, db, vb_cov, &rcb, &[]);
+                raster(&sorted_tr[k as usize], true, cb, db, vb_cov, &mut shown, &rcb, &[]);
             }
+            back(cb, &shown);
         });
+
+    if stopped() {
+        return None;
+    }
 
     // lines on top, depth-tested against the opaque surfaces
     // A line point is drawn only when its centre pixel is not behind the surface there (with a
@@ -2190,7 +2433,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
         g
     };
     for l in &scene.lines {
-        let wf = l.width * ss as f32;
+        let wf = l.width * px_size;
         let lw = wf.round().max(1.0) as isize;
         // lines thinner than a pixel are drawn one pixel wide and fainter
         let thin = if wf < 1.0 { wf.max(0.05) } else { 1.0 };
@@ -2209,7 +2452,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
             if cx < 0 || cy < 0 || cx >= rw as isize || cy >= rh as isize {
                 continue;
             }
-            if l.dash > 0.0 && ((s as f32 / ss as f32 / l.dash) as usize) % 2 == 1 {
+            if l.dash > 0.0 && ((s as f32 / px_size / l.dash) as usize) % 2 == 1 {
                 continue;
             }
             let dzc = depth[cy as usize * rw + cx as usize];
@@ -2254,7 +2497,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
         if !p.ok {
             continue;
         }
-        let dot = (lab.size * 2.0 * ss as f32).max(1.0);
+        let dot = (lab.size * 2.0 * px_size).max(1.0);
         let font = lab.font.as_deref().unwrap_or(&scene.label_font);
         if lab.depth_test {
             // a floating label whose anchor is behind the terrain stays hidden, like its line
@@ -2290,7 +2533,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                 // a line from where it was up to where it went, in the leader line's colour,
                 // opacity, width and dashes, so it reads as the same line carried on up
                 if let Some((lc, la, lwidth, dash)) = lab.line {
-                    let wf = lwidth * ss as f32;
+                    let wf = lwidth * px_size;
                     let lw = wf.round().max(1.0) as isize;
                     let thin = if wf < 1.0 { wf.max(0.05) } else { 1.0 };
                     let al = (thin * la).clamp(0.0, 1.0);
@@ -2299,7 +2542,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
                     let (y_top, y_end) = ((by + pad * 0.9).max(0.0) as isize, (start.min(rh as f32)) as isize);
                     for y in y_top..y_end {
                         // dashes counted down from the old spot, so they carry on the leader line's
-                        if dash > 0.0 && (((y_end - 1 - y) as f32 / ss as f32 / dash) as usize) % 2 == 1 {
+                        if dash > 0.0 && (((y_end - 1 - y) as f32 / px_size / dash) as usize) % 2 == 1 {
                             continue;
                         }
                         for dx in r0..r0 + lw {
@@ -2362,6 +2605,9 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
         });
     }
 
+    if stopped() {
+        return None;
+    }
     // downsample
     let mut out = Img::new(w, h, [0.0, 0.0, 0.0, 1.0]);
     let inv = 1.0 / (ss * ss) as f32;
@@ -2402,7 +2648,7 @@ pub fn render_with_depth(scene: &Scene, cam: &Camera, w: usize, h: usize, ss: us
             }
         }
     }
-    (out, dist)
+    Some((out, dist))
 }
 
 /// rayshader render_snapshot vignette: darken towards the corners.
@@ -2424,14 +2670,16 @@ pub fn vignette(img: &mut Img, strength: f32, radius: f32, color: [f32; 3]) {
 }
 
 pub fn to_srgb_bytes(img: &Img) -> Vec<u8> {
-    let lut: Vec<u8> = (0..4096).map(|i| crate::grid::to_u8(linear_to_srgb(i as f32 / 4095.0))).collect();
-    let mut out = Vec::with_capacity(img.w * img.h * 4);
-    for p in &img.data {
-        for k in 0..3 {
-            out.push(lut[(p[k].clamp(0.0, 1.0) * 4095.0) as usize]);
+    static LUT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| (0..4096).map(|i| crate::grid::to_u8(linear_to_srgb(i as f32 / 4095.0))).collect());
+    let mut out = vec![255u8; img.w * img.h * 4];
+    out.par_chunks_mut(1 << 16).zip(img.data.par_chunks(1 << 14)).for_each(|(o, i)| {
+        for (o, p) in o.chunks_exact_mut(4).zip(i) {
+            for k in 0..3 {
+                o[k] = lut[(p[k].clamp(0.0, 1.0) * 4095.0) as usize];
+            }
         }
-        out.push(255);
-    }
+    });
     out
 }
 
@@ -2450,6 +2698,70 @@ mod tests {
             let cam = Camera { theta: 90.4, phi: 31.8, zoom: 0.669, fov, pan: [0.0, 0.0] };
             let hit = pick_ground(&scene, &cam, 800, 600, 400.0, 300.0, &g, v.zscale);
             assert!(hit.is_some(), "no ground under the middle of the view at fov {fov}");
+        }
+    }
+
+    /// Every kind of see-through thing at once, over hilly land with a lake.
+    fn misty_lake() -> (Grid, Arc<Img>, View3D, Vec<CloudLayer>) {
+        let g = Grid { w: 120, h: 90, data: (0..120 * 90).map(|i| 60.0 + ((i % 120) as f32 * 0.07).sin() * 50.0 + ((i / 120) as f32 * 0.09).cos() * 40.0).collect() };
+        let tex = Arc::new(Img::new(g.w, g.h, [0.3, 0.4, 0.2, 1.0]));
+        let mut v = View3D { zscale: 6.0, water: true, waterdepth: 50.0, water_shader: true, water_sky: 0.8, water_cloud_refl: true, ..View3D::default() };
+        v.mist.on = true;
+        v.haze.on = true;
+        let cloud = |k: usize| {
+            let mut i = Img::new(40, 30, [0.9, 0.9, 0.95, 0.0]);
+            i.data.iter_mut().enumerate().for_each(|(n, p)| p[3] = 0.06 * ((n % 40 + k) as f32 * 0.2).sin().max(0.0));
+            CloudLayer { altitude: 220.0 + k as f32, img: Arc::new(i) }
+        };
+        (g, tex, v, (0..24).map(cloud).collect())
+    }
+
+    #[test]
+    fn the_light_scene_looks_like_the_full_one() {
+        let (g, tex, v, clouds) = misty_lake();
+        let full = build_scene(&g, tex.clone(), &v, &clouds, None, None, 700);
+        let light = build_light_scene(&g, tex, &v, &clouds, None);
+        assert!(light.transparent.len() < full.transparent.len() && light.refl.len() < full.refl.len());
+        let cam = Camera::default();
+        let (a, b) = (render(&full, &cam, 300, 200, 1), render(&light, &cam, 300, 200, 1));
+        let off: f32 = a.data.iter().zip(&b.data).map(|(p, q)| (0..3).map(|k| (srgb_enc(p[k]) - srgb_enc(q[k])).abs()).sum::<f32>() / 3.0).sum::<f32>() / a.data.len() as f32;
+        assert!(off < 0.012, "{off}");
+    }
+
+    #[test]
+    fn a_stopped_picture_is_given_up() {
+        let (g, tex, v, clouds) = misty_lake();
+        let scene = build_light_scene(&g, tex, &v, &clouds, None);
+        let go = |stop: bool| render_unless(&scene, &Camera::default(), 80, 60, 1, 1.0, &AtomicBool::new(stop));
+        assert!(go(true).is_none() && go(false).is_some());
+    }
+
+    #[test]
+    fn a_row_span_never_misses_a_pixel() {
+        // (corners from a simple number sequence)
+        let mut n = 7u32;
+        let mut next = || {
+            n = n.wrapping_mul(1103515245).wrapping_add(12345);
+            (n >> 16) as f32 / 65536.0 * 260.0 - 30.0
+        };
+        for _ in 0..400 {
+            let [a, b, c] = [0; 3].map(|_| P { x: next(), y: next(), key: 0.0, winv: 1.0, ok: true });
+            let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if area.abs() < 1e-3 {
+                continue;
+            }
+            let inv = 1.0 / area;
+            for y in 0..200 {
+                let fy = y as f32 + 0.5;
+                let (x0, x1) = span(a, b, c, inv, fy, 0, 199);
+                for x in 0..200 {
+                    let fx = x as f32 + 0.5;
+                    let w0 = ((b.x - fx) * (c.y - fy) - (b.y - fy) * (c.x - fx)) * inv;
+                    let w1 = ((c.x - fx) * (a.y - fy) - (c.y - fy) * (a.x - fx)) * inv;
+                    let inside = w0 >= -1e-5 && w1 >= -1e-5 && 1.0 - w0 - w1 >= -1e-5;
+                    assert!(!inside || (x0..=x1).contains(&x), "pixel {x}, {y} of {:?}", [(a.x, a.y), (b.x, b.y), (c.x, c.y)]);
+                }
+            }
         }
     }
 

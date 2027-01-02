@@ -71,7 +71,7 @@ Environment variables used by the automatic checks:
 | `JT_OPEN=scene` | With `--screenshot`: open Change 3D scene and camera at the base's settings |
 | `JT_OPEN=objects` | With `--screenshot`: open the 3D objects section, with the first object chosen |
 | `JT_PREVIEW=1` | Open the Export preview window at start-up |
-| `JT_TRACE=1` | Print start-up progress to the console |
+| `JT_TRACE=1` | Print start-up progress to the console, how long each picture of the 3D view took, and when the window's own work took over 15 ms |
 
 Turntable films saved as **MP4** are encoded inside the program (H.264 by the pure-Rust
 `rusty_h264-encoder` crate, wrapped in an .mp4 by `mp4.rs`), on the desktop and in the browser

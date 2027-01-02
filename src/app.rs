@@ -55,6 +55,93 @@ struct CloudResult {
     key: CloudKey,
     layers: Vec<(f32, Arc<Img>)>,
 }
+/// The terrain to make: from the data (Err), or from the finished ground (Ok), which only the
+/// colour layers raise again.
+struct GroundJob {
+    nr: u64,
+    base: Result<Arc<Grid>, Arc<Grid>>,
+    resolution: f32,
+    terrain: crate::detail::TerrainDetail,
+    base_cell: f32,
+    /// how many times finer the given ground is than the data
+    refine: usize,
+    /// rows and columns swapped, upside down on the map, relief turned over
+    turn: (bool, bool, bool),
+    /// the colour layers that raise the ground, and those under them
+    layers: Vec<crate::layers::ColourLayer>,
+}
+struct GroundResult {
+    nr: u64,
+    base: Arc<Grid>,
+    /// how many times finer the terrain details made the grid (None: the ground was given)
+    refine: Option<usize>,
+    /// the ground with the colour layers' heights, when they have any
+    raised: Option<Arc<Grid>>,
+    layers: Vec<crate::layers::ColourLayer>,
+    ms: u128,
+}
+
+/// The terrain shown: the ground, raised where colour layers ask for it (not for relief turned
+/// upside down). Where the layers lie is decided on the ground before raising.
+fn make_ground(j: GroundJob) -> GroundResult {
+    let t = Instant::now();
+    let (swap, flip, over) = j.turn;
+    let (base, refine) = match j.base {
+        Ok(base) => (base, None),
+        Err(data) => {
+            let mut g = if (j.resolution - 1.0).abs() > 1e-3 { data.scale(j.resolution) } else { (*data).clone() };
+            // terrain detail (erosion, rock texture...), on the data before turning it
+            let refine = j.terrain.total_refine(g.w, g.h);
+            if !j.terrain.is_off() {
+                g = crate::detail::apply_cell(&g, &j.terrain, j.base_cell / j.resolution.max(0.01));
+            }
+            if swap {
+                g = g.transposed();
+            }
+            if flip {
+                g = g.flip_vertical();
+            }
+            if over {
+                // negative exaggeration turns the relief upside down
+                g = g.map(|v| -v);
+            }
+            (Arc::new(g), Some(refine))
+        }
+    };
+    let raised = (!j.layers.is_empty() && !over).then(|| {
+        let mut g = (*base).clone();
+        let cell = j.base_cell / (j.resolution.max(0.01) * refine.unwrap_or(j.refine) as f32);
+        crate::layers::displace(&mut g, &base, &j.layers, cell);
+        Arc::new(g)
+    });
+    GroundResult { nr: j.nr, base, refine, raised, layers: j.layers, ms: t.elapsed().as_millis() }
+}
+
+struct SceneJob {
+    nr: u64,
+    key: SceneKey,
+    hm: Arc<Grid>,
+    tex: Arc<Img>,
+    view: View3D,
+    clouds: Vec<CloudLayer>,
+    base_pic: Option<render3d::BasePicture>,
+}
+/// A built 3D scene: in full, and the light one shown while the view moves.
+struct SceneResult {
+    nr: u64,
+    key: SceneKey,
+    fine: Arc<Scene>,
+    light: Scene,
+    /// (kept with the scene, so the addresses in `key` stay theirs)
+    made_of: (Arc<Grid>, Arc<Img>),
+}
+
+fn make_scene(j: SceneJob) -> SceneResult {
+    let fine = Arc::new(render3d::build_scene(&j.hm, j.tex.clone(), &j.view, &j.clouds, j.base_pic.as_ref(), None, 700));
+    let light = render3d::build_light_scene(&j.hm, j.tex.clone(), &j.view, &j.clouds, j.base_pic.as_ref());
+    SceneResult { nr: j.nr, key: j.key, fine, light, made_of: (j.hm, j.tex) }
+}
+
 struct ScriptJob {
     code: String,
     data_key: Option<String>,
@@ -164,12 +251,22 @@ pub struct JApp {
     cloud_gen: u64,
 
     scene_key: Option<SceneKey>,
-    scene_fine: Option<Scene>,
+    scene_fine: Option<Arc<Scene>>,
     scene_coarse: Option<Scene>,
+    scene_made_of: Option<(Arc<Grid>, Arc<Img>)>,
     scene_gen: u64,
-    view_tex: Option<egui::TextureHandle>,
-    view_key: Option<(Camera, [usize; 2], bool, u64, usize)>,
-    render_ms: u128,
+    /// scenes are built in the background: the last one asked for, and its number
+    scene_worker: Worker<SceneJob, SceneResult>,
+    /// the terrain too: the last one asked for (whether from the data, and the layers raising it),
+    /// and its number
+    ground_worker: Worker<GroundJob, GroundResult>,
+    ground_asked: Option<(bool, Vec<crate::layers::ColourLayer>)>,
+    ground_nr: u64,
+    scene_asked: Option<SceneKey>,
+    scene_nr: u64,
+    /// the picture of the 3D view, and whether the 3D view is on screen this frame
+    live: crate::liveview::LiveView<u64>,
+    live_on: bool,
     dragging: bool,
 
     script_worker: Worker<ScriptJob, Output>,
@@ -232,8 +329,7 @@ pub struct JApp {
     snap_height: usize,
     /// the Export preview window: open, its picture and what it was made from
     preview_open: bool,
-    preview_tex: Option<egui::TextureHandle>,
-    preview_key: Option<(Camera, [usize; 2], bool, u64, crate::hq::SnapshotExtras, crate::hq::DofSettings, Option<crate::hq::TiltShiftSettings>)>,
+    preview: Option<crate::liveview::LiveView<(u64, crate::hq::SnapshotExtras, crate::hq::DofSettings, Option<crate::hq::TiltShiftSettings>)>>,
     /// 3D print width (mm), 2D map DPI and snapshot edge smoothing (export options)
     stl_width_mm: f32,
     /// Export as HTML: the page's detail, picture size, title
@@ -440,10 +536,16 @@ impl JApp {
             scene_key: None,
             scene_fine: None,
             scene_coarse: None,
+            scene_made_of: None,
             scene_gen: 0,
-            view_tex: None,
-            view_key: None,
-            render_ms: 0,
+            scene_worker: Worker::new(ctx.clone(), |j: SceneJob, _: &dyn Fn(&str)| make_scene(j)),
+            scene_asked: None,
+            ground_worker: Worker::new(ctx.clone(), |j: GroundJob, _: &dyn Fn(&str)| make_ground(j)),
+            ground_asked: None,
+            ground_nr: 0,
+            scene_nr: 0,
+            live: crate::liveview::LiveView::new("view3d", ctx.clone()),
+            live_on: false,
             dragging: false,
             script_worker,
             code: String::new(),
@@ -477,8 +579,7 @@ impl JApp {
             snap_height: 1200,
             // (JT_PREVIEW=1 opens the Export preview, for automatic checks)
             preview_open: std::env::var("JT_PREVIEW").is_ok(),
-            preview_tex: None,
-            preview_key: None,
+            preview: None,
             snap_vignette: false,
             movie_frames: 360,
             movie_fps: 30.0,
@@ -650,7 +751,7 @@ impl JApp {
         self.base_cell = zscale.unwrap_or(1.0).abs().max(1e-6);
         self.exag = 1.0;
         self.default_zscale = self.base_cell;
-        let (lo, hi) = self.original.min_max();
+        let (lo, hi) = crate::grid::range_of(&self.original);
         if self.map.water_level < lo || self.map.water_level > hi {
             self.map.water_level = lo;
         }
@@ -661,56 +762,82 @@ impl JApp {
         self.replace_layers();
     }
 
-    fn rederive(&mut self) {
-        let mut g = if (self.resolution - 1.0).abs() > 1e-3 { self.original.scale(self.resolution) } else { (*self.original).clone() };
-        // terrain detail (erosion, rock texture...), on the data before turning it
-        self.refine_eff = self.terrain.total_refine(g.w, g.h);
-        if !self.terrain.is_off() {
-            let cell = self.base_cell / self.resolution.max(0.01);
-            let terrain = &self.terrain;
-            g = crate::threads::blocking(|| crate::detail::apply_cell(&g, terrain, cell));
+    /// What the terrain is to be made from now: all of it (`from_data`), or only how the colour
+    /// layers raise it.
+    fn ground_job(&self, from_data: bool) -> GroundJob {
+        GroundJob {
+            nr: self.ground_nr + 1,
+            base: if from_data { Err(self.original.clone()) } else { Ok(self.hm_base.clone()) },
+            resolution: self.resolution,
+            terrain: self.terrain.clone(),
+            base_cell: self.base_cell,
+            refine: self.refine_eff,
+            turn: (self.swap, self.flip, self.exag < 0.0),
+            layers: crate::layers::displacing(&self.map.colour_layers),
         }
-        if self.swap {
-            g = g.transposed();
-        }
-        if self.flip {
-            g = g.flip_vertical();
-        }
-        if self.exag < 0.0 {
-            // negative exaggeration turns the relief upside down
-            g = g.map(|v| -v);
-        }
-        self.hm_base = Arc::new(g);
-        self.map.grid_swap = self.swap;
-        self.map.grid_flip = self.flip;
-        let grid = match &self.geo {
-            Some(g) => (g.w, g.h),
-            None => (self.original.w, self.original.h),
-        };
-        self.map.placement = crate::raster::Placement { geo: self.geo.clone(), grid, swap: self.swap, flip: self.flip };
-        self.apply_scale();
-        self.apply_displacement();
-        self.custom_hm = None;
-        self.custom_tex = None;
     }
 
-    /// The terrain shown: the ground, raised where colour layers ask for it (not for relief
-    /// turned upside down). Where the layers lie is decided on the ground before raising.
-    fn apply_displacement(&mut self) {
-        let ls = crate::layers::displacing(&self.map.colour_layers);
-        if !ls.is_empty() && self.exag > 0.0 {
-            let mut g = (*self.hm_base).clone();
-            let (base, cell) = (&self.hm_base, self.map.cell_size);
-            crate::threads::blocking(|| crate::layers::displace(&mut g, base, &ls, cell));
-            self.hm = Arc::new(g);
-            self.map.layer_base = Some(crate::layers::GridRef(self.hm_base.clone()));
-        } else {
-            self.hm = self.hm_base.clone();
-            self.map.layer_base = None;
+    /// Make the terrain anew from the data, now.
+    fn rederive(&mut self) {
+        let job = self.ground_job(true);
+        let made = crate::threads::blocking(|| make_ground(job));
+        self.take_ground(made);
+    }
+
+    /// The same in the background, for a change made in the panel: the view keeps showing the
+    /// terrain as it was until the new one is ready.
+    fn rederive_soon(&mut self, from_data: bool) {
+        // (a change to the layers while the whole terrain is being made starts all of it again)
+        let from_data = from_data || self.ground_asked.as_ref().is_some_and(|a| a.0);
+        let job = self.ground_job(from_data);
+        self.ground_nr = job.nr;
+        self.ground_asked = Some((from_data, job.layers.clone()));
+        self.ground_worker.submit(job);
+    }
+
+    /// Take over terrain that was finished in the background.
+    fn pick_up_ground(&mut self) {
+        if let Some(r) = self.ground_worker.try_recv() {
+            if self.ground_asked.is_some() && r.nr == self.ground_nr {
+                self.beta_ms = r.ms;
+                self.take_ground(r);
+            }
         }
-        self.disp_key = ls;
+    }
+
+    fn take_ground(&mut self, r: GroundResult) {
+        if let Some(refine) = r.refine {
+            self.refine_eff = refine;
+            self.hm_base = r.base;
+            (self.map.grid_swap, self.map.grid_flip) = (self.swap, self.flip);
+            let grid = match &self.geo {
+                Some(g) => (g.w, g.h),
+                None => (self.original.w, self.original.h),
+            };
+            self.map.placement = crate::raster::Placement { geo: self.geo.clone(), grid, swap: self.swap, flip: self.flip };
+            self.apply_scale();
+            self.custom_hm = None;
+            self.custom_tex = None;
+        }
+        self.map.layer_base = r.raised.is_some().then(|| crate::layers::GridRef(self.hm_base.clone()));
+        self.hm = r.raised.unwrap_or_else(|| self.hm_base.clone());
+        self.disp_key = r.layers;
+        self.ground_asked = None;
         self.hm_id = self.next_id;
         self.next_id += 1;
+    }
+
+    /// Whether the colour layers now raise the ground otherwise than it is (or is being) made.
+    /// While a paint stroke is going on, the terrain waits until the mouse is let go.
+    fn raise_layers(&mut self) {
+        if self.paint_stroke {
+            return;
+        }
+        let now = crate::layers::displacing(&self.map.colour_layers);
+        let made = self.ground_asked.as_ref().map_or(&self.disp_key, |a| &a.1);
+        if now != *made {
+            self.rederive_soon(false);
+        }
     }
 
     /// Vertical exaggeration → rayshader's zscale: zscale = (metres per cell at the current detail)
@@ -833,7 +960,7 @@ impl JApp {
                  reprojected), while keeping real cliffs and ridges. 0 = the data as it is.",
             );
         if (r.changed() && !r.dragged()) || r.drag_stopped() {
-            self.rederive();
+            self.rederive_soon(true);
         }
     }
 
@@ -844,7 +971,7 @@ impl JApp {
         use crate::beta::{self, Filter, KINDS};
         let n = self.terrain.beta.len();
         // the height range, for the altitude limits
-        let (alo, ahi) = self.hm_base.min_max();
+        let (alo, ahi) = crate::grid::range_of(&self.hm_base);
         let span = (ahi - alo).abs().max(1.0);
         let fz_speed = (span / 300.0).max(0.1);
         let title = if n == 0 { "Terrain details".to_string() } else { format!("Terrain details ({n})") };
@@ -1001,9 +1128,7 @@ impl JApp {
                 ui.small(format!("Working grid: {} x {} cells", self.hm.w, self.hm.h));
             }
             if redo {
-                let t = Instant::now();
-                self.rederive();
-                self.beta_ms = t.elapsed().as_millis();
+                self.rederive_soon(true);
             }
             if self.terrain.beta_active() && self.beta_ms > 0 {
                 ui.small(format!("Last update: {} ms", self.beta_ms));
@@ -1289,7 +1414,7 @@ impl JApp {
         // the panel's by-height colouring, or code that made its own picture (a saved project)
         let shown = self.map.surface == Surface::Height || self.custom_tex.is_some();
         if self.legend.elevation && shown {
-            let (lo, hi) = self.custom_hm.as_ref().map(|g| g.min_max()).unwrap_or_else(|| self.hm.min_max());
+            let (lo, hi) = crate::grid::range_of(self.custom_hm.as_ref().unwrap_or(&self.hm));
             if hi > lo {
                 let name = if self.custom_tex.is_none() { &self.map.height_palette } else { &self.legend.elevation_palette };
                 let pal = shade::height_palette(name);
@@ -1699,17 +1824,40 @@ impl JApp {
     }
 
     /// render_snapshot (with the panel's or the code's extras and depth of field).
-    fn snapshot(&mut self, path: &Path, extras: Option<&crate::hq::SnapshotExtras>, dof: Option<&crate::hq::DofSettings>, size: Option<(usize, usize)>) -> Result<(), String> {
+    /// Drawn and saved on a background thread, as a big picture takes a while.
+    fn start_snapshot(&mut self, path: PathBuf, extras: Option<crate::hq::SnapshotExtras>, dof: Option<crate::hq::DofSettings>, size: Option<(usize, usize)>) {
         let (w, h) = size.unwrap_or_else(|| self.snapshot_size());
-        let scene = self.scene_fine.as_ref().ok_or("The 3D scene is not ready yet")?;
+        let Some(scene) = self.scene_fine.clone() else {
+            self.output.push(("Snapshot failed: The 3D scene is not ready yet".into(), true));
+            return;
+        };
         let (cam, ss) = (self.cam, self.snap_smooth.max(self.smooth).clamp(1, 6));
-        let (mut img, depth) = crate::threads::blocking(|| render3d::render_with_depth(scene, &cam, w, h, ss));
-        let dof = dof.unwrap_or(&self.dof);
-        if dof.enabled {
-            img = crate::hq::apply_dof(&img, &depth, dof);
-        }
-        crate::hq::apply_extras(&mut img, extras.unwrap_or(&self.extras));
-        crate::export::save_png(&img, path)
+        let extras = extras.unwrap_or_else(|| self.extras.clone());
+        let dof = dof.unwrap_or_else(|| self.dof.clone());
+        let open_after = self.open_after_save && self.shot.is_none();
+        let status = self.export_status.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.export_rx = Some(rx);
+        *crate::threads::PLock::plock(&*status) = "Saving the 3D picture".into();
+        crate::vfs::spawn(move || {
+            let (mut img, depth) = render3d::render_with_depth(&scene, &cam, w, h, ss);
+            if dof.enabled {
+                img = crate::hq::apply_dof(&img, &depth, &dof);
+            }
+            crate::hq::apply_extras(&mut img, &extras);
+            let r = crate::export::save_png(&img, &path);
+            crate::threads::PLock::plock(&*status).clear();
+            if r.is_ok() && open_after {
+                crate::export::open_in_viewer(&path);
+            }
+            let _ = tx.send(match r {
+                Ok(()) => {
+                    let credit = crate::credits::after_export(&path, false).map(|c| format!("\n{c}")).unwrap_or_default();
+                    (format!("Saved snapshot {}{credit}", path.display()), false)
+                }
+                Err(e) => (format!("Snapshot failed: {e}"), true),
+            });
+        });
     }
 
     /// After an export: give the data credit its sources ask for (and save it beside the file on
@@ -1827,28 +1975,20 @@ impl JApp {
                 ctx.request_repaint();
                 return;
             }
-            if self.map_worker.busy() || self.cloud_worker.busy() || self.export_rx.is_some() {
+            if self.ground_asked.is_some() || self.map_worker.busy() || self.cloud_worker.busy() || self.export_rx.is_some() {
                 // results land on the next frame; wait two idle frames before saving
                 self.pending_wait = 2;
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 return;
             }
-            self.ensure_scene();
-            if self.scene_fine.is_none() {
+            if !self.want_scene() || self.scene_fine.is_none() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 return;
             }
             match self.pending.remove(0) {
                 Effect::Snapshot { path, extras, dof, hq, size } => match (path, hq) {
                     (Some(f), Some(hq)) => self.start_highquality(PathBuf::from(f), extras, dof, hq, size),
-                    (Some(f), None) => match self.snapshot(Path::new(&f), extras.as_ref(), dof.as_ref(), size) {
-                        Ok(()) => {
-                            self.output.push((format!("Saved snapshot {f}"), false));
-                            self.credit_note(Path::new(&f), false);
-                            self.show_saved(Path::new(&f));
-                        }
-                        Err(e) => self.output.push((format!("Snapshot failed: {e}"), true)),
-                    },
+                    (Some(f), None) => self.start_snapshot(PathBuf::from(f), extras, dof, size),
                     (None, _) => self.output.push(("Give a file name to save the picture, e.g. render_snapshot(\"view.png\").".into(), false)),
                 },
                 Effect::SaveObj(f) => self.save_obj(Path::new(&f)),
@@ -1961,6 +2101,7 @@ impl JApp {
     // ------------------------------------------------------------- background work
 
     fn pump(&mut self, ctx: &egui::Context) {
+        self.pick_up_ground();
         if let Some(r) = self.map_worker.try_recv() {
             if r.id == self.hm_id {
                 self.map_img = Some(r.img);
@@ -1969,7 +2110,8 @@ impl JApp {
             }
         }
         let want = (self.hm_id, self.map.clone());
-        if self.submitted_map.as_ref() != Some(&want) && (!self.live_paused || self.update_once || self.map_img.is_none()) {
+        // (while new terrain is being made, the map waits for it instead of being drawn twice)
+        if self.ground_asked.is_none() && self.submitted_map.as_ref() != Some(&want) && (!self.live_paused || self.update_once || self.map_img.is_none()) {
             self.map_worker.submit(MapJob { hm: self.hm.clone(), id: self.hm_id, s: self.map.clone() });
             self.submitted_map = Some(want);
         }
@@ -1991,6 +2133,7 @@ impl JApp {
             self.submitted_clouds = None;
             self.cloud_gen += 1;
         }
+        self.pick_up_scene();
         if let Some(rx) = &self.export_rx {
             if let Ok(m) = rx.try_recv() {
                 self.output.push(m);
@@ -2006,54 +2149,95 @@ impl JApp {
         self.view.cell_size = self.map.cell_size;
         self.view.waterdepth = self.map.water_level;
         self.process_pending(ctx);
-        let busy = self.map_worker.busy() || self.cloud_worker.busy() || self.script_worker.busy();
+        let busy = self.map_worker.busy() || self.cloud_worker.busy() || self.script_worker.busy() || self.scene_worker.busy() || self.ground_asked.is_some();
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         // the browser tab's title says when SODcomplex is working
         #[cfg(target_arch = "wasm32")]
-        crate::web::show_busy(busy || self.export_rx.is_some());
+        crate::web::show_busy(busy || self.export_rx.is_some() || (self.live_on && !self.live.done()));
     }
 
-    fn ensure_scene(&mut self) {
-        let Some(tex) = self.scene_tex() else { return };
+    /// What the 3D scene should be built from now.
+    fn scene_job(&mut self) -> Option<SceneJob> {
+        let tex = self.scene_tex()?;
         let hm = self.scene_hm();
-        let bp = self.base_picture();
+        let base_pic = self.base_picture();
         let key = SceneKey {
             tex: Arc::as_ptr(&tex) as usize,
             hm: Arc::as_ptr(&hm) as usize,
             view: self.view.clone(),
             cloud_gen: self.cloud_gen,
-            base_pic: bp.as_ref().map(|b| Arc::as_ptr(&b.img) as usize).unwrap_or(0),
+            base_pic: base_pic.as_ref().map(|b| Arc::as_ptr(&b.img) as usize).unwrap_or(0),
             base_repeats: if self.base_look.keep_shape { self.base_look.size.to_bits() ^ 0x8000_0000 } else { self.base_look.repeats.to_bits() },
         };
-        if self.scene_key.as_ref() == Some(&key) {
-            return;
+        Some(SceneJob { nr: self.scene_nr + 1, key, hm, tex, view: self.view.clone(), clouds: self.cloud_layers.clone(), base_pic })
+    }
+
+    fn take_scene(&mut self, r: SceneResult) {
+        self.scene_fine = Some(r.fine);
+        self.scene_coarse = Some(r.light);
+        self.scene_made_of = Some(r.made_of);
+        self.coarse_key = Some(r.key.clone());
+        self.scene_key = Some(r.key);
+        self.scene_gen += 1;
+    }
+
+    /// Take over a scene that was finished in the background.
+    fn pick_up_scene(&mut self) {
+        if let Some(r) = self.scene_worker.try_recv() {
+            // (one overtaken by `ensure_scene` is dropped, and so is one while an object is
+            // dragged: it would jump back)
+            if r.nr == self.scene_nr || (self.scene_asked.is_some() && self.obj_drag.is_none()) {
+                if r.nr == self.scene_nr {
+                    self.scene_asked = None;
+                }
+                self.take_scene(r);
+            }
         }
-        // while an object is dragged only the quick scene is rebuilt (the view shows it while
+    }
+
+    /// Have the 3D scene built in the background when something changed; the view keeps showing
+    /// the last one meanwhile. True when it is up to date.
+    fn want_scene(&mut self) -> bool {
+        self.pick_up_scene();
+        let Some(job) = self.scene_job() else { return false };
+        if self.scene_key.as_ref() == Some(&job.key) && self.scene_asked.is_none() {
+            return true;
+        }
+        // while an object is dragged only the light scene is rebuilt (the view shows it while
         // dragging); the full scene follows when the object is let go
         if self.obj_drag.is_some() {
-            if self.coarse_key.as_ref() != Some(&key) {
-                self.scene_coarse = Some(render3d::build_scene(&hm, tex, &self.view, &self.cloud_layers, bp.as_ref(), None, 180));
-                self.coarse_key = Some(key);
+            if self.coarse_key.as_ref() != Some(&job.key) {
+                let light = crate::threads::blocking(|| render3d::build_light_scene(&job.hm, job.tex, &job.view, &job.clouds, job.base_pic.as_ref()));
+                self.scene_coarse = Some(light);
+                self.coarse_key = Some(job.key);
                 self.scene_gen += 1;
             }
-            return;
+            return false;
         }
         // paused: keep showing the scene as it was until Run (turning the view still works)
         if self.live_paused && !self.update_once && self.scene_key.is_some() {
+            return true;
+        }
+        if self.scene_asked.as_ref() != Some(&job.key) {
+            self.scene_nr = job.nr;
+            self.scene_asked = Some(job.key.clone());
+            self.scene_worker.submit(job);
+        }
+        false
+    }
+
+    /// Bring the 3D scene up to date now, for saving it.
+    fn ensure_scene(&mut self) {
+        if self.want_scene() || self.obj_drag.is_some() {
             return;
         }
-        let clouds = &self.cloud_layers;
-        let view = &self.view;
-        let (fine, coarse) = crate::threads::blocking(|| {
-            (render3d::build_scene(&hm, tex.clone(), view, clouds, bp.as_ref(), None, 700), render3d::build_scene(&hm, tex, view, clouds, bp.as_ref(), None, 180))
-        });
-        self.scene_fine = Some(fine);
-        self.scene_coarse = Some(coarse);
-        self.coarse_key = Some(key.clone());
-        self.scene_key = Some(key);
-        self.scene_gen += 1;
+        let Some(job) = self.scene_job() else { return };
+        self.scene_nr = job.nr;
+        self.scene_asked = None;
+        let r = crate::threads::blocking(|| make_scene(job));
+        self.take_scene(r);
     }
 
     // ------------------------------------------------------------- UI pieces
@@ -2332,19 +2516,13 @@ impl JApp {
 
     fn snapshot_dialog(&mut self) {
         if let Some(p) = crate::dialog::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("sodcomplex_snapshot.png").save_file() {
-            match self.snapshot(&p, None, None, None) {
-                Ok(()) => {
-                    self.output.push((format!("Saved snapshot {}", p.display()), false));
-                    self.credit_note(&p, false);
-                    self.show_saved(&p);
-                }
-                Err(e) => self.output.push((format!("Snapshot failed: {e}"), true)),
-            }
+            self.ensure_scene();
+            self.start_snapshot(p, None, None, None);
         }
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
-        let (lo, hi) = self.hm.min_max();
+        let (lo, hi) = crate::grid::range_of(&self.hm);
         let span = (hi - lo).max(1.0);
         self.autosave_row(ui);
         ui.separator();
@@ -2440,7 +2618,7 @@ impl JApp {
             ui.small(format!("zscale = {:.3}", self.map.zscale)).on_hover_text("The zscale the code uses: metres per cell ÷ exaggeration");
             let r = ui.add(egui::Slider::new(&mut self.resolution, 0.1..=1.0).text("Detail")).on_hover_text(tip("Detail"));
             if r.changed() && !r.dragged() || r.drag_stopped() {
-                self.rederive();
+                self.rederive_soon(true);
             }
             if ui.checkbox(&mut self.flip, "Flip north / south").on_hover_text(tip("Flip north / south")).changed() {
                 self.rederive();
@@ -3263,8 +3441,8 @@ impl JApp {
             "1:1" => w,
             "a4p" => by(std::f32::consts::SQRT_2),
             "a4l" => by(1.0 / std::f32::consts::SQRT_2),
-            _ => match self.view_key {
-                Some((_, s, ..)) if s[0] > 10 => by(s[1] as f32 / s[0] as f32),
+            _ => match self.live.pixels() {
+                Some(s) if s[0] > 10 => by(s[1] as f32 / s[0] as f32),
                 _ => by(0.75),
             },
         };
@@ -3537,7 +3715,10 @@ impl JApp {
                          click or scroll can't spoil a framing you like. Code (render_camera) can still move it. Untick to move the view again",
                     );
                     ui.separator();
-                    if self.map_worker.busy() || self.cloud_worker.busy() {
+                    if self.ground_asked.is_some() {
+                        ui.spinner();
+                        ui.label("Shaping the land…");
+                    } else if self.map_worker.busy() || self.cloud_worker.busy() {
                         ui.spinner();
                         let mut s = self.map_worker.stage_text();
                         if s.is_empty() {
@@ -3554,7 +3735,7 @@ impl JApp {
                             Tab::Fetch => "Click to place the square · Drag to move · Scroll to zoom",
                             Tab::AutoScene => "Fill in the form · Make the info packet · Paste the LLM's answer",
                         };
-                        ui.small(hint).on_hover_text(format!("Map {} ms · 3D frame {} ms", self.map_ms, self.render_ms));
+                        ui.small(hint).on_hover_text(format!("Map {} ms · 3D view {:.0} ms while moving, {:.0} ms at rest", self.map_ms, self.live.moving_ms, self.live.still_ms));
                     }
                     // an export running in the background (renders, films)
                     let st = crate::threads::PLock::plock(&*self.export_status).clone();
@@ -3591,7 +3772,7 @@ impl JApp {
         };
         let id = Arc::as_ptr(&img) as usize;
         if self.map_tex.as_ref().map(|(k, _)| *k) != Some(id) {
-            let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.to_srgba8());
+            let ci = crate::threads::blocking(|| egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.to_srgba8()));
             let t = ui.ctx().load_texture("map", ci, egui::TextureOptions::LINEAR);
             self.map_tex = Some((id, t));
         }
@@ -3703,7 +3884,8 @@ impl JApp {
     }
 
     fn view3d(&mut self, ui: &mut egui::Ui) {
-        self.ensure_scene();
+        self.live_on = true;
+        self.want_scene();
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
         // 3D objects: a click places the chosen kind, a drag moves the object under the mouse
@@ -3756,28 +3938,13 @@ impl JApp {
             return;
         }
         let interacting = self.dragging || ui.input(|i| i.smooth_scroll_delta.y != 0.0);
-        let key = (self.cam, [w, h], interacting, self.scene_gen, self.smooth);
-        if self.view_key.as_ref() != Some(&key) {
-            let scene = if interacting { self.scene_coarse.as_ref() } else { self.scene_fine.as_ref() };
-            if let Some(scene) = scene {
-                let t = Instant::now();
-                let (rw, rh, ss) = if interacting { (w / 2, h / 2, 1) } else { (w, h, self.smooth.clamp(1, 4)) };
-                let cam = self.cam;
-                let img = crate::threads::blocking(|| render3d::render(scene, &cam, rw.max(8), rh.max(8), ss));
-                self.render_ms = t.elapsed().as_millis();
-                let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &render3d::to_srgb_bytes(&img));
-                match &mut self.view_tex {
-                    Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-                    None => self.view_tex = Some(ui.ctx().load_texture("view3d", ci, egui::TextureOptions::LINEAR)),
-                }
-                self.view_key = Some(key);
-                if interacting {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
-                }
-            }
+        if let (Some(full), Some(light)) = (&self.scene_fine, &self.scene_coarse) {
+            // (after dragging an object only the light scene is up to date at first)
+            let full = (self.scene_key == self.coarse_key).then_some(full);
+            self.live.update(ui.ctx(), self.cam, [w, h], self.smooth.clamp(1, 4), self.scene_gen, interacting, full, light, None);
         }
         let painter = ui.painter_at(rect);
-        if let Some(t) = &self.view_tex {
+        if let Some(t) = &self.live.tex {
             painter.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         } else {
             painter.rect_filled(rect, 0.0, Color32::from_gray(30));
@@ -3926,7 +4093,10 @@ impl JApp {
             && self.fetch.running.is_none()
             && self.fetch_test.is_none()
             && wiz_done
-            && (self.view_tex.is_some() || self.wiz.mode != wizard::Mode::Full)
+            && self.scene_asked.is_none()
+            && self.ground_asked.is_none()
+            && (!self.live_on || self.live.done())
+            && (self.live.tex.is_some() || self.wiz.mode != wizard::Mode::Full)
             && self.map_img.is_some();
         if !idle {
             shot.idle_frames = 0;
@@ -3942,7 +4112,9 @@ impl JApp {
 
 impl eframe::App for JApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _slow = crate::liveview::Watch::new();
         self.pump(ctx);
+        self.live_on = false;
         if self.point_test.is_some() && !self.script_worker.busy() && self.pending.is_empty() && self.map_img.is_some() {
             if let Some(p) = self.point_test.take() {
                 self.point_test(p);
@@ -4000,9 +4172,7 @@ impl eframe::App for JApp {
         self.drop_hint(ctx);
         self.wiz_tick();
         if self.wiz.mode != wizard::Mode::Full {
-            if !self.paint_stroke && crate::layers::displacing(&self.map.colour_layers) != self.disp_key {
-                self.apply_displacement();
-            }
+            self.raise_layers();
             self.autosave_tick();
             self.unsaved_tick();
             if self.wizard_on() {
@@ -4030,10 +4200,7 @@ impl eframe::App for JApp {
             });
         });
         // a raising colour layer changed (from the panel or code): rebuild the terrain
-        // (while a paint stroke is going on, the terrain waits until the mouse is let go)
-        if !self.paint_stroke && crate::layers::displacing(&self.map.colour_layers) != self.disp_key {
-            self.apply_displacement();
-        }
+        self.raise_layers();
         self.autosave_tick();
         self.unsaved_tick();
         let trace = std::env::var("JT_TRACE").is_ok();
@@ -4044,7 +4211,7 @@ impl eframe::App for JApp {
         egui::CentralPanel::default().show(ctx, |ui| self.central(ui));
         // a Run while paused lasts until the map, clouds and scene have caught up
         if self.update_once {
-            let idle = !self.map_worker.busy() && !self.cloud_worker.busy() && !self.script_worker.busy() && self.pending.is_empty();
+            let idle = !self.map_worker.busy() && !self.cloud_worker.busy() && !self.script_worker.busy() && self.scene_asked.is_none() && self.ground_asked.is_none() && self.pending.is_empty();
             let current = self.submitted_map.as_ref() == Some(&(self.hm_id, self.map.clone()));
             self.update_settle = if idle && current { self.update_settle + 1 } else { 0 };
             if self.update_settle >= 4 {
@@ -4221,7 +4388,7 @@ impl JApp {
                 .on_hover_text("Map pixels per elevation cell for lines, points and labels: higher = crisper lines and text, but a bigger, slower map");
             ui.small("Layers lower in the list are drawn on top.");
             let n = self.map.vectors.len();
-            let (hlo, hhi) = self.hm.min_max();
+            let (hlo, hhi) = crate::grid::range_of(&self.hm);
             let span = (hhi - hlo).abs().max(1.0);
             let mut action: Option<(usize, i32)> = None;
             #[allow(unused_mut)]
@@ -5474,7 +5641,7 @@ impl JApp {
                 self.map.ambient_strength = d.ambient_strength;
             }
             "Water" => {
-                let (lo, hi) = self.hm.min_max();
+                let (lo, hi) = crate::grid::range_of(&self.hm);
                 self.map.water_level = if (lo..=hi).contains(&0.0) { 0.0 } else { lo };
                 self.map.water2d = d.water2d;
                 self.map.water_by_level = d.water_by_level;

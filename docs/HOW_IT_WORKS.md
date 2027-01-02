@@ -106,7 +106,7 @@ cell_size = base_cell / (resolution × refine)      metres per cell now
 zscale    = cell_size / |exaggeration|             rayshader's zscale: height units per cell
 ```
 
-So exaggeration 1 gives true proportions. `apply_displacement` raises the ground where
+So exaggeration 1 gives true proportions. `make_ground` raises the ground where
 colour layers ask for displacement (for example woodland standing above the ground). It
 produces `hm`, the grid everything is drawn from, and gives it a fresh `hm_id`. The map
 cache uses that id to know when the ground changed.
@@ -145,17 +145,30 @@ reuses the traced shadow and only blends it again. The cache empties when `hm_id
 replaces any job that hasn't started, so dragging a slider never queues dozens of stale
 maps; only the newest settings are computed. Results come back over a channel, and
 `try_recv` keeps only the latest. The worker reports its current stage ("Tracing sun
-shadows") for the status line. Three workers exist: **map** (pipeline::compute), **clouds**
-(the 3D cloud layer pictures) and **script** (the interpreter).
+shadows") for the status line. The workers are: **map** (pipeline::compute), **clouds**
+(the 3D cloud layer pictures), **script** (the interpreter), **ground** (`make_ground`: terrain
+details and the heights colour layers add, after a change in the panel), **scene**
+(`make_scene`) and the 3D view's own (`liveview.rs`). Only what an export or a data change needs
+at once is worked out on the window's own thread.
 
 ## 5. The 3D view
 
-`ensure_scene` builds two `render3d::Scene`s whenever the map picture, the grid, the
+`want_scene` has two `render3d::Scene`s built in the background (`ensure_scene` at once, for
+saving) whenever the map picture, the grid, the
 `View3D`, the cloud layers or the base picture change:
 
 - `scene_fine`, at up to 700 cells on the longer side, for the still view and saved pictures;
-- `scene_coarse`, at 180 cells, used while the person drags or scrolls so turning stays
-  smooth.
+- `scene_coarse`, the light scene (`build_light_scene`): 180 cells, and neighbouring sheets of
+  cloud and mist pressed together (at most 8 and 5 instead of dozens), for while the view moves.
+
+`liveview::LiveView` keeps the picture up to date, so that the view moves smoothly on a computer
+with few cores and no graphics card:
+
+- while the view moves it draws the light scene at 20 % to 100 % of the view's size, whichever
+  keeps a picture under about 34 ms on this computer (`next_size`). Lines and labels are scaled
+  with it, so they keep their size on screen;
+- once the view rests, the full scene is drawn on a worker thread, first without edge smoothing
+  if the last one took over 0.4 s. Moving again sets a flag that stops it (`render_unless`).
 
 `build_scene` turns the grid into triangles textured with the map picture. It adds the solid
 base (sides, bottom and edge lines), the soft ground shadow, the water box (surface, walls,

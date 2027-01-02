@@ -131,6 +131,27 @@ impl Grid {
     }
 }
 
+/// `min_max` of a shared grid, remembered while the grid lives: the panels ask for it many times
+/// for every frame, and a big grid takes several milliseconds to look through.
+pub fn range_of(g: &std::sync::Arc<Grid>) -> (f32, f32) {
+    use std::sync::{Arc, Weak};
+    type Seen = Vec<(Weak<Grid>, (f32, f32))>;
+    thread_local!(static SEEN: std::cell::RefCell<Seen> = const { std::cell::RefCell::new(Vec::new()) });
+    SEEN.with_borrow_mut(|seen| {
+        if let Some(s) = seen.iter().find(|s| std::ptr::eq(s.0.as_ptr(), Arc::as_ptr(g))) {
+            return s.1;
+        }
+        let r = g.min_max();
+        // (a grid that is gone keeps its address until its entry goes too, so none is mistaken)
+        seen.retain(|s| s.0.strong_count() > 0);
+        if seen.len() >= 6 {
+            seen.remove(0);
+        }
+        seen.push((Arc::downgrade(g), r));
+        r
+    })
+}
+
 /// RGBA image in linear light, values 0..1.
 #[derive(Clone, Debug)]
 pub struct Img {
@@ -172,6 +193,23 @@ impl Img {
         }
         o
     }
+    /// `sample_uv` for a mostly clear picture: None where it is at most `clear` opaque.
+    #[inline]
+    pub fn sample_seen(&self, u: f32, v: f32, clear: f32) -> Option<[f32; 4]> {
+        let x = (u * (self.w - 1) as f32).clamp(0.0, (self.w - 1) as f32);
+        let y = (v * (self.h - 1) as f32).clamp(0.0, (self.h - 1) as f32);
+        let (x0, y0) = (x as usize, y as usize);
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let (r0, r1) = (y0 * self.w, (y0 + 1).min(self.h - 1) * self.w);
+        let x1 = (x0 + 1).min(self.w - 1);
+        let (a, b, c, d) = (&self.data[r0 + x0], &self.data[r0 + x1], &self.data[r1 + x0], &self.data[r1 + x1]);
+        let (wa, wb, wc, wd) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+        let mut o = [0.0f32; 4];
+        for i in 0..4 {
+            o[i] = a[i] * wa + b[i] * wb + c[i] * wc + d[i] * wd;
+        }
+        (o[3] > clear).then_some(o)
+    }
     pub fn resized(&self, nw: usize, nh: usize) -> Img {
         let mut o = Img::new(nw, nh, [0.0; 4]);
         for y in 0..nh {
@@ -185,13 +223,16 @@ impl Img {
     }
     /// sRGB-encoded 8-bit RGBA bytes.
     pub fn to_srgba8(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.w * self.h * 4);
-        for p in &self.data {
-            out.push(to_u8(linear_to_srgb(p[0])));
-            out.push(to_u8(linear_to_srgb(p[1])));
-            out.push(to_u8(linear_to_srgb(p[2])));
-            out.push(to_u8(p[3]));
-        }
+        use rayon::prelude::*;
+        let mut out = vec![0u8; self.w * self.h * 4];
+        out.par_chunks_mut(1 << 14).zip(self.data.par_chunks(1 << 12)).for_each(|(o, i)| {
+            for (o, p) in o.chunks_exact_mut(4).zip(i) {
+                for k in 0..3 {
+                    o[k] = to_u8(linear_to_srgb(p[k]));
+                }
+                o[3] = to_u8(p[3]);
+            }
+        });
         out
     }
     pub fn clamp(&mut self) {
