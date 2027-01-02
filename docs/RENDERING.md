@@ -217,7 +217,9 @@ The parts of the scene:
   thin layers don't flicker. Borders are blended over at least one dot of the picture
   (`dot`), so they never show as steps, and each wall is split into six from top to bottom so the
   layers run straight across its triangles. While a slider is dragged the picture is painted at a
-  quarter of the size (`quick`). A picture on the sides takes the place of the rock layers.
+  quarter of the size (`quick`). "Sharpen rock" (`sharpen`) runs the satellite pictures' unsharp
+  mask (`raster::unsharp`) over each of the half-height copies on its own, so it looks the same
+  near and far; the plain picture is kept, so moving that slider doesn't paint it again. A picture on the sides takes the place of the rock layers.
 - **Ground shadow**: a blurred mask of the model's footprint, coloured from the background
   darkened in CIE L\* by `shadow_darkness`, on a quad below the base.
 - **Water**: a see-through box at the water level with a surface, walls where the terrain

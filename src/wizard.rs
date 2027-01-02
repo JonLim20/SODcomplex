@@ -621,9 +621,9 @@ impl Snap {
                 match i.checked_sub(BASES.len()) {
                     // rock layers, in front of a base in the colour of the deep rock
                     Some(rock) => {
-                        // (a transparency and a natural detail set with the sliders stay)
+                        // (a transparency, a sharpness and a natural detail set with the sliders stay)
                         let detail = strata.on.then(|| (0..crate::strata::PRESETS.len()).find(|&i| strata.spot == Strata::preset(i, 1).spot).and_then(|i| strata.detail(i))).flatten();
-                        *strata = Strata { fade: strata.fade, ..Strata::preset(rock, strata.seed) };
+                        *strata = strata.restyled(rock);
                         if let Some(d) = detail {
                             strata.set_detail(rock, d);
                         }
@@ -2138,6 +2138,15 @@ impl JApp {
                             s.view.strata.fade = c / 100.0;
                         }
                     });
+                    let tip = "Makes the rock layers, streaks and stones crisper. Left is as painted, 100% is clear, 200% is strong, and 400% is harsh, with bright and dark edges. Your amount stays when you press another kind of rock";
+                    ui.horizontal(|ui| {
+                        ui.label("Rock sharpness").on_hover_text(tip);
+                        ui.spacing_mut().slider_width = 160.0;
+                        let mut c = s.view.strata.sharpen * 100.0;
+                        if ui.add(egui::Slider::new(&mut c, 0.0..=crate::raster::SHARPEN_MAX * 100.0).step_by(1.0).fixed_decimals(0).suffix("%")).on_hover_text(tip).changed() {
+                            s.view.strata.sharpen = c / 100.0;
+                        }
+                    });
                     // (for the wizard's own rocks: the numbers behind it differ from rock to rock)
                     let rock = s.selected(Group::Base, &land).filter(|&i| i != KEPT).and_then(|i| i.checked_sub(BASES.len()));
                     if let Some((rock, d)) = rock.and_then(|r| s.view.strata.detail(r).map(|d| (r, d))) {
@@ -2650,6 +2659,13 @@ impl JApp {
                 self.wiz_push(before);
                 self.put(s);
             }
+            "rocksharp" => {
+                let mut s = self.snap();
+                let before = s.clone();
+                s.view.strata.sharpen = num(0) as f32 / 100.0;
+                self.wiz_push(before);
+                self.put(s);
+            }
             "sun" => (self.map.sun_angle, self.map.sun_altitude) = (num(0) as f32, num(1) as f32),
             "shade" => {
                 let land = self.land();
@@ -2792,10 +2808,12 @@ mod tests {
         let land = Land::of(&s.original, 30.0);
         s.choose(Group::Base, 4, &land);
         s.view.strata.set_detail(0, 0.8);
+        s.view.strata.sharpen = 1.5;
         assert_eq!(s.selected(Group::Base, &land), Some(4));
         s.choose(Group::Base, 6, &land);
         assert!((s.view.strata.detail(2).unwrap() - 0.8).abs() < 1e-3);
         assert_eq!(s.selected(Group::Base, &land), Some(6));
+        assert_eq!(s.view.strata.sharpen, 1.5);
         // stones without grain: nobody's preset
         (s.view.strata.grain, s.view.strata.inclusions) = (0.1, 0.9);
         assert_eq!(s.selected(Group::Base, &land), None);
