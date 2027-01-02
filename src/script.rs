@@ -701,6 +701,11 @@ fn strata_args(a: &Bound) -> Result<crate::strata::Strata, String> {
     s.top_band = a.f("strata_top", s.top_band)?.clamp(0.0, 0.5);
     s.deep = a.f("strata_deep", s.deep)?.clamp(0.0, 1.0);
     s.contrast = a.f("strata_contrast", s.contrast)?.clamp(0.0, 1.0);
+    s.soft = a.f("strata_smooth", s.soft)?.clamp(0.0, 1.0);
+    s.grain = a.f("strata_grain", s.grain)?.clamp(0.0, 1.0);
+    s.veins = a.f("strata_veins", s.veins)?.clamp(0.0, 1.0);
+    s.inclusions = a.f("strata_inclusions", s.inclusions)?.clamp(0.0, 1.0);
+    s.spot = a.text("strata_inclusion_color", &s.spot)?;
     s.fade = a.f("strata_transparency", s.fade)?.clamp(0.0, 1.0);
     s.seed = a.num("strata_seed", s.seed as f64)?.max(0.0) as u32;
     Ok(s)
@@ -902,7 +907,7 @@ fn formals(name: &str) -> Option<&'static [&'static str]> {
             "phi", "fov", "zoom", "background", "windowsize", "precomputed_normals", "triangulate", "max_error", "max_tri", "verbose", "plot_new",
             "close_previous", "clear_previous", "shoreline_cloud_visibility", "edgeline_cloud_visibility", "waterline_width",
             "water_shader", "water_deep_color", "water_depth_scale", "water_foam", "water_waves", "water_wave_size", "water_glint", "water_sky", "water_wind", "water_caustics", "water_deep", "water_cloud_reflections", "pan",
-            "strata", "strata_colors", "strata_layers", "strata_follow", "strata_folds", "strata_rough", "strata_tilt", "strata_tilt_direction", "strata_top", "strata_deep", "strata_contrast", "strata_transparency", "strata_seed",
+            "strata", "strata_colors", "strata_layers", "strata_follow", "strata_folds", "strata_rough", "strata_tilt", "strata_tilt_direction", "strata_top", "strata_deep", "strata_contrast", "strata_transparency", "strata_seed", "strata_smooth", "strata_grain", "strata_veins", "strata_inclusions", "strata_inclusion_color",
         ],
         "render_camera" => &["theta", "phi", "zoom", "fov", "shift_vertical", "pan"],
         "render_water" => &["heightmap", "waterdepth", "watercolor", "zscale", "wateralpha", "waterlinecolor", "waterlinealpha", "linewidth", "remove_water", "waterline_width",

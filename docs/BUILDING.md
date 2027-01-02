@@ -70,6 +70,7 @@ Environment variables used by the automatic checks:
 | `JT_OPEN=mist` | With `--screenshot`: open the Mist and haze section |
 | `JT_OPEN=scene` | With `--screenshot`: open Change 3D scene and camera at the base's settings |
 | `JT_OPEN=objects` | With `--screenshot`: open the 3D objects section, with the first object chosen |
+| `JT_ABOUT=1` | Open the About window at start-up |
 | `JT_PREVIEW=1` | Open the Export preview window at start-up |
 | `JT_TRACE=1` | Print start-up progress to the console, how long each picture of the 3D view took, and when the window's own work took over 15 ms |
 

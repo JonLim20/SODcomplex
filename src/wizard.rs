@@ -621,8 +621,12 @@ impl Snap {
                 match i.checked_sub(BASES.len()) {
                     // rock layers, in front of a base in the colour of the deep rock
                     Some(rock) => {
-                        // (a transparency set with the slider stays)
+                        // (a transparency and a natural detail set with the sliders stay)
+                        let detail = strata.on.then(|| (0..crate::strata::PRESETS.len()).find(|&i| strata.spot == Strata::preset(i, 1).spot).and_then(|i| strata.detail(i))).flatten();
                         *strata = Strata { fade: strata.fade, ..Strata::preset(rock, strata.seed) };
+                        if let Some(d) = detail {
+                            strata.set_detail(rock, d);
+                        }
                         self.view.solidcolor = strata.colors[3].clone();
                         self.view.solidlinecolor = Some(edge_for(&strata.colors[2]));
                     }
@@ -737,7 +741,15 @@ impl Snap {
             }
             if g == Group::Base {
                 // (any pattern of the layers, and any transparency: that is the slider's)
-                (t.view.strata.seed, t.view.strata.fade) = (self.view.strata.seed, self.view.strata.fade);
+                let own = &self.view.strata;
+                let s = &mut t.view.strata;
+                (s.seed, s.fade) = (own.seed, own.fade);
+                if let Some(rock) = i.checked_sub(BASES.len()) {
+                    s.set_detail(rock, 0.5);
+                    if own.detail(rock).is_some() {
+                        (s.grain, s.veins, s.inclusions) = (own.grain, own.veins, own.inclusions);
+                    }
+                }
             }
             if self.same(&t, g) {
                 return Some(i);
@@ -2126,6 +2138,19 @@ impl JApp {
                             s.view.strata.fade = c / 100.0;
                         }
                     });
+                    // (for the wizard's own rocks: the numbers behind it differ from rock to rock)
+                    let rock = s.selected(Group::Base, &land).filter(|&i| i != KEPT).and_then(|i| i.checked_sub(BASES.len()));
+                    if let Some((rock, d)) = rock.and_then(|r| s.view.strata.detail(r).map(|d| (r, d))) {
+                        let tip = "Streaks, mineral veins and stones in the rock. Left is clean, plain layers, the middle suits the rock you chose, right is rugged and full of stones. Your amount stays when you press another kind of rock";
+                        ui.horizontal(|ui| {
+                            ui.label("Natural detail").on_hover_text(tip);
+                            ui.spacing_mut().slider_width = 160.0;
+                            let mut c = (d * 100.0).round();
+                            if ui.add(egui::Slider::new(&mut c, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).on_hover_text(tip).changed() {
+                                s.view.strata.set_detail(rock, c / 100.0);
+                            }
+                        });
+                    }
                 }
                 self.group(ui, &mut s, &land, Group::Thick, "Base thickness", 3);
             }
@@ -2759,6 +2784,21 @@ mod tests {
         assert_eq!(s.selected(Group::Cloud, &land), Some(KEPT));
         s.map.clouds.seed = 43;
         assert_eq!(s.selected(Group::Cloud, &land), Some(1));
+    }
+
+    #[test]
+    fn natural_detail_stays_between_rocks_and_rock_set_by_hand_is_kept() {
+        let mut s = project();
+        let land = Land::of(&s.original, 30.0);
+        s.choose(Group::Base, 4, &land);
+        s.view.strata.set_detail(0, 0.8);
+        assert_eq!(s.selected(Group::Base, &land), Some(4));
+        s.choose(Group::Base, 6, &land);
+        assert!((s.view.strata.detail(2).unwrap() - 0.8).abs() < 1e-3);
+        assert_eq!(s.selected(Group::Base, &land), Some(6));
+        // stones without grain: nobody's preset
+        (s.view.strata.grain, s.view.strata.inclusions) = (0.1, 0.9);
+        assert_eq!(s.selected(Group::Base, &land), None);
     }
 
     #[test]

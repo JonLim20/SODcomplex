@@ -31,6 +31,7 @@ Main functions:
 | `set_data`, `rederive`, `rederive_soon`, `make_ground`, `apply_scale` | from loaded data to `hm` (§3), at once or in the background |
 | `open_file`, `open_new_data`, `open_many`, `reset_project` | loading data; new data resets the project |
 | `open_preset`, `preset_window`, `make_sample` | sample presets and built-in data |
+| `about_window` | the About button's window: name, affiliation and the GitHub link (`ABOUT_NAME`, `ABOUT_AFFILIATION`, `GITHUB_URL`) |
 | `run_code`, `apply_effects`, `apply_state_effect`, `process_pending` | running scripts and applying their effects |
 | `make_code`, `data_code`, `project_head`, `save_project_to`, `autosave_tick` | projects as scripts |
 | `pump`, `want_scene`, `ensure_scene`, `scene_hm`, `scene_tex` | background results, 3D scene building |

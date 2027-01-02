@@ -251,6 +251,8 @@ pub struct JApp {
     cloud_gen: u64,
 
     scene_key: Option<SceneKey>,
+    /// a mouse button is held down (a slider may be moving)
+    held: bool,
     scene_fine: Option<Arc<Scene>>,
     scene_coarse: Option<Scene>,
     scene_made_of: Option<(Arc<Grid>, Arc<Img>)>,
@@ -298,6 +300,8 @@ pub struct JApp {
     coarse_key: Option<SceneKey>,
     /// a sample preset waiting for the "this resets the project" answer
     preset_ask: Option<String>,
+    /// the About window is open
+    about_open: bool,
     /// JT_POINT_TEST: a point layer to make once the start-up project has run (checks only)
     point_test: Option<PathBuf>,
     /// the Get data view (web map, sampling square, downloads)
@@ -382,6 +386,11 @@ pub struct JApp {
     wiz: wizard::Wizard,
 }
 
+
+/// What the About window shows.
+const ABOUT_NAME: &str = "Dr. Jonathan S. Lim";
+const ABOUT_AFFILIATION: &str = "University of Cambridge";
+const GITHUB_URL: &str = "https://github.com/JonLim20/SODcomplex";
 
 /// The SODcomplex logo (the person's sodsymbol picture, cropped square, 256 px, transparent
 /// around it).
@@ -534,6 +543,7 @@ impl JApp {
             cloud_layers: Vec::new(),
             cloud_gen: 0,
             scene_key: None,
+            held: false,
             scene_fine: None,
             scene_coarse: None,
             scene_made_of: None,
@@ -565,6 +575,8 @@ impl JApp {
             obj_drag: None,
             coarse_key: None,
             preset_ask: None,
+            // (JT_ABOUT=1 opens it, for automatic checks)
+            about_open: std::env::var("JT_ABOUT").is_ok(),
             point_test: std::env::var("JT_POINT_TEST").ok().map(PathBuf::from),
             fetch: fetch_ui::FetchUi::default(),
             autoscene: autoscene::AutoScene::default(),
@@ -2102,6 +2114,7 @@ impl JApp {
 
     fn pump(&mut self, ctx: &egui::Context) {
         self.pick_up_ground();
+        self.held = ctx.input(|i| i.pointer.any_down());
         if let Some(r) = self.map_worker.try_recv() {
             if r.id == self.hm_id {
                 self.map_img = Some(r.img);
@@ -2201,7 +2214,7 @@ impl JApp {
     /// the last one meanwhile. True when it is up to date.
     fn want_scene(&mut self) -> bool {
         self.pick_up_scene();
-        let Some(job) = self.scene_job() else { return false };
+        let Some(mut job) = self.scene_job() else { return false };
         if self.scene_key.as_ref() == Some(&job.key) && self.scene_asked.is_none() {
             return true;
         }
@@ -2221,6 +2234,15 @@ impl JApp {
             return true;
         }
         if self.scene_asked.as_ref() != Some(&job.key) {
+            // while a slider is dragged the rock layers are painted at a quarter of the work; the
+            // full picture follows when the mouse button is let go
+            if self.held && job.view.strata.on && job.base_pic.is_none() && self.scene_key.is_some() {
+                job.key.view.strata.quick = true;
+                job.view.strata.quick = true;
+                if self.scene_asked.as_ref().or(self.scene_key.as_ref()) == Some(&job.key) {
+                    return false;
+                }
+            }
             self.scene_nr = job.nr;
             self.scene_asked = Some(job.key.clone());
             self.scene_worker.submit(job);
@@ -2392,6 +2414,9 @@ impl JApp {
                 }
                 ui.label("SODcomplex turns elevation data into shaded\n2D maps and 3D models with water, clouds\nand sunlight.");
             });
+            if ui.button("About").on_hover_text("Who made SODcomplex, and a link to its page on GitHub").clicked() {
+                self.about_open = true;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.wiz_button(ui);
             });
@@ -2438,6 +2463,42 @@ impl JApp {
     /// The panel / File menu asks for a sample preset: ask first, as it resets the project.
     fn ask_preset(&mut self, key: &str) {
         self.preset_ask = Some(key.to_string());
+    }
+
+    /// The About window: who made SODcomplex, and where it lives.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let (mut open, mut close) = (true, false);
+        egui::Window::new(RichText::new("About SODcomplex").strong())
+            .id(egui::Id::new("about_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    if let Some(t) = &self.logo {
+                        ui.add(egui::Image::new((t.id(), egui::vec2(96.0, 96.0)))).on_hover_text("SODcomplex: Spatial Optical Diorama");
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(ABOUT_NAME).strong().size(16.0)).on_hover_text("The maker of SODcomplex");
+                    ui.label(ABOUT_AFFILIATION).on_hover_text("Where Dr. Lim works");
+                    ui.add_space(8.0);
+                    ui.add(egui::Hyperlink::from_label_and_url(GITHUB_URL.trim_start_matches("https://"), GITHUB_URL).open_in_new_tab(true))
+                        .on_hover_text("Open SODcomplex's page on GitHub in your web browser: the source code, the guide and the Windows downloads");
+                    ui.add_space(8.0);
+                    if ui.button("Close").on_hover_text("Close this window (or press Esc)").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                    ui.add_space(4.0);
+                });
+            });
+        self.about_open = open && !close;
     }
 
     /// The warning before a sample preset loads.
@@ -4225,6 +4286,7 @@ impl eframe::App for JApp {
         self.export_preview(ctx);
         self.point_window(ctx);
         self.preset_window(ctx);
+        self.about_window(ctx);
         self.reset_dialog(ctx);
         if trace {
             eprintln!("central done");
@@ -4241,6 +4303,7 @@ fn tip(label: &str) -> &'static str {
         "Band under the ground" => "Colour of the thin band that runs just below the surface all round the base",
         "Pale layers" => "Colour of the palest rock layers. The others are mixed between this and the dark layers",
         "Dark layers" => "Colour of the darkest rock layers, the lines between layers and the thread of soil at the top",
+        "Stones and veins" => "Colour of the mineral veins and of about half the stones. The other stones take the colours of the layers and the deep rock",
         "Deep rock" => "Colour of the rough rock at the bottom of the base",
         "Detail" => "Working resolution of the elevation data: 1 = every cell, lower = faster but coarser",
         "Flip north / south" => "Mirror the map top-to-bottom, for data stored south-up",
@@ -5835,7 +5898,8 @@ fn strata_ui(ui: &mut egui::Ui, view: &mut View3D, picture: bool) {
         color_row(ui, "Pale layers", &mut s.colors[1]);
         color_row(ui, "Dark layers", &mut s.colors[2]);
         color_row(ui, "Deep rock", &mut s.colors[3]);
-        if ui.button("Colours from the base colour").on_hover_text("Make all four colours from the Base colour above: paler for the top, darker for the deep rock").clicked() {
+        color_row(ui, "Stones and veins", &mut s.spot);
+        if ui.button("Colours from the base colour").on_hover_text("Make the four rock colours from the Base colour above: paler for the top, darker for the deep rock").clicked() {
             s.colors = Strata::colors_from(&base);
         }
         let mut slide = |v: &mut f32, r: std::ops::RangeInclusive<f32>, name: &str, tip: &str| {
@@ -5849,6 +5913,10 @@ fn strata_ui(ui: &mut egui::Ui, view: &mut View3D, picture: bool) {
         slide(&mut s.tilt, 0.0..=45.0, "Lean °", "Tips all the layers to one side, in degrees. 0 = not leaning. On a wide, thin base a few degrees already cross the whole side");
         slide(&mut s.tilt_direction, 0.0..=360.0, "Lean towards °", "Compass direction the leaning layers go down towards: 0 = north, 90 = east, 180 = south, 270 = west. It only matters when Lean is above 0");
         slide(&mut s.rough, 0.0..=1.0, "Roughness", "Wavy edges, uneven thickness and grain in the rock. 0 = smooth, even layers; 1 = rugged");
+        slide(&mut s.soft, 0.0..=1.0, "Border smoothness", "How softly one layer passes into the next. 0 = crisp borders with small ripples, 0.5 = clean and smooth, 1 = the layers melt into each other");
+        slide(&mut s.grain, 0.0..=1.0, "Rock grain", "Short dark and pale streaks along the layers, and fine speckle, as in real rock. 0 = clean, flat layers, 1 = very weathered");
+        slide(&mut s.veins, 0.0..=1.0, "Mineral veins", "Thin broken threads of another mineral, along the layers and here and there across them. 0 = none, 1 = strong");
+        slide(&mut s.inclusions, 0.0..=1.0, "Stones in the rock", "Pebbles, stones and lenses caught in the rock (geologists call them inclusions), more of them towards the bottom. 0 = none, 1 = crowded");
         slide(&mut s.contrast, 0.0..=1.0, "Layer contrast", "How much the layers differ from each other. 0 = nearly one colour, 1 = strong stripes");
         slide(&mut s.top_band, 0.0..=0.3, "Band thickness", "Thickness of the soil and pale band just under the ground, as a share of the block's height. 0 = no band");
         slide(&mut s.deep, 0.0..=1.0, "Deep rock height", "How far up from the bottom the dark, rough rock reaches. 0 = none, 0.5 = half way up, 1 = all the way");
