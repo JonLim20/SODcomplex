@@ -96,6 +96,10 @@ written.
   <img src="docs/images/diorama.jpg" width="800" alt="A 3D diorama of a mountain range with mist in its valleys and rock layers along its base" />
 </p>
 
+<p align="center">
+  <img src="docs/images/diorama-valleys.jpg" width="800" alt="A 3D diorama of steep ridges and forested valleys with drifting mist and brown rock layers along its base" />
+</p>
+
 ## Use it
 
 | | |
