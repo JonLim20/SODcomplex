@@ -17,6 +17,7 @@ mod pipeline;
 mod raster;
 mod hq;
 mod layers;
+mod liveview;
 mod memo;
 mod mist;
 mod mp4;

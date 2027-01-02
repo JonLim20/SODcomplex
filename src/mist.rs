@@ -273,9 +273,14 @@ fn make(hm: &Grid, m: &Mist, water: Option<f32>, (tw, th): (usize, usize), (nx, 
 
 /// How far into the haze each thing lies, for one view: 0 up to `from`, then rising to the
 /// full amount at `to` (distances from the camera along its line of sight).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct HazeView {
     pub color: [f32; 3],
+    /// the colour in display values (filled in by the renderer)
+    pub shown: [f32; 3],
+    /// `at` for evenly spaced distances from `from` to `to` (working it out for every pixel of
+    /// every sheet is slow)
+    table: Vec<f32>,
     amount: f32,
     from: f32,
     to: f32,
@@ -291,7 +296,16 @@ impl HazeView {
         }
         let deep = (far - near).max(across * 0.8).max(1e-6);
         let from = near + deep * h.start.clamp(0.0, 0.95);
-        Some(HazeView { color, amount: h.amount.min(1.0), from, to: near + deep })
+        let mut v = HazeView { color, shown: color, table: Vec::new(), amount: h.amount.min(1.0), from, to: near + deep };
+        v.table = (0..=256).map(|i| v.at(from + (v.to - from) * i as f32 / 256.0)).collect();
+        Some(v)
+    }
+    /// `at`, looked up.
+    #[inline]
+    pub fn share(&self, dist: f32) -> f32 {
+        let x = ((dist - self.from) / (self.to - self.from)).clamp(0.0, 1.0) * 256.0;
+        let i = (x as usize).min(255);
+        self.table[i] + (self.table[i + 1] - self.table[i]) * (x - i as f32)
     }
     /// The share of haze colour at a distance.
     #[inline]
@@ -304,7 +318,7 @@ impl HazeView {
     /// mixed as light, dark forest would turn pale long before anything else.)
     #[inline]
     pub fn over(&self, c: [f32; 3], dist: f32, enc: impl Fn(f32) -> f32, dec: impl Fn(f32) -> f32) -> [f32; 3] {
-        let k = self.at(dist);
+        let k = self.share(dist);
         if k <= 0.0 {
             return c;
         }

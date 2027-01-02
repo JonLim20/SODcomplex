@@ -199,7 +199,7 @@ impl JApp {
         if !self.preview_open {
             return;
         }
-        self.ensure_scene();
+        self.want_scene();
         let mut open = true;
         let (w, h) = self.snapshot_size();
         egui::Window::new(RichText::new(format!("Export preview: {w} × {h} px")).strong())
@@ -274,11 +274,11 @@ impl JApp {
                     self.cam.zoom = (self.cam.zoom * (-scroll * 0.002).exp()).clamp(0.05, 4.0);
                 }
                 let interacting = resp.dragged() || scroll != 0.0;
-                // render at the shown size (at most 1000 px across), quicker while moving
+                // render at the shown size (at most 1000 px across)
                 let ppp = ctx.pixels_per_point();
                 let mut pw = (fit.width() * ppp) as usize;
                 let mut ph = (fit.height() * ppp) as usize;
-                let cap = if interacting { 500 } else { 1000 };
+                let cap = 1000;
                 if pw.max(ph) > cap {
                     let k = cap as f32 / pw.max(ph) as f32;
                     pw = ((pw as f32 * k) as usize).max(16);
@@ -287,32 +287,26 @@ impl JApp {
                 if pw >= 16 && ph >= 16 {
                     // the tilt-shift look belongs to the high-quality render only
                     let tilt = (self.export_dialog == Some(ExportKind::HighQuality) && self.tilt_shift.enabled).then(|| self.tilt_shift.clone());
-                    let key = (self.cam, [pw, ph], interacting, self.scene_gen, self.extras.clone(), self.dof.clone(), tilt.clone());
-                    if self.preview_key.as_ref() != Some(&key) {
-                        let scene = if interacting { self.scene_coarse.as_ref() } else { self.scene_fine.as_ref() };
-                        if let Some(scene) = scene {
-                            let (mut img, depth) = crate::render3d::render_with_depth(scene, &self.cam, pw, ph, if interacting { 1 } else { 2 });
-                            if !interacting && self.dof.enabled {
-                                img = crate::hq::apply_dof(&img, &depth, &self.dof);
-                            }
-                            if let Some(t) = tilt.as_ref().filter(|_| !interacting) {
-                                img = crate::hq::apply_tilt_shift(&img, t);
-                            }
-                            // titles and vignettes scale with the picture, so they show as saved
-                            crate::hq::apply_extras(&mut img, &self.extras);
-                            let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &crate::render3d::to_srgb_bytes(&img));
-                            match &mut self.preview_tex {
-                                Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-                                None => self.preview_tex = Some(ctx.load_texture("export_preview", ci, egui::TextureOptions::LINEAR)),
-                            }
-                            self.preview_key = Some(key);
-                            if interacting {
-                                ctx.request_repaint_after(std::time::Duration::from_millis(120));
-                            }
+                    let key = (self.scene_gen, self.extras.clone(), self.dof.clone(), tilt.clone());
+                    let (extras, dof) = (self.extras.clone(), self.dof.clone());
+                    let finish: crate::liveview::Finish = std::sync::Arc::new(move |mut img, depth, still| {
+                        if still && dof.enabled {
+                            img = crate::hq::apply_dof(&img, depth, &dof);
                         }
+                        if let Some(t) = tilt.as_ref().filter(|_| still) {
+                            img = crate::hq::apply_tilt_shift(&img, t);
+                        }
+                        // titles and vignettes scale with the picture, so they show as saved
+                        crate::hq::apply_extras(&mut img, &extras);
+                        img
+                    });
+                    if let (Some(full), Some(light)) = (&self.scene_fine, &self.scene_coarse) {
+                        let full = (self.scene_key == self.coarse_key).then_some(full);
+                        let preview = self.preview.get_or_insert_with(|| crate::liveview::LiveView::new("export_preview", ctx.clone()));
+                        preview.update(ctx, self.cam, [pw, ph], 2, key, interacting, full, light, Some(finish));
                     }
                 }
-                match &self.preview_tex {
+                match self.preview.as_ref().and_then(|p| p.tex.as_ref()) {
                     Some(t) => {
                         painter.image(t.id(), fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                     }
@@ -703,7 +697,7 @@ impl JApp {
 
     /// Make an export once its options are set: ask where, then save.
     pub(super) fn run_export(&mut self, kind: ExportKind) {
-        if self.export_rx.is_some() && matches!(kind, ExportKind::HighQuality | ExportKind::Turntable) {
+        if self.export_rx.is_some() && matches!(kind, ExportKind::Snapshot | ExportKind::HighQuality | ExportKind::Turntable) {
             self.output.push(("Please wait for the current export to finish.".into(), true));
             return;
         }

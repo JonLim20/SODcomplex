@@ -2472,7 +2472,7 @@ impl JApp {
         // in the browser: where it will be saved
         #[cfg(target_arch = "wasm32")]
         crate::web::save_folder_ui(ui);
-        let busy = self.export_rx.is_some() || self.map_worker.busy() || self.cloud_worker.busy();
+        let busy = self.export_rx.is_some() || self.ground_asked.is_some() || self.map_worker.busy() || self.cloud_worker.busy();
         let tip = if self.export_rx.is_some() { "One is being made now. Please wait for it to finish" } else if busy { "The diorama is still being drawn. This is ready in a moment" } else { "Choose where to save it, then make it. The credits for the map data are saved beside it" };
         if big_button(ui, words, tip, !busy) {
             self.wiz.note = (String::new(), false);
@@ -2573,7 +2573,7 @@ impl JApp {
     /// Downloads, drawing and exports in progress, at the bottom of the view.
     fn wiz_status(&mut self, ctx: &egui::Context) {
         let export = crate::threads::PLock::plock(&*self.export_status).clone();
-        let drawing = self.map_worker.busy() || self.cloud_worker.busy() || self.script_worker.busy() || self.wiz.opening;
+        let drawing = self.map_worker.busy() || self.cloud_worker.busy() || self.script_worker.busy() || self.ground_asked.is_some() || self.wiz.opening;
         let words = match &self.wiz.making {
             Some(Making::Heights { .. }) => "Fetching the heights…",
             Some(Making::Photo { .. }) => "Fetching the satellite colours. You can carry on meanwhile…",
@@ -2609,7 +2609,7 @@ impl JApp {
     /// JT_WIZARD="wizard;example redlake;tab 1;Colour 3;sun 120 20;full;wizard;undo": steps to take
     /// one at a time, each once the last has settled (with --screenshot, for checks).
     fn wiz_script(&mut self, settled: bool) {
-        let quiet = settled && !self.wiz.opening && self.wiz.making.is_none() && !self.map_worker.busy() && !self.cloud_worker.busy() && !self.wiz.worker.busy() && self.map_img.is_some();
+        let quiet = settled && !self.wiz.opening && self.wiz.making.is_none() && !self.map_worker.busy() && !self.cloud_worker.busy() && self.ground_asked.is_none() && !self.wiz.worker.busy() && self.map_img.is_some();
         if !quiet {
             return;
         }

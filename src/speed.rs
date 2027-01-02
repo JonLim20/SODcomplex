@@ -74,6 +74,22 @@ fn of_img(i: &Img) -> Vec<f32> {
     i.data.iter().flatten().copied().collect()
 }
 
+/// The Red Lake sample with every effect of the 3D view switched on.
+pub fn busy_scene() -> (Arc<Grid>, Arc<Img>, View3D, Vec<render3d::CloudLayer>, Camera) {
+    let (g, _) = crate::terrain::sample("redlake", 400, 1);
+    let (lo, hi) = g.min_max();
+    let zs = (hi - lo) / (g.w.max(g.h) as f32 * 0.2);
+    let tex = Arc::new(shade::height_shade(&g, &shade::height_palette("default"), None));
+    let mut view = View3D { zscale: zs, water: true, waterdepth: lo + (hi - lo) * 0.3, water_shader: true, water_sky: 0.8, water_cloud_refl: true, water_waves: 0.5, water_wind: 0.5, ..View3D::default() };
+    view.mist.on = true;
+    view.haze.on = true;
+    view.strata.on = true;
+    let p = clouds::CloudParams { start_altitude: hi * 1.1, end_altitude: hi * 1.4, ..Default::default() };
+    let field = clouds::cloud_field(g.w, g.h, &p, 320);
+    let sheets = clouds::fill_between(field.layer_images(&p, zs, Some(&g))).into_iter().map(|(altitude, img)| render3d::CloudLayer { altitude, img: Arc::new(img) }).collect();
+    (Arc::new(g), tex, view, sheets, Camera::default())
+}
+
 #[test]
 #[ignore]
 fn speed() {
@@ -144,6 +160,18 @@ fn speed() {
         if wanted("high quality picture") {
             r.step("high quality picture", || crate::hq::render_highquality(&inp, 1280, 800, 2, &hq, &quiet).0, of_img);
         }
+    }
+    // everything at once: reflecting water, clouds, mist and haze, as the view moves and as it rests
+    if wanted("everything on") {
+        let (hm, tex, view, sheets, cam) = busy_scene();
+        let scene = r.step("everything on, scene", || render3d::build_scene(&hm, tex.clone(), &view, &sheets, None, None, 700), |s| s.corners());
+        let small = r.step("everything on, light scene", || render3d::build_light_scene(&hm, tex.clone(), &view, &sheets, None), |s| s.corners());
+        r.step("everything on, moving", || render3d::render(&small, &cam, 640, 400, 1), of_img);
+        for k in [0.2, 0.4, 0.8] {
+            let (w, h) = ((1280.0 * k) as usize, (800.0 * k) as usize);
+            r.step(&format!("everything on, moving at {k}"), || render3d::render(&small, &cam, w, h, 1), of_img);
+        }
+        r.step("everything on, at rest", || render3d::render(&scene, &cam, 1280, 800, 2), of_img);
     }
     assert!(r.bad.is_empty(), "these steps changed: {:?}", r.bad);
 }

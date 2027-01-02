@@ -79,7 +79,7 @@ impl JApp {
                 let kind = if ["tree", "pine", "rock", "file"].contains(&self.obj_kind.as_str()) { self.obj_kind.as_str() } else { "tree" };
                 add = Some((if kind == "file" && !self.objects.iter().any(|o| o.kind == "file") { "tree" } else { kind }, crate::beta::Limits { max_slope: Some([35.0, 10.0]), ..Default::default() }));
             }
-            let (alo, ahi) = self.hm_base.min_max();
+            let (alo, ahi) = crate::grid::range_of(&self.hm_base);
             let span = (ahi - alo).abs().max(1.0);
             if ui.small_button("Woodland in the valleys").on_hover_text("Broadleaf trees on the lower half of the heights, on gentle slopes").clicked() {
                 add = Some(("tree", crate::beta::Limits { max_alt: Some([alo + span * 0.5, span * 0.1]), max_slope: Some([25.0, 10.0]), ..Default::default() }));
@@ -106,7 +106,7 @@ impl JApp {
             }
         });
         let counts = self.scatter_cache.as_ref().map(|c| c.2.clone()).unwrap_or_default();
-        let (alo, ahi) = self.hm_base.min_max();
+        let (alo, ahi) = crate::grid::range_of(&self.hm_base);
         let span = (ahi - alo).abs().max(1.0);
         let fz_speed = (span / 300.0).max(0.1);
         let max_size = (self.map_width_m() / 4.0).max(10.0);

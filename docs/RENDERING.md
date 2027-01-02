@@ -283,7 +283,8 @@ view matches the program.
 2. draws the reflections into their own picture (when the water reflects);
 3. fills opaque triangles band by band in parallel, using a z-buffer, perspective-correct
    texture coordinates and bilinear texture sampling;
-4. draws see-through triangles far to near with blending, and then lines;
+4. draws see-through triangles far to near with blending (pixels under them are kept in display
+   values meanwhile, and cloud and mist pictures are too, so dozens of sheets blend quickly);
 5. draws lines with a depth tolerance (so they aren't lost in the surface they lie on),
    with widths, dashes, and a `through` value that lets them show through clouds;
 6. draws labels last, nearest first. Floating labels hidden behind terrain are skipped.
